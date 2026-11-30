@@ -559,7 +559,15 @@ export const LiveInterviewStudio: React.FC<LiveInterviewStudioProps> = ({
       }
 
       // 3. Open WebSocket to secure backend proxy -> Google Gemini Live API
+      const rawApiBase = (
+        (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL || ''
+      )
+        .trim()
+        .replace(/\/+$/, '');
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsBase = rawApiBase
+        ? rawApiBase.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:')
+        : `${wsProtocol}//${window.location.host}`;
       const qs = new URLSearchParams({
         interviewId: linkedInterviewRef.current?.id || '',
         role: role.trim() || 'Senior Software Engineer',
@@ -568,7 +576,7 @@ export const LiveInterviewStudio: React.FC<LiveInterviewStudioProps> = ({
         candidateName: candidateName || 'Candidate',
         voice,
       });
-      const wsUrl = `${wsProtocol}//${window.location.host}/api/v1/live-interview/ws?${qs.toString()}`;
+      const wsUrl = `${wsBase}/api/v1/live-interview/ws?${qs.toString()}`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
