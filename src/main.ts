@@ -1,5 +1,6 @@
 import { ApprovalService } from './approvals/approval.service';
 import { buildApiServer } from './api/server';
+import { hireAgentService } from './modules/hire-agent/hire-agent.service';
 import { WhatsAppService } from './channels/whatsapp/whatsapp.service';
 import { IWhatsAppProvider } from './channels/whatsapp/whatsapp.types';
 import { env } from './config/env';
@@ -116,6 +117,7 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
         }
       }
       await whatsappService.start();
+      hireAgentService.startScheduler();
       await apiServer.listen({ host: env.HOST, port: env.PORT });
       logger.info(
         {
@@ -129,6 +131,7 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
     },
     async stop() {
       logger.info('Initiating graceful shutdown of Nexora AI...');
+      hireAgentService.stopScheduler();
       await whatsappService.stop();
       await openclawService.getClient().disconnect();
       await queueService.close();

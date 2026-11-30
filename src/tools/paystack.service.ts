@@ -122,6 +122,54 @@ export class PaystackService {
     };
   }
 
+  public async initializeCustomTopUp(params: {
+    userUid: string;
+    email: string;
+    packageId: string;
+    creditCents: number;
+    referencePrefix?: string;
+    callbackUrl?: string;
+    metadataType?: string;
+  }): Promise<{
+    authorizationUrl: string;
+    accessCode: string;
+    reference: string;
+    currency: string;
+    amountSubunits: number;
+    creditCents: number;
+  }> {
+    if (!this.secretKey) {
+      throw new Error(
+        'PAYSTACK_SECRET_KEY is not configured in .env. Add your Paystack secret key (sk_test_... or sk_live_...) to enable checkout.',
+      );
+    }
+
+    const creditCents = Math.max(100, Math.round(params.creditCents));
+    const { currency, amountSubunits } = this.computePaystackChargeAmount(creditCents);
+    const prefix = (params.referencePrefix || 'NEXORA-HIRE').replace(/[^A-Z0-9-]/gi, '').toUpperCase();
+    const reference = `${prefix}-${params.userUid.slice(0, 8).toUpperCase()}-${Date.now()}`;
+
+    const init = await this.postInitialize({
+      email: params.email,
+      amountSubunits,
+      currency,
+      reference,
+      callbackUrl: params.callbackUrl,
+      metadata: {
+        type: params.metadataType || 'HIRE_AGENT_CREDITS',
+        customerId: params.userUid,
+        userUid: params.userUid,
+        packageId: params.packageId,
+        creditCents,
+      },
+    });
+
+    return {
+      ...init,
+      creditCents,
+    };
+  }
+
   public async initializeInvoicePayment(params: {
     invoiceId: string;
     organisationId: string;

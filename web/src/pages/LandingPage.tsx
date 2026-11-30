@@ -132,6 +132,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               FAQ
             </a>
             <a
+              href="/hire-agent"
+              onClick={(e) => linkClick(e, '/hire-agent')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                color: '#c4b5fd',
+                textDecoration: 'none',
+                padding: '7px 14px',
+                borderRadius: '999px',
+                background: 'rgba(139, 92, 246, 0.14)',
+                border: '1px solid rgba(139, 92, 246, 0.36)',
+              }}
+            >
+              <Video className="w-3.5 h-3.5" />
+              <span>Hire AI Agent</span>
+            </a>
+            <a
               href="/company/dashboard"
               onClick={(e) => linkClick(e, '/company/dashboard')}
               style={{
@@ -282,6 +300,26 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               >
                 <Building2 className="w-4 h-4 text-emerald-400" />
                 <span>Register Company / Agency</span>
+              </a>
+              <a
+                href="/hire-agent"
+                onClick={(e) => linkClick(e, '/hire-agent')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '13px 22px',
+                  borderRadius: '12px',
+                  background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.22) 0%, rgba(99, 102, 241, 0.22) 100%)',
+                  border: '1px solid rgba(167, 139, 250, 0.42)',
+                  color: '#ede9fe',
+                  textDecoration: 'none',
+                  fontWeight: 700,
+                  fontSize: '14px',
+                }}
+              >
+                <Video className="w-4 h-4 text-violet-300" />
+                <span>Hire AI Meeting Agent ($29/hr)</span>
               </a>
             </div>
 

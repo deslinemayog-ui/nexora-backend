@@ -35,6 +35,7 @@ import { paystackService } from '../tools/paystack.service';
 import { downloadFromFirebaseStorage } from '../tools/firebase-storage.service';
 import { platformStore } from '../modules/platform/platform.store';
 import { registerPlatformRoutes } from './platform.routes';
+import { registerHireAgentRoutes } from './hire-agent.routes';
 import { registerLiveInterviewWebSocket } from './live-interview.ws';
 
 export interface ApiServerDependencies {
@@ -1676,6 +1677,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   });
 
   registerPlatformRoutes(app, { openclawService: deps.openclawService });
+  registerHireAgentRoutes(app);
 
   app.post('/api/v1/tasks/delete', async (request) => {
     const body = z
