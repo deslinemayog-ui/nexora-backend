@@ -123,6 +123,19 @@ export interface HireAvatarRecord {
   updatedAt: string;
 }
 
+export interface HireVoiceRecord {
+  id: string;
+  userUid: string;
+  voiceId: string;
+  voiceName: string;
+  description?: string;
+  sourceAudioUrl: string;
+  status: 'started' | 'completed' | 'error';
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface HireAgentProfileRecord {
   id: string;
   userUid: string;
@@ -131,6 +144,8 @@ export interface HireAgentProfileRecord {
   faceId: string;
   faceName: string;
   faceThumbnailUrl?: string;
+  voiceId?: string;
+  voiceName?: string;
   palId: string;
   conferencingUsername?: string;
   conferencingEmail?: string;
@@ -165,6 +180,8 @@ export interface HireMeetingRecord {
   faceId: string;
   faceName: string;
   faceThumbnailUrl?: string;
+  voiceId?: string;
+  voiceName?: string;
   palId?: string;
   conferencingEmail?: string;
   title: string;
@@ -196,6 +213,7 @@ export interface HireAgentStoreState {
   wallets: HireWalletRecord[];
   transactions: HireTransactionRecord[];
   avatars: HireAvatarRecord[];
+  voices: HireVoiceRecord[];
   agents: HireAgentProfileRecord[];
   meetings: HireMeetingRecord[];
 }
@@ -204,6 +222,7 @@ const COLLECTION_MAP: Array<{ key: keyof HireAgentStoreState; collection: string
   { key: 'wallets', collection: 'nexora_hire_wallets' },
   { key: 'transactions', collection: 'nexora_hire_transactions' },
   { key: 'avatars', collection: 'nexora_hire_avatars' },
+  { key: 'voices', collection: 'nexora_hire_voices' },
   { key: 'agents', collection: 'nexora_hire_agents' },
   { key: 'meetings', collection: 'nexora_hire_meetings' },
 ];
@@ -213,6 +232,7 @@ class HireAgentStore {
     wallets: [],
     transactions: [],
     avatars: [],
+    voices: [],
     agents: [],
     meetings: [],
   };
@@ -416,11 +436,58 @@ class HireAgentStore {
     void this.flushToFirebase();
   }
 
+  public async readUnifiedUserCreditCents(userUid: string): Promise<number | null> {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return null;
+    if (!userUid || userUid === 'guest-user') return null;
+    try {
+      const res = await fetch(
+        `${FIRESTORE_BASE}/users/${encodeURIComponent(userUid)}?key=${FIREBASE_API_KEY}`,
+        { signal: AbortSignal.timeout(5000) },
+      );
+      if (!res.ok) return null;
+      const json = (await res.json()) as { fields?: Record<string, any> };
+      const raw =
+        json.fields?.creditBalanceCents?.integerValue ??
+        json.fields?.creditBalanceCents?.doubleValue;
+      if (raw !== undefined && raw !== null) {
+        const num = Number(raw);
+        if (Number.isFinite(num)) return Math.max(0, Math.round(num));
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  public async writeUnifiedUserCreditCents(userUid: string, balanceCents: number): Promise<void> {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
+    if (!userUid || userUid === 'guest-user') return;
+    const cleanCents = Math.max(0, Math.round(balanceCents));
+    const nowIso = new Date().toISOString();
+    try {
+      const url = `${FIRESTORE_BASE}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt&key=${FIREBASE_API_KEY}`;
+      await fetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: {
+            creditBalanceCents: { integerValue: String(cleanCents) },
+            updatedAt: { stringValue: nowIso },
+          },
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+
   public resetForTest(): void {
     this.state = {
       wallets: [],
       transactions: [],
       avatars: [],
+      voices: [],
       agents: [],
       meetings: [],
     };

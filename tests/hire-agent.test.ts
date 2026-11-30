@@ -141,4 +141,26 @@ describe('Hire AI Agent Portal — Billing, Scheduling & Webhooks', () => {
     expect(meeting.transcript?.[0].role).toBe('assistant');
     expect(meeting.transcript?.[1].content).toContain('pricing');
   });
+
+  it('updates cloned voice status via application.voice_status_changed webhook', async () => {
+    hireAgentStore.getState().voices.push({
+      id: 'hvc_test',
+      userUid: 'user_voice',
+      voiceId: 'v_cloned_123',
+      voiceName: 'Lameck Voice',
+      sourceAudioUrl: 'https://example.com/voice.webm',
+      status: 'started',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    await hireAgentService.handleTavusWebhook({
+      event_type: 'application.voice_status_changed',
+      voice_id: 'v_cloned_123',
+      status: 'completed',
+    });
+
+    const updated = hireAgentStore.getState().voices.find((v) => v.voiceId === 'v_cloned_123');
+    expect(updated?.status).toBe('completed');
+  });
 });

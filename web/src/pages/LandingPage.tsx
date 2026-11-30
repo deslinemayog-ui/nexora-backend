@@ -132,8 +132,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               FAQ
             </a>
             <a
-              href="/hire-agent"
-              onClick={(e) => linkClick(e, '/hire-agent')}
+              href="/app?agent=MEETING_AGENT"
+              onClick={(e) => linkClick(e, '/app?agent=MEETING_AGENT')}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -147,7 +147,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               }}
             >
               <Video className="w-3.5 h-3.5" />
-              <span>Hire AI Agent</span>
+              <span>Get an AI Agent</span>
             </a>
             <a
               href="/company/dashboard"
@@ -302,8 +302,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 <span>Register Company / Agency</span>
               </a>
               <a
-                href="/hire-agent"
-                onClick={(e) => linkClick(e, '/hire-agent')}
+                href="/app?agent=MEETING_AGENT"
+                onClick={(e) => linkClick(e, '/app?agent=MEETING_AGENT')}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -319,7 +319,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 }}
               >
                 <Video className="w-4 h-4 text-violet-300" />
-                <span>Hire AI Meeting Agent ($29/hr)</span>
+                <span>Get an AI Agent ($29/hr)</span>
               </a>
             </div>
 
@@ -1134,15 +1134,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           </div>
         </section>
 
-        {/* ==================== 5. FOUR AUTONOMOUS SPECIALIST AGENTS ==================== */}
+        {/* ==================== 5. FIVE AUTONOMOUS SPECIALIST AGENTS ==================== */}
         <section id="agents" style={{ maxWidth: '1200px', margin: '0 auto', padding: '48px 20px' }}>
           <div style={{ textAlign: 'center', marginBottom: '36px' }}>
             <h2 style={{ fontSize: '28px', fontWeight: 800, color: '#ffffff', margin: '0 0 10px 0' }}>
-              Four Autonomous Specialist Agents
+              Five Autonomous Specialist Agents
             </h2>
-            <p style={{ color: '#94a3b8', fontSize: '14.5px', maxWidth: '660px', margin: '0 auto' }}>
-              Every candidate starts with <strong style={{ color: '#34d399' }}>$5.00 free credit</strong>. Partner
-              opportunities are prioritized first alongside live global &amp; African job, visa, scholarship, and investor feeds.
+            <p style={{ color: '#94a3b8', fontSize: '14.5px', maxWidth: '700px', margin: '0 auto' }}>
+              One unified Nexora account and credit wallet. Every user starts with{' '}
+              <strong style={{ color: '#34d399' }}>$5.00 free credit</strong> for job, visa, scholarship, and investor
+              outreach — plus on-demand <strong style={{ color: '#c4b5fd' }}>photorealistic AI Meeting Agents</strong>{' '}
+              with voice cloning for live Google Meet, Zoom, and Teams calls.
             </p>
           </div>
 
@@ -1175,27 +1177,39 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 name: 'Employment & Staffing',
                 price: '$0.25 / sub • $0.10 Autopilot',
                 desc: 'Matches your CV across partner companies + global & African job feeds, drafts tailored pitches, and tracks replies.',
+                targetPath: '/app',
               },
               {
                 icon: Plane,
                 name: 'Relocate Abroad & Visas',
                 price: '$2.00 / submission',
                 desc: 'Pairs your Passport, Police Clearance & Relocation Transcript with licensed visa-sponsoring employers and agencies.',
+                targetPath: '/app',
               },
               {
                 icon: TrendingUp,
                 name: 'Investments & Funding',
                 price: '$1.00 / submission',
                 desc: 'Attaches your Pitch Deck, Business Plan & Financials to target matched VCs, angel syndicates, and accelerators.',
+                targetPath: '/app',
               },
               {
                 icon: GraduationCap,
                 name: 'Scholarships & Study',
                 price: '$1.00 / submission',
                 desc: 'Combines your Academic Transcripts, Motivation Letter & Assessment with global postgraduate funding committees.',
+                targetPath: '/app',
+              },
+              {
+                icon: Video,
+                name: 'AI Meeting Agents (Google Meet / Zoom)',
+                price: '$29 / hr • Unused Mins Refunded',
+                desc: 'Pick from 16 lifelike avatars or train your own face + cloned voice to host client demos, sales calls, and team standups with full transcripts.',
+                targetPath: '/app?agent=MEETING_AGENT',
               },
             ].map((agent, idx) => {
               const Icon = agent.icon;
+              const isMeeting = agent.targetPath === '/app?agent=MEETING_AGENT';
               return (
                 <div
                   key={idx}
@@ -1206,20 +1220,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
+                    borderColor: isMeeting ? 'rgba(139, 92, 246, 0.38)' : undefined,
                   }}
                 >
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '14px' }}>
-                      <Icon className="w-5 h-5 text-emerald-400" />
+                      <Icon className={`w-5 h-5 ${isMeeting ? 'text-violet-300' : 'text-emerald-400'}`} />
                       <span
                         style={{
                           fontSize: '10.5px',
                           fontWeight: 700,
                           padding: '3px 9px',
                           borderRadius: '999px',
-                          background: 'rgba(16, 185, 129, 0.14)',
-                          border: '1px solid rgba(16, 185, 129, 0.32)',
-                          color: '#6ee7b7',
+                          background: isMeeting ? 'rgba(139, 92, 246, 0.16)' : 'rgba(16, 185, 129, 0.14)',
+                          border: isMeeting ? '1px solid rgba(167, 139, 250, 0.36)' : '1px solid rgba(16, 185, 129, 0.32)',
+                          color: isMeeting ? '#ddd6fe' : '#6ee7b7',
                         }}
                       >
                         {agent.price}
@@ -1233,10 +1248,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                     </p>
                   </div>
                   <a
-                    href="/app"
-                    onClick={(e) => linkClick(e, '/app')}
+                    href={agent.targetPath || '/app'}
+                    onClick={(e) => linkClick(e, agent.targetPath || '/app')}
                     style={{
-                      color: '#34d399',
+                      color: isMeeting ? '#c4b5fd' : '#34d399',
                       textDecoration: 'none',
                       fontSize: '13px',
                       fontWeight: 700,
@@ -1245,12 +1260,77 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                       gap: '6px',
                     }}
                   >
-                    <span>Launch Agent</span>
+                    <span>{isMeeting ? 'Choose Your AI Avatar' : 'Launch Agent'}</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </a>
                 </div>
               );
             })}
+          </div>
+
+          {/* Dedicated AI Meeting Agents & Voice Cloning Feature Strip */}
+          <div
+            style={{
+              marginTop: '24px',
+              padding: '24px 26px',
+              borderRadius: '18px',
+              background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.14) 0%, rgba(16, 185, 129, 0.1) 100%)',
+              border: '1px solid rgba(167, 139, 250, 0.3)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '20px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ maxWidth: '720px' }}>
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.07em',
+                  color: '#c4b5fd',
+                  marginBottom: '6px',
+                }}
+              >
+                <Mic className="w-3.5 h-3.5" />
+                <span>NEW • Photorealistic Meeting Agents + Browser Voice Cloning</span>
+              </div>
+              <h3 style={{ margin: '0 0 6px', fontSize: '19px', fontWeight: 800, color: '#ffffff' }}>
+                Send a Lifelike AI Agent to Google Meet, Zoom &amp; Teams — Using Your Own Credits
+              </h3>
+              <p style={{ margin: 0, fontSize: '13.5px', lineHeight: 1.6, color: '#cbd5e1' }}>
+                Select from <strong>16 photorealistic human avatars</strong> right inside the chat, record a 30-second
+                sample to <strong>clone your own voice for free</strong>, or train a custom portrait/video avatar ($49).
+                Built for <strong>sales demos, client onboarding, and team standups</strong> with transparent AI
+                disclosure, post-call transcripts, and automatic refunds for unused minutes.
+              </p>
+            </div>
+            <a
+              href="/app?agent=MEETING_AGENT"
+              onClick={(e) => linkClick(e, '/app?agent=MEETING_AGENT')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '13px 22px',
+                borderRadius: '12px',
+                background: 'linear-gradient(135deg, #8b5cf6 0%, #10b981 100%)',
+                color: '#ffffff',
+                textDecoration: 'none',
+                fontWeight: 800,
+                fontSize: '13.5px',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <Video className="w-4 h-4" />
+              <span>Get an AI Agent ($29/hr)</span>
+              <ArrowRight className="w-4 h-4" />
+            </a>
           </div>
         </section>
 

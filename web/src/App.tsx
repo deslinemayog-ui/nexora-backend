@@ -20,6 +20,7 @@ import { NexoraLogo, NexoraIcon } from './components/NexoraLogo';
 import { PdfViewer } from './components/PdfViewer';
 import { AssignmentsView } from './components/AssignmentsView';
 import { InterviewsView, type EmailInterviewItem } from './components/InterviewsView';
+import { MeetingAgentChatView } from './components/MeetingAgentChatView';
 import { NotificationsBell } from './components/NotificationsBell';
 import { SupportingDocsModal, type SupportingDocItem } from './components/SupportingDocsModal';
 import {
@@ -59,6 +60,7 @@ import {
   UploadCloud,
   Check,
   Trash2,
+  Video,
 } from 'lucide-react';
 
 interface AttachedDocItem {
@@ -207,7 +209,16 @@ export const App: React.FC = () => {
   );
   const [showTasksDrawer, setShowTasksDrawer] = useState(false);
   const [showPlusMenu, setShowPlusMenu] = useState(false);
-  const [activeMainView, setActiveMainView] = useState<'chat' | 'assignments' | 'interviews' | 'autopilot'>('chat');
+  const [activeMainView, setActiveMainView] = useState<'chat' | 'assignments' | 'interviews' | 'autopilot' | 'meeting-agent'>(() => {
+    if (typeof window !== 'undefined') {
+      const p = window.location.pathname || '';
+      const q = new URLSearchParams(window.location.search).get('agent');
+      if (p.startsWith('/hire-agent') || q === 'MEETING_AGENT') {
+        return 'meeting-agent';
+      }
+    }
+    return 'chat';
+  });
   const [previousTasksExpanded, setPreviousTasksExpanded] = useState(true);
   const [autopilotSubmissions, setAutopilotSubmissions] = useState<Array<{
     id: string;
@@ -910,7 +921,7 @@ export const App: React.FC = () => {
     try {
       const phone = getSessionPhoneNumber(currentUser).replace(/\D/g, '');
       const res = await apiFetch(
-        `/api/v1/payments/paystack/verify/${encodeURIComponent(refCode)}?phone=${encodeURIComponent(phone)}`,
+        `/api/v1/payments/paystack/verify/${encodeURIComponent(refCode)}?phone=${encodeURIComponent(phone)}&userUid=${encodeURIComponent(currentUser?.uid || '')}`,
       );
       const json = await res.json();
       if (res.ok && json.ok && json.data?.paid) {
@@ -3016,6 +3027,34 @@ export const App: React.FC = () => {
           <button
             type="button"
             onClick={() => {
+              setActiveMainView('meeting-agent');
+              if (typeof window !== 'undefined' && window.innerWidth <= 900) {
+                setSidebarCollapsed(true);
+              }
+            }}
+            className={`sidebar-action-btn ${activeMainView === 'meeting-agent' ? 'bg-white/10 text-white' : ''}`}
+            style={{ justifyContent: 'space-between' }}
+          >
+            <span className="flex items-center" style={{ gap: '10px' }}>
+              <Video className="w-4 h-4 text-violet-400" />
+              <span>Get an AI Agent</span>
+            </span>
+            <span
+              style={{
+                fontSize: '10px',
+                fontWeight: 700,
+                padding: '1px 7px',
+                borderRadius: '999px',
+                background: 'rgba(139, 92, 246, 0.22)',
+                color: '#c4b5fd',
+              }}
+            >
+              $29/hr
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               if (typeof window !== 'undefined') {
                 window.open('/company/dashboard', '_blank', 'noopener,noreferrer');
               }
@@ -3653,6 +3692,18 @@ export const App: React.FC = () => {
             }}
             onClose={() => setActiveMainView('chat')}
           />
+        ) : activeMainView === 'meeting-agent' ? (
+          <MeetingAgentChatView
+            userUid={currentUser?.uid || null}
+            userEmail={candidateEmail || currentUser?.email || ''}
+            userName={candidateName || currentUser?.displayName || ''}
+            walletBalanceDollars={walletBalanceDollars}
+            apiFetch={apiFetch}
+            onBalanceChanged={(nextDollars) => setWalletBalanceDollars(nextDollars)}
+            onOpenTopUp={() => setShowTopUpModal(true)}
+            onRequireAuth={() => setShowAuthModal(true)}
+            onClose={() => setActiveMainView('chat')}
+          />
         ) : activeMainView === 'interviews' ? (
           <InterviewsView
             userUid={currentUser?.uid || 'guest-user'}
@@ -3730,6 +3781,33 @@ export const App: React.FC = () => {
                       </button>
                     );
                   })}
+                  {/* 5th Specialist Agent: Photorealistic AI Meeting Agent (Business Calls, Demos & Standups) */}
+                  <button
+                    key="meeting-agent"
+                    onClick={() => setActiveMainView('meeting-agent')}
+                    className="task-choice-card"
+                    style={{
+                      borderColor: 'rgba(139, 92, 246, 0.38)',
+                      background: 'linear-gradient(145deg, rgba(139, 92, 246, 0.1) 0%, rgba(15, 23, 42, 0.72) 100%)',
+                    }}
+                  >
+                    <Video className="task-choice-icon" style={{ color: '#c4b5fd' }} />
+                    <span className="task-choice-title">Get an AI Agent</span>
+                    <span
+                      style={{
+                        marginTop: '6px',
+                        fontSize: '10px',
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        background: 'rgba(139, 92, 246, 0.18)',
+                        color: '#ddd6fe',
+                        border: '1px solid rgba(167, 139, 250, 0.38)',
+                      }}
+                    >
+                      $29 / hr • Meet, Zoom &amp; Teams
+                    </span>
+                  </button>
                 </div>
 
                 {/* Subtitle / Callout */}
@@ -7067,7 +7145,7 @@ export const App: React.FC = () => {
                   Buy Submission Credits (Paystack)
                 </h3>
                 <span className="text-xs text-slate-400">
-                  Current Balance: <strong className="text-emerald-400">${walletBalanceDollars}</strong> • $0.25/job • $1/submission • $2/relocate
+                  Current Balance: <strong className="text-emerald-400">${walletBalanceDollars}</strong> • $0.25/job • $1/app • $2/relocate • $29/hr AI Meeting Agent
                 </span>
               </div>
               <button onClick={() => setShowTopUpModal(false)} className="sidebar-icon-btn">

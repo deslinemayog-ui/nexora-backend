@@ -18,6 +18,7 @@ import {
   HireMeetingRecord,
   HireMeetingTranscriptLine,
   HireTransactionRecord,
+  HireVoiceRecord,
   HireWalletRecord,
 } from './hire-agent.store';
 
@@ -28,6 +29,13 @@ export interface StockTavusFace {
   thumbnailImageUrl: string;
   thumbnailVideoUrl: string;
   modelName: string;
+}
+
+export interface StockTavusVoice {
+  voiceId: string;
+  voiceName: string;
+  description: string;
+  tags: string[];
 }
 
 const FALLBACK_STOCK_FACES: StockTavusFace[] = [
@@ -88,6 +96,20 @@ export function detectMeetingPlatform(meetingUrl: string): HireMeetingPlatform {
   return 'GOOGLE_MEET';
 }
 
+export function formatPlatformDisplayName(platform: HireMeetingPlatform): string {
+  switch (platform) {
+    case 'GOOGLE_MEET':
+      return 'Google Meet';
+    case 'ZOOM':
+      return 'Zoom';
+    case 'TEAMS':
+      return 'Microsoft Teams';
+    case 'TAVUS_ROOM':
+    default:
+      return 'Nexora Video Room';
+  }
+}
+
 export function buildMeetingSystemPrompt(params: {
   agentName: string;
   roleTitle?: string;
@@ -125,6 +147,7 @@ function makeConferencingUsername(name: string): string {
 
 export class HireAgentService {
   private stockFacesCache: { fetchedAt: number; faces: StockTavusFace[] } | null = null;
+  private stockVoicesCache: { fetchedAt: number; voices: StockTavusVoice[] } | null = null;
   private schedulerTimer: NodeJS.Timeout | null = null;
   private schedulerRunning = false;
 
@@ -193,6 +216,31 @@ export class HireAgentService {
     return wallet;
   }
 
+  /**
+   * Pulls the authoritative candidate credit balance from Firestore `users/{uid}.creditBalanceCents`
+   * so /app (Job/Investor/Scholarship/Relocation) and AI Meeting Agents share ONE unified wallet.
+   */
+  public async syncUnifiedWallet(params: {
+    userUid: string;
+    email?: string;
+    displayName?: string;
+    photoUrl?: string;
+  }): Promise<HireWalletRecord> {
+    const wallet = this.getOrCreateWallet(params);
+    const unifiedCents = await hireAgentStore.readUnifiedUserCreditCents(params.userUid);
+    if (unifiedCents !== null && unifiedCents !== wallet.balanceCentsUsd) {
+      wallet.balanceCentsUsd = unifiedCents;
+      wallet.updatedAt = new Date().toISOString();
+      hireAgentStore.save();
+    }
+    return wallet;
+  }
+
+  private persistUnifiedBalance(wallet: HireWalletRecord): void {
+    hireAgentStore.save();
+    void hireAgentStore.writeUnifiedUserCreditCents(wallet.userUid, wallet.balanceCentsUsd);
+  }
+
   private addTransaction(tx: Omit<HireTransactionRecord, 'id' | 'createdAt' | 'updatedAt'>): HireTransactionRecord {
     const now = new Date().toISOString();
     const record: HireTransactionRecord = {
@@ -212,7 +260,7 @@ export class HireAgentService {
     photoUrl?: string;
   }) {
     await hireAgentStore.ensureFresh(8000);
-    const wallet = this.getOrCreateWallet(params);
+    const wallet = await this.syncUnifiedWallet(params);
     const state = hireAgentStore.getState();
 
     const transactions = state.transactions
@@ -232,6 +280,10 @@ export class HireAgentService {
       .filter((a) => a.userUid === params.userUid)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
+    const voices = state.voices
+      .filter((v) => v.userUid === params.userUid)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
     return {
       wallet: {
         ...wallet,
@@ -242,6 +294,7 @@ export class HireAgentService {
       agents,
       meetings,
       avatars,
+      voices,
       config: this.getConfig(),
     };
   }
@@ -345,6 +398,196 @@ export class HireAgentService {
     return { stockFaces, customAvatars };
   }
 
+  public async listVoices(userUid?: string): Promise<{
+    stockVoices: StockTavusVoice[];
+    clonedVoices: HireVoiceRecord[];
+  }> {
+    await hireAgentStore.ensureFresh(8000);
+    let stockVoices: StockTavusVoice[] = [];
+
+    const now = Date.now();
+    if (this.stockVoicesCache && now - this.stockVoicesCache.fetchedAt < 10 * 60 * 1000) {
+      stockVoices = this.stockVoicesCache.voices;
+    } else if (this.tavusKey) {
+      try {
+        const res = await fetch('https://tavusapi.com/v2/voices?source=system&limit=50', {
+          headers: { 'x-api-key': this.tavusKey },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as { data?: Array<Record<string, any>> };
+          stockVoices = (json.data || [])
+            .filter((v) => v.voice_id)
+            .map((v) => ({
+              voiceId: String(v.voice_id),
+              voiceName: String(v.voice_name || 'Voice'),
+              description: String(v.description || ''),
+              tags: Array.isArray(v.tags) ? v.tags.map(String) : [],
+            }));
+          if (stockVoices.length > 0) {
+            this.stockVoicesCache = { fetchedAt: now, voices: stockVoices };
+          }
+        }
+      } catch (err) {
+        logger.warn({ err }, 'Could not refresh Tavus stock voices');
+      }
+    }
+
+    const clonedVoices = userUid
+      ? hireAgentStore
+          .getState()
+          .voices.filter((v) => v.userUid === userUid)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [];
+
+    if (this.tavusKey && clonedVoices.some((v) => v.status === 'started')) {
+      await Promise.all(
+        clonedVoices
+          .filter((v) => v.status === 'started')
+          .map(async (voice) => {
+            try {
+              const res = await fetch(
+                `https://tavusapi.com/v2/voices/${encodeURIComponent(voice.voiceId)}`,
+                {
+                  headers: { 'x-api-key': this.tavusKey },
+                  signal: AbortSignal.timeout(8000),
+                },
+              );
+              if (!res.ok) return;
+              const data = (await res.json()) as Record<string, any>;
+              let changed = false;
+              if (data.status && data.status !== voice.status) {
+                voice.status = data.status;
+                changed = true;
+              }
+              if (data.error_message && data.error_message !== voice.errorMessage) {
+                voice.errorMessage = String(data.error_message);
+                changed = true;
+              }
+              if (changed) {
+                voice.updatedAt = new Date().toISOString();
+                hireAgentStore.save();
+              }
+            } catch {
+              // ignore transient poll error
+            }
+          }),
+      );
+    }
+
+    return { stockVoices, clonedVoices };
+  }
+
+  public async createClonedVoice(params: {
+    userUid: string;
+    email?: string;
+    voiceName: string;
+    description?: string;
+    trainingAudioUrl?: string;
+    audioBase64?: string;
+    audioMimeType?: string;
+    voiceConsentConfirmed: boolean;
+  }): Promise<HireVoiceRecord> {
+    if (!params.voiceConsentConfirmed) {
+      throw new Error('You must confirm you have full rights and consent to clone this voice.');
+    }
+    if (!this.tavusKey) {
+      logger.error('Voice cloning unavailable: video engine API key is missing');
+      throw new Error('Nexora AI studio service is temporarily unavailable. Please try again later.');
+    }
+
+    await hireAgentStore.ensureFresh(8000);
+    const existingCount = hireAgentStore
+      .getState()
+      .voices.filter((v) => v.userUid === params.userUid && v.status !== 'error').length;
+    if (existingCount >= 5) {
+      throw new Error('You have reached the limit of 5 cloned voices on this account.');
+    }
+
+    let resolvedAudioUrl = (params.trainingAudioUrl || '').trim();
+    if (!resolvedAudioUrl && params.audioBase64) {
+      const cleanedB64 = params.audioBase64.replace(/^data:[^,]+,/, '').trim();
+      const buf = Buffer.from(cleanedB64, 'base64');
+      if (buf.length < 2000) {
+        throw new Error('Voice recording is too short or empty. Please record at least 15–30 seconds of clear speech.');
+      }
+      const mimeLower = (params.audioMimeType || 'audio/webm').toLowerCase();
+      const ext = mimeLower.includes('wav')
+        ? 'wav'
+        : mimeLower.includes('mpeg') || mimeLower.includes('mp3')
+          ? 'mp3'
+          : mimeLower.includes('mp4') || mimeLower.includes('m4a')
+            ? 'm4a'
+            : mimeLower.includes('ogg')
+              ? 'ogg'
+              : 'webm';
+      const fileName = `voice_${params.userUid.slice(0, 8)}_${Date.now()}.${ext}`;
+      const mime = mimeLower.split(';')[0] || 'audio/webm';
+
+      const firebaseUrl = await uploadToFirebaseStorage(`hire-agent-voices/${fileName}`, buf, mime);
+      if (firebaseUrl) {
+        resolvedAudioUrl = firebaseUrl;
+      } else {
+        await fs.mkdir(LOCAL_MEDIA_DIR, { recursive: true });
+        await fs.writeFile(path.join(LOCAL_MEDIA_DIR, fileName), buf);
+        resolvedAudioUrl = `${PUBLIC_BACKEND_URL}/api/v1/hire-agent/media/${encodeURIComponent(fileName)}`;
+      }
+    }
+
+    if (!resolvedAudioUrl || !/^https?:\/\//i.test(resolvedAudioUrl)) {
+      throw new Error('Please record your voice, upload an audio file, or provide a valid HTTPS audio URL.');
+    }
+
+    const res = await fetch('https://tavusapi.com/v2/voices', {
+      method: 'POST',
+      headers: {
+        'x-api-key': this.tavusKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        voice_name: params.voiceName.trim().slice(0, 80),
+        training_audio_url: resolvedAudioUrl,
+        description: (params.description || 'Custom cloned voice via Nexora AI').trim().slice(0, 300),
+        callback_url: `${PUBLIC_BACKEND_URL}/api/v1/hire-agent/webhooks/tavus`,
+      }),
+      signal: AbortSignal.timeout(25000),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      logger.error({ status: res.status, errText }, 'Upstream voice cloning rejected');
+      throw new Error(
+        'Could not process your voice recording. Please try a clearer 20–60 second audio sample in a quiet room.',
+      );
+    }
+
+    const json = (await res.json()) as {
+      voice_id?: string;
+      status?: 'started' | 'completed' | 'error';
+    };
+    const voiceId = String(json.voice_id || '');
+    if (!voiceId) {
+      logger.error({ json }, 'Upstream voice cloning response missing voice_id');
+      throw new Error('Could not start voice cloning right now. Please try again shortly.');
+    }
+
+    const now = new Date().toISOString();
+    const record: HireVoiceRecord = {
+      id: hireAgentStore.newId('hvc'),
+      userUid: params.userUid,
+      voiceId,
+      voiceName: params.voiceName.trim().slice(0, 80),
+      description: params.description?.trim(),
+      sourceAudioUrl: resolvedAudioUrl,
+      status: json.status || 'started',
+      createdAt: now,
+      updatedAt: now,
+    };
+    hireAgentStore.getState().voices.unshift(record);
+    hireAgentStore.save();
+    return record;
+  }
+
   public async createCustomAvatar(params: {
     userUid: string;
     email?: string;
@@ -361,11 +604,12 @@ export class HireAgentService {
       throw new Error('You must confirm that you have full rights and consent to use this likeness.');
     }
     if (!this.tavusKey) {
-      throw new Error('TAVUS_API_KEY is not configured on the server.');
+      logger.error('Voice cloning unavailable: video engine API key is missing');
+      throw new Error('Nexora AI studio service is temporarily unavailable. Please try again later.');
     }
 
     await hireAgentStore.ensureFresh(8000);
-    const wallet = this.getOrCreateWallet({ userUid: params.userUid, email: params.email });
+    const wallet = await this.syncUnifiedWallet({ userUid: params.userUid, email: params.email });
     if (wallet.balanceCentsUsd < HIRE_AGENT_CUSTOM_AVATAR_FEE_CENTS) {
       throw new Error(
         `Insufficient credits. Custom avatar training costs $${(HIRE_AGENT_CUSTOM_AVATAR_FEE_CENTS / 100).toFixed(2)}, and your balance is $${(wallet.balanceCentsUsd / 100).toFixed(2)}.`,
@@ -377,7 +621,7 @@ export class HireAgentService {
     ).trim();
 
     if (params.sourceType === 'image' && !resolvedSourceUrl && params.imageBase64) {
-      const cleanedB64 = params.imageBase64.replace(/^data:[^;]+;base64,/, '');
+      const cleanedB64 = params.imageBase64.replace(/^data:[^,]+,/, '').trim();
       const buf = Buffer.from(cleanedB64, 'base64');
       if (buf.length < 1000) {
         throw new Error('Uploaded portrait image is empty or corrupted.');
@@ -417,10 +661,10 @@ export class HireAgentService {
       userUid: params.userUid,
       type: 'AVATAR_TRAINING',
       amountCentsUsd: -HIRE_AGENT_CUSTOM_AVATAR_FEE_CENTS,
-      description: `Custom Phoenix-4.5 Avatar Training: ${params.faceName}`,
+      description: `Custom AI Avatar Training: ${params.faceName}`,
       status: 'COMPLETED',
     });
-    hireAgentStore.save();
+    this.persistUnifiedBalance(wallet);
 
     const payload: Record<string, any> = {
       model_name: 'phoenix-4.5',
@@ -448,7 +692,10 @@ export class HireAgentService {
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        throw new Error(`Tavus face training rejected (${res.status}): ${errText.slice(0, 300)}`);
+        logger.error({ status: res.status, errText }, 'Upstream custom face training rejected');
+        throw new Error(
+          'Could not start custom avatar training with this file. Your credits have been refunded — please check your photo/video quality and try again.',
+        );
       }
 
       const json = (await res.json()) as {
@@ -458,7 +705,8 @@ export class HireAgentService {
       };
       const faceId = String(json.face_id || json.replica_id || '');
       if (!faceId) {
-        throw new Error('Tavus did not return a face_id.');
+        logger.error({ json }, 'Upstream face creation missing face_id');
+        throw new Error('Custom avatar training could not be started. Your credits have been refunded.');
       }
 
       const now = new Date().toISOString();
@@ -495,7 +743,7 @@ export class HireAgentService {
         description: `Refund: Custom avatar training failed (${params.faceName})`,
         status: 'COMPLETED',
       });
-      hireAgentStore.save();
+      this.persistUnifiedBalance(wallet);
       throw err;
     }
   }
@@ -504,12 +752,14 @@ export class HireAgentService {
     name: string;
     roleTitle?: string;
     faceId: string;
+    voiceId?: string;
     instructions: string;
     greeting: string;
     disclosureEnabled: boolean;
   }): Promise<{ palId: string; conferencingUsername?: string; conferencingEmail?: string }> {
     if (!this.tavusKey) {
-      throw new Error('TAVUS_API_KEY is not configured on the server.');
+      logger.error('Voice cloning unavailable: video engine API key is missing');
+      throw new Error('Nexora AI studio service is temporarily unavailable. Please try again later.');
     }
     const systemPrompt = buildMeetingSystemPrompt({
       agentName: params.name,
@@ -528,12 +778,15 @@ export class HireAgentService {
         default_face_id: params.faceId,
         callback_url: `${PUBLIC_BACKEND_URL}/api/v1/hire-agent/webhooks/tavus`,
       };
+      const layers: Record<string, any> = {};
       if (username) {
-        body.layers = {
-          conferencing: {
-            username,
-          },
-        };
+        layers.conferencing = { username };
+      }
+      if (params.voiceId?.trim()) {
+        layers.tts = { voice_id: params.voiceId.trim() };
+      }
+      if (Object.keys(layers).length > 0) {
+        body.layers = layers;
       }
 
       const res = await fetch('https://tavusapi.com/v2/pals', {
@@ -554,12 +807,18 @@ export class HireAgentService {
       result = await attemptCreate(true);
     }
     if (!result.ok) {
-      // Fall back to creating PAL without conferencing only if we don't strictly need it yet
+      logger.warn(
+        { status: result.status, detail: result.text.slice(0, 300) },
+        'Conferencing-enabled agent creation returned error; trying standard room profile',
+      );
+      // Fall back to creating standard profile without external conferencing
       const fallback = await attemptCreate(false);
       if (!fallback.ok) {
-        throw new Error(
-          `Tavus PAL creation failed (${result.status}): ${result.text.slice(0, 300)}`,
+        logger.error(
+          { status: fallback.status, detail: fallback.text.slice(0, 300) },
+          'Upstream agent profile creation failed',
         );
+        throw new Error('Could not initialize your AI agent right now. Please try again shortly.');
       }
       const fbJson = JSON.parse(fallback.text) as { pal_id?: string; persona_id?: string };
       return { palId: String(fbJson.pal_id || fbJson.persona_id || '') };
@@ -589,12 +848,14 @@ export class HireAgentService {
     faceId: string;
     faceName: string;
     faceThumbnailUrl?: string;
+    voiceId?: string;
+    voiceName?: string;
     systemPrompt: string;
     greeting?: string;
     disclosureEnabled?: boolean;
   }): Promise<HireAgentProfileRecord> {
     await hireAgentStore.ensureFresh(8000);
-    this.getOrCreateWallet({ userUid: params.userUid, email: params.email });
+    await this.syncUnifiedWallet({ userUid: params.userUid, email: params.email });
 
     const disclosureEnabled = params.disclosureEnabled !== false;
     const greeting =
@@ -605,6 +866,7 @@ export class HireAgentService {
       name: params.name.trim(),
       roleTitle: params.roleTitle?.trim(),
       faceId: params.faceId,
+      voiceId: params.voiceId,
       instructions: params.systemPrompt.trim(),
       greeting,
       disclosureEnabled,
@@ -619,6 +881,8 @@ export class HireAgentService {
       faceId: params.faceId,
       faceName: params.faceName,
       faceThumbnailUrl: params.faceThumbnailUrl,
+      voiceId: params.voiceId,
+      voiceName: params.voiceName,
       palId: pal.palId,
       conferencingUsername: pal.conferencingUsername,
       conferencingEmail: pal.conferencingEmail,
@@ -651,6 +915,8 @@ export class HireAgentService {
     faceId: string;
     faceName: string;
     faceThumbnailUrl?: string;
+    voiceId?: string;
+    voiceName?: string;
     title: string;
     meetingUrl?: string;
     dispatchMode: 'NOW' | 'SCHEDULED';
@@ -661,7 +927,7 @@ export class HireAgentService {
     disclosureEnabled?: boolean;
   }): Promise<HireMeetingRecord> {
     await hireAgentStore.ensureFresh(8000);
-    const wallet = this.getOrCreateWallet({ userUid: params.userUid, email: params.userEmail });
+    const wallet = await this.syncUnifiedWallet({ userUid: params.userUid, email: params.userEmail });
 
     const maxDurationMinutes = Math.max(5, Math.min(240, Math.round(params.maxDurationMinutes)));
     const reservedCentsUsd = computeMeetingCostCents(maxDurationMinutes);
@@ -705,7 +971,9 @@ export class HireAgentService {
       faceId: params.faceId,
       faceName: params.faceName,
       faceThumbnailUrl: params.faceThumbnailUrl,
-      palId: existingAgent?.palId,
+      voiceId: params.voiceId || existingAgent?.voiceId,
+      voiceName: params.voiceName || existingAgent?.voiceName,
+      palId: params.voiceId && params.voiceId !== existingAgent?.voiceId ? undefined : existingAgent?.palId,
       conferencingEmail: existingAgent?.conferencingEmail,
       title: params.title.trim() || `${params.agentName.trim()} Meeting`,
       meetingUrl: cleanUrl,
@@ -733,12 +1001,12 @@ export class HireAgentService {
       type: 'MEETING_RESERVE',
       amountCentsUsd: -reservedCentsUsd,
       meetingId: meeting.id,
-      description: `Reserved ${maxDurationMinutes} min for "${meeting.title}" (${platform.replace('_', ' ')})`,
+      description: `Reserved ${maxDurationMinutes} min for "${meeting.title}" (${formatPlatformDisplayName(platform)})`,
       status: 'COMPLETED',
     });
 
     hireAgentStore.getState().meetings.unshift(meeting);
-    hireAgentStore.save();
+    this.persistUnifiedBalance(wallet);
 
     if (params.dispatchMode === 'NOW') {
       return this.dispatchMeeting(meeting.id);
@@ -761,15 +1029,17 @@ export class HireAgentService {
 
     try {
       if (!this.tavusKey) {
-        throw new Error('TAVUS_API_KEY is not configured on the server.');
+        logger.error('Meeting dispatch unavailable: video engine API key is missing');
+        throw new Error('Nexora AI meeting service is temporarily unavailable. Your credits have been refunded.');
       }
 
-      // Ensure PAL exists (and has conferencing layer if joining external meeting_url)
+      // Ensure agent profile exists (with external conferencing enabled when joining a meeting_url)
       let palId = meeting.palId;
       if (!palId || (meeting.meetingUrl && !meeting.conferencingEmail)) {
         const provisioned = await this.provisionTavusPal({
           name: meeting.agentName,
           faceId: meeting.faceId,
+          voiceId: meeting.voiceId,
           instructions: meeting.instructions,
           greeting: meeting.greeting,
           disclosureEnabled: meeting.disclosureEnabled,
@@ -780,8 +1050,12 @@ export class HireAgentService {
       }
 
       if (meeting.meetingUrl && !meeting.conferencingEmail) {
+        logger.error(
+          { meetingId: meeting.id, platform: meeting.platform },
+          'External meeting dispatch blocked: upstream conferencing plan not enabled on video engine',
+        );
         throw new Error(
-          'Tavus Conferencing Layer is not enabled on this Tavus API key/plan yet. Enable Conferencing in your Tavus dashboard or leave the meeting URL blank to use a direct Tavus video room.',
+          'External Google Meet, Zoom & Microsoft Teams dispatch is currently being activated on Nexora AI. Leave the meeting link blank to launch an instant Nexora Video Room right now — your credits have been refunded.',
         );
       }
 
@@ -819,7 +1093,10 @@ export class HireAgentService {
 
       if (!convRes.ok) {
         const errText = await convRes.text().catch(() => '');
-        throw new Error(`Tavus dispatch failed (${convRes.status}): ${errText.slice(0, 320)}`);
+        logger.error({ status: convRes.status, errText, meetingId: meeting.id }, 'Upstream conversation dispatch failed');
+        throw new Error(
+          'Could not connect your AI agent to the meeting right now. Please verify the meeting link and try again — your credits have been refunded.',
+        );
       }
 
       const convJson = (await convRes.json()) as {
@@ -877,6 +1154,7 @@ export class HireAgentService {
       description: reason,
       status: 'COMPLETED',
     });
+    this.persistUnifiedBalance(wallet);
   }
 
   private settleCompletedMeetingBilling(meeting: HireMeetingRecord, durationSeconds?: number): void {
@@ -1019,6 +1297,21 @@ export class HireAgentService {
     const eventType = String(payload.event_type || '');
     const conversationId = String(payload.conversation_id || '');
     const faceId = String(payload.face_id || payload.replica_id || '');
+    const voiceId = String(payload.voice_id || (payload.properties as any)?.voice_id || '');
+
+    // 0. Voice cloning status callback
+    if (eventType === 'application.voice_status_changed' || (voiceId && !conversationId && !faceId)) {
+      const voice = hireAgentStore.getState().voices.find((v) => v.voiceId === voiceId);
+      if (voice) {
+        const nextStatus = payload.status || (payload.properties as any)?.status;
+        const errMsg = payload.error_message || (payload.properties as any)?.error_message;
+        if (nextStatus) voice.status = nextStatus;
+        if (errMsg) voice.errorMessage = String(errMsg);
+        voice.updatedAt = new Date().toISOString();
+        hireAgentStore.save();
+      }
+      return;
+    }
 
     // 1. Face training status callback
     if (faceId && !conversationId) {
@@ -1125,7 +1418,7 @@ export class HireAgentService {
     }
 
     const targetUid = result.customerId || params.userUid;
-    const targetWallet = this.getOrCreateWallet({ userUid: targetUid, email: params.email });
+    const targetWallet = await this.syncUnifiedWallet({ userUid: targetUid, email: params.email });
     targetWallet.balanceCentsUsd += result.creditCents;
     targetWallet.totalPurchasedCentsUsd += result.creditCents;
     targetWallet.updatedAt = new Date().toISOString();
@@ -1138,7 +1431,7 @@ export class HireAgentService {
       description: `Paystack Credit Top-Up (+$${(result.creditCents / 100).toFixed(2)})`,
       status: 'COMPLETED',
     });
-    hireAgentStore.save();
+    this.persistUnifiedBalance(targetWallet);
 
     return {
       paid: true,
@@ -1161,7 +1454,17 @@ export class HireAgentService {
           ? 'image/webp'
           : lower.endsWith('.mp4')
             ? 'video/mp4'
-            : 'image/jpeg';
+            : lower.endsWith('.webm')
+              ? 'audio/webm'
+              : lower.endsWith('.wav')
+                ? 'audio/wav'
+                : lower.endsWith('.mp3')
+                  ? 'audio/mpeg'
+                  : lower.endsWith('.m4a')
+                    ? 'audio/mp4'
+                    : lower.endsWith('.ogg')
+                      ? 'audio/ogg'
+                      : 'image/jpeg';
       return { buffer, contentType };
     } catch {
       return null;

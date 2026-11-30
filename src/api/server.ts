@@ -1269,7 +1269,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
 
   app.get('/api/v1/payments/paystack/verify/:reference', async (request, reply) => {
     const params = z.object({ reference: z.string().min(1) }).parse(request.params);
-    const query = z.object({ phone: z.string().optional() }).parse(request.query);
+    const query = z.object({ phone: z.string().optional(), userUid: z.string().optional() }).parse(request.query);
 
     try {
       const verified = await paystackService.verifyTransaction(params.reference);
@@ -1295,6 +1295,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         customerId,
         verified.creditCents,
         verified.reference,
+        query.userUid,
       );
 
       return {

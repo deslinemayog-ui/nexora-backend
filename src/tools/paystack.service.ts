@@ -31,14 +31,21 @@ export const CREDIT_PACKAGES: CreditPackage[] = [
     name: 'Pro Campaign',
     creditCents: 2500,
     creditDollars: '25.00',
-    submissionsEstimate: 'Up to 25 submissions',
+    submissionsEstimate: '25+ submissions or ~52 min AI agent',
+  },
+  {
+    id: 'pack_29',
+    name: '1-Hr AI Meeting Agent',
+    creditCents: 2900,
+    creditDollars: '29.00',
+    submissionsEstimate: '60 min AI Meeting Agent or 29+ apps',
   },
   {
     id: 'pack_50',
-    name: 'Scale Pack',
+    name: 'Scale & Avatar Pack',
     creditCents: 5000,
     creditDollars: '50.00',
-    submissionsEstimate: 'Up to 50 submissions',
+    submissionsEstimate: 'Custom Avatar ($49) or 103m AI agent',
   },
 ];
 

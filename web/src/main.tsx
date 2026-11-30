@@ -4,7 +4,6 @@ import { App } from './App';
 import { LandingPage } from './pages/LandingPage';
 import { LegalPage } from './pages/LegalPages';
 import { CompanyPortal } from './pages/CompanyPortal';
-import { HireAgentPortal } from './pages/HireAgentPortal';
 import { PublicVacancyPage } from './pages/PublicVacancyPage';
 import './styles.css';
 
@@ -25,16 +24,19 @@ const RootRouter: React.FC = () => {
     }
   };
 
-  const normalized = pathname.replace(/\/+$/, '') || '/';
+  const normalized = pathname.split('?')[0].replace(/\/+$/, '') || '/';
   const hasPaystackRef =
     typeof window !== 'undefined' &&
     (new URLSearchParams(window.location.search).has('reference') ||
       new URLSearchParams(window.location.search).has('trxref'));
 
-  if (normalized === '/hire-agent' || normalized.startsWith('/hire-agent/')) {
-    return <HireAgentPortal onNavigate={navigate} />;
-  }
-  if (normalized === '/app' || normalized.startsWith('/app/') || hasPaystackRef) {
+  if (
+    normalized === '/app' ||
+    normalized.startsWith('/app/') ||
+    normalized === '/hire-agent' ||
+    normalized.startsWith('/hire-agent/') ||
+    hasPaystackRef
+  ) {
     return <App />;
   }
   if (normalized.startsWith('/company') || normalized.startsWith('/agent')) {

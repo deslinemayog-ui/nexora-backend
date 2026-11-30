@@ -18,6 +18,36 @@ export function registerHireAgentRoutes(app: FastifyInstance): void {
     return { ok: true, data };
   });
 
+  // 2b. Live Tavus stock voices + user's cloned voices
+  app.get('/api/v1/hire-agent/voices', async (request) => {
+    const q = z.object({ userUid: z.string().optional() }).parse(request.query || {});
+    const data = await hireAgentService.listVoices(q.userUid);
+    return { ok: true, data };
+  });
+
+  // 2c. Clone user's own voice (in-browser mic recording, uploaded audio, or public audio URL)
+  app.post('/api/v1/hire-agent/voices', async (request, reply) => {
+    const body = z
+      .object({
+        userUid: z.string().min(1),
+        email: z.string().optional(),
+        voiceName: z.string().min(2).max(80),
+        description: z.string().max(300).optional(),
+        trainingAudioUrl: z.string().optional(),
+        audioBase64: z.string().optional(),
+        audioMimeType: z.string().optional(),
+        voiceConsentConfirmed: z.boolean(),
+      })
+      .parse(request.body || {});
+    try {
+      const data = await hireAgentService.createClonedVoice(body);
+      return { ok: true, data };
+    } catch (err: any) {
+      const status = /consent|short|valid HTTPS|limit/i.test(err?.message || '') ? 400 : 502;
+      return reply.status(status).send({ ok: false, error: err?.message || 'Failed to clone voice' });
+    }
+  });
+
   // 3. Dashboard state for authenticated Google user
   app.get('/api/v1/hire-agent/dashboard', async (request, reply) => {
     const q = z
@@ -72,6 +102,8 @@ export function registerHireAgentRoutes(app: FastifyInstance): void {
         faceId: z.string().min(3),
         faceName: z.string().min(1).max(80),
         faceThumbnailUrl: z.string().optional(),
+        voiceId: z.string().optional(),
+        voiceName: z.string().optional(),
         systemPrompt: z.string().min(10).max(5000),
         greeting: z.string().max(500).optional(),
         disclosureEnabled: z.boolean().optional(),
@@ -106,6 +138,8 @@ export function registerHireAgentRoutes(app: FastifyInstance): void {
         faceId: z.string().min(3),
         faceName: z.string().min(1).max(80),
         faceThumbnailUrl: z.string().optional(),
+        voiceId: z.string().optional(),
+        voiceName: z.string().optional(),
         title: z.string().min(2).max(120),
         meetingUrl: z.string().optional(),
         dispatchMode: z.enum(['NOW', 'SCHEDULED']),
