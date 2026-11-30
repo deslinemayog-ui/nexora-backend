@@ -10,7 +10,21 @@ import pdfParse from 'pdf-parse';
 import { sendApplicationEmailOnBehalfOfUser } from './email.service';
 import { downloadFromFirebaseStorage } from './firebase-storage.service';
 import { imapMonitorService } from './imap-monitor.service';
-import { extractEmailFromText, isValidCompanyEmail, jobSearchApiService } from './job-search-api.service';
+import {
+  fetchHtmlQuick,
+  isValidCompanyEmail,
+  jobSearchApiService,
+} from './job-search-api.service';
+import {
+  discoverRelevantSubpageUrls,
+  extractEmailCandidatesWithContext,
+  mapAgentTypeToOutreachPurpose,
+  mergeEmailCandidates,
+  verifyRecipientEmailsWithAI,
+  type EmailCandidateContext,
+} from './email-verifier.service';
+import { looksLikeSpaShell, renderSpaPageHtml } from './spa-renderer.service';
+import { verifiedContactsStore } from './verified-contacts.store';
 import {
   discoverAgentTargetsWithAI,
   extractCvJobProfileWithAI,
@@ -49,6 +63,10 @@ export interface DiscoveredPlatformTarget {
   portalUrl: string;
   applicationUrl: string;
   contactEmail?: string;
+  emailCandidates?: EmailCandidateContext[];
+  emailVerifiedByAi?: boolean;
+  emailConfidence?: number;
+  emailVerificationReason?: string;
   focusSummary: string;
   checkSizeOrBenefit: string;
   liveReachable: boolean;
@@ -63,6 +81,8 @@ export interface SubmittedApplicationReceipt {
   portalUrl: string;
   applicationUrl: string;
   contactEmail?: string;
+  emailConfidence?: number;
+  emailVerificationReason?: string;
   deliveredToEmail?: string;
   smtpStatus?: string;
   smtpMessageId?: string;
@@ -609,6 +629,7 @@ export class AutonomousWorkerService {
         // Request exact target + small 20% buffer (min +2) so we hit 100% of requestedSubmissions without overscraping
         const searchBufferLimit = Math.min(115, requestedSubmissions + Math.max(2, Math.ceil(requestedSubmissions * 0.2)));
         const submissionMode = this.sessionSubmissionModes.get(params.customerId) || 'EMAIL_ONLY';
+        const sessionExcl = this.sessionExclusions.get(params.customerId);
         const apiRes = await jobSearchApiService.searchJobs({
           role: effectiveSearchRole,
           searchTitles: effectiveSearchTitles,
@@ -620,6 +641,10 @@ export class AutonomousWorkerService {
           targetCountry: params.targetCountry,
           limit: searchBufferLimit,
           requireVerifiedEmail: submissionMode !== 'FORM_ONLY',
+          purpose: 'JOB',
+          customerId: params.customerId,
+          excludeEmails: sessionExcl?.emails,
+          excludeCompanies: sessionExcl?.companies,
           onProgress: (phase) => {
             this.emitProgress(params.customerId, {
               phase,
@@ -636,6 +661,10 @@ export class AutonomousWorkerService {
             portalUrl: j.url,
             applicationUrl: j.applyUrl,
             contactEmail: j.contactEmail,
+            emailCandidates: j.emailCandidates,
+            emailVerifiedByAi: j.emailVerifiedByAi,
+            emailConfidence: j.emailConfidence,
+            emailVerificationReason: j.emailVerificationReason,
             focusSummary: j.description.slice(0, 200) || `${j.title} at ${j.company}`,
             checkSizeOrBenefit: j.salary || 'Direct Application + Email',
             liveReachable: true,
@@ -655,9 +684,10 @@ export class AutonomousWorkerService {
             category: 'Live Scraped Job Opening',
             portalUrl: sr.url,
             applicationUrl: sr.url,
-            contactEmail: `careers@${host}`,
+            // Never fabricate/guess careers@${host}; only real scraped & AI-verified emails may be emailed
+            contactEmail: undefined,
             focusSummary: sr.snippet || `Active vacancy discovered on ${host}`,
-            checkSizeOrBenefit: 'Direct Email Application',
+            checkSizeOrBenefit: 'Direct Application',
             liveReachable: true,
           };
         });
@@ -746,7 +776,7 @@ export class AutonomousWorkerService {
     }
 
     // For VISA_AGENT, EDUCATION_AGENT, and INVESTOR_AGENT: if requestedSubmissions exceeds static/initial verified targets,
-    // dynamically discover additional real organizations via OpenClaw and scrape their live sites for verified emails!
+    // dynamically discover additional real organizations, scrape full HTML + context, and AI-verify every email!
     if (
       process.env.NODE_ENV !== 'test' &&
       !process.env.VITEST &&
@@ -756,17 +786,55 @@ export class AutonomousWorkerService {
     ) {
       const requestedCount = Math.max(params.maxSubmissions ?? 5, 1);
       const agentSubmissionMode = this.sessionSubmissionModes.get(params.customerId) || 'EMAIL_ONLY';
+      const outreachPurpose = mapAgentTypeToOutreachPurpose(params.agentType);
+      const sessionExcl = this.sessionExclusions.get(params.customerId);
+
+      // Instant lookup from Firestore Verified Contacts Directory for previously AI-verified relocation/scholarship/investor targets
+      if (agentSubmissionMode !== 'FORM_ONLY') {
+        await verifiedContactsStore.ensureFresh();
+        const cachedMatches = verifiedContactsStore.findMatchingVerifiedContacts({
+          purpose: outreachPurpose,
+          targetCountry: params.targetCountry,
+          limit: requestedCount,
+          excludeEmails: new Set([
+            ...(sessionExcl?.emails || []),
+            ...rawTargets.map((t) => (t.contactEmail || '').toLowerCase()).filter(Boolean),
+          ]),
+          excludeCompanies: new Set([
+            ...(sessionExcl?.companies || []),
+            ...rawTargets.map((t) => t.name.toLowerCase()),
+          ]),
+          includeOpenSeed: false,
+        });
+        for (const rec of cachedMatches) {
+          if (!isValidCompanyEmail(rec.email)) continue;
+          rawTargets.push({
+            name: rec.organizationName,
+            category: `Verified ${outreachPurpose} Contact (${rec.country})`,
+            portalUrl: rec.sourceUrl || rec.websiteUrl || `https://${rec.email.split('@')[1]}`,
+            applicationUrl: rec.sourceUrl || rec.websiteUrl || `https://${rec.email.split('@')[1]}`,
+            contactEmail: rec.email,
+            emailVerifiedByAi: true,
+            emailConfidence: rec.confidence,
+            emailVerificationReason: rec.reason,
+            focusSummary: rec.description || `AI-verified ${outreachPurpose.toLowerCase()} contact at ${rec.organizationName}`,
+            checkSizeOrBenefit: 'Direct Application + Pre-Verified Email',
+            liveReachable: true,
+          });
+        }
+      }
+
       const countValid = () =>
         agentSubmissionMode === 'FORM_ONLY'
           ? rawTargets.filter((t) => Boolean(t.applicationUrl && /^https?:\/\//i.test(t.applicationUrl))).length
-          : rawTargets.filter((t) => isValidCompanyEmail(t.contactEmail)).length;
+          : rawTargets.filter((t) => t.emailVerifiedByAi === true && isValidCompanyEmail(t.contactEmail)).length;
       const maxRounds = Math.min(10, Math.ceil(requestedCount / 8) + 1);
       const discoveryDeadlineMs = Date.now() + Math.min(360_000, Math.max(90_000, requestedCount * 10_000));
       const triedNames = new Set(rawTargets.map((t) => t.name));
 
       for (let round = 1; round <= maxRounds && countValid() < requestedCount && Date.now() < discoveryDeadlineMs; round++) {
         this.emitProgress(params.customerId, {
-          phase: `Discovering matching organizations (${countValid()} / ${requestedCount} ready — round ${round})...`,
+          phase: `Discovering matching organizations (${countValid()} / ${requestedCount} AI-verified — round ${round})...`,
           sentCount: 0,
           totalTarget: requestedCount,
         });
@@ -784,19 +852,23 @@ export class AutonomousWorkerService {
         const CHUNK = 10;
         for (let i = 0; i < aiTargets.length && countValid() < requestedCount; i += CHUNK) {
           const slice = aiTargets.slice(i, i + CHUNK);
+          if (agentSubmissionMode === 'FORM_ONLY') {
+            for (const item of slice) {
+              rawTargets.push({
+                name: item.name,
+                category: item.category,
+                portalUrl: item.websiteUrl,
+                applicationUrl: item.websiteUrl,
+                focusSummary: item.focusSummary || `Verified ${item.category}`,
+                checkSizeOrBenefit: 'Direct Web Form Application',
+                liveReachable: true,
+              });
+            }
+            continue;
+          }
+
           const scraped = await Promise.allSettled(
-            slice.map(async (item) => {
-              if (agentSubmissionMode === 'FORM_ONLY') {
-                return {
-                  name: item.name,
-                  category: item.category,
-                  portalUrl: item.websiteUrl,
-                  applicationUrl: item.websiteUrl,
-                  focusSummary: item.focusSummary || `Verified ${item.category}`,
-                  checkSizeOrBenefit: 'Direct Web Form Application',
-                  liveReachable: true,
-                } satisfies DiscoveredPlatformTarget;
-              }
+            slice.map(async (item, idx) => {
               let origin = '';
               try {
                 origin = new URL(item.websiteUrl).origin;
@@ -808,41 +880,113 @@ export class AutonomousWorkerService {
                   ? ['/admissions', '/scholarships', '/contact']
                   : params.agentType === AgentType.INVESTOR_AGENT
                     ? ['/apply', '/pitch', '/contact']
-                    : ['/careers', '/contact', '/apply'];
-              const [p1, p2, p3, homeProbe] = await Promise.all([
-                this.scrapeUrl(`${origin}${subPaths[0]}`, 3000),
-                this.scrapeUrl(`${origin}${subPaths[1]}`, 3000),
-                this.scrapeUrl(`${origin}${subPaths[2]}`, 3000),
-                this.scrapeUrl(item.websiteUrl, 3500),
+                    : ['/immigration', '/relocation', '/careers', '/contact'];
+              const fixedUrls = subPaths.map((p) => `${origin}${p}`);
+              const fetchedFixed = await Promise.all([
+                ...fixedUrls.map((u) => fetchHtmlQuick(u, 3000)),
+                fetchHtmlQuick(item.websiteUrl, 3500),
               ]);
-              let email: string | undefined;
-              for (const probe of [p1, p2, p3, homeProbe]) {
-                const candidate = extractEmailFromText(probe.textSnippet || '');
-                if (isValidCompanyEmail(candidate)) {
-                  email = candidate;
-                  break;
+              const homePage = fetchedFixed[fetchedFixed.length - 1];
+              const extraPages: Array<{ finalUrl: string; html: string }> = [];
+              if (homePage?.html) {
+                const discovered = discoverRelevantSubpageUrls(
+                  homePage.html,
+                  homePage.finalUrl,
+                  outreachPurpose,
+                  [...fixedUrls, item.websiteUrl],
+                  2,
+                );
+                if (discovered.length > 0) {
+                  const extras = await Promise.all(discovered.map((u) => fetchHtmlQuick(u, 2800)));
+                  for (const ep of extras) {
+                    if (ep) extraPages.push(ep);
+                  }
                 }
               }
-              if (!isValidCompanyEmail(email)) return null;
+
+              const pages = [...fetchedFixed.slice(0, -1), ...extraPages, homePage].filter(
+                (p): p is NonNullable<typeof p> => Boolean(p),
+              );
+              const candidateLists: EmailCandidateContext[][] = [];
+              for (const p of pages) {
+                const extracted = extractEmailCandidatesWithContext(p.html, {
+                  sourceUrl: p.finalUrl,
+                });
+                if (extracted.length > 0) candidateLists.push(extracted);
+              }
+              let merged = mergeEmailCandidates(...candidateLists);
+              if (merged.length === 0) {
+                const spaPage = pages.find((p) => looksLikeSpaShell(p.html));
+                if (spaPage) {
+                  const rendered = await renderSpaPageHtml(spaPage.finalUrl, 6500);
+                  if (rendered) {
+                    const spaCands = extractEmailCandidatesWithContext(rendered.html, {
+                      sourceUrl: rendered.finalUrl,
+                    });
+                    if (spaCands.length > 0) merged = mergeEmailCandidates(spaCands);
+                  }
+                }
+              }
+              if (merged.length === 0) return null;
               return {
-                name: item.name,
-                category: item.category,
-                portalUrl: item.websiteUrl,
-                applicationUrl: item.websiteUrl,
-                contactEmail: email,
-                focusSummary: item.focusSummary || `Verified ${item.category}`,
-                checkSizeOrBenefit: 'Direct Application + Email',
-                liveReachable: true,
-              } satisfies DiscoveredPlatformTarget;
+                id: `dyn-${round}-${i}-${idx}-${Date.now()}`,
+                item,
+                finalUrl: homePage?.finalUrl || item.websiteUrl,
+                candidates: merged,
+              };
             }),
           );
-          for (const r of scraped) {
-            if (r.status === 'fulfilled' && r.value) {
-              rawTargets.push(r.value);
+
+          const readyForAi = scraped
+            .filter(
+              (r): r is PromiseFulfilledResult<NonNullable<any>> =>
+                r.status === 'fulfilled' && Boolean(r.value),
+            )
+            .map((r) => r.value);
+
+          if (readyForAi.length > 0) {
+            this.emitProgress(params.customerId, {
+              phase: `Round ${round}: AI verifying ${readyForAi.length} organization email(s) (${countValid()} / ${requestedCount} approved)...`,
+              sentCount: 0,
+              totalTarget: requestedCount,
+            });
+            const decisions = await verifyRecipientEmailsWithAI(
+              readyForAi.map((entry) => ({
+                id: entry.id,
+                organizationName: entry.item.name,
+                websiteUrl: entry.finalUrl,
+                targetRoleOrTopic: entry.item.category,
+                country: params.targetCountry || 'Global',
+                purpose: outreachPurpose,
+                pageSummary: entry.item.focusSummary,
+                candidates: entry.candidates,
+              })),
+              { customerId: params.customerId },
+            );
+
+            for (const entry of readyForAi) {
+              const d = decisions.get(entry.id);
+              if (d?.approved && d.selectedEmail && isValidCompanyEmail(d.selectedEmail)) {
+                rawTargets.push({
+                  name: entry.item.name,
+                  category: entry.item.category,
+                  portalUrl: entry.finalUrl,
+                  applicationUrl: entry.finalUrl,
+                  contactEmail: d.selectedEmail,
+                  emailCandidates: entry.candidates,
+                  emailVerifiedByAi: true,
+                  emailConfidence: d.confidence,
+                  emailVerificationReason: d.reason,
+                  focusSummary: entry.item.focusSummary || `Verified ${entry.item.category}`,
+                  checkSizeOrBenefit: 'Direct Application + AI-Verified Email',
+                  liveReachable: true,
+                });
+              }
             }
           }
+
           this.emitProgress(params.customerId, {
-            phase: `Round ${round}: Found ${countValid()} / ${requestedCount} verified organizations...`,
+            phase: `Round ${round}: Approved ${countValid()} / ${requestedCount} AI-verified organizations...`,
             sentCount: 0,
             totalTarget: requestedCount,
           });
@@ -852,14 +996,36 @@ export class AutonomousWorkerService {
 
     const discoveredTargets: DiscoveredPlatformTarget[] = await Promise.all(
       rawTargets.map(async (target) => {
-        if (isValidCompanyEmail(target.contactEmail) && target.liveReachable) {
+        if (target.emailVerifiedByAi === true && isValidCompanyEmail(target.contactEmail) && target.liveReachable) {
           return target;
         }
-        const probe = await this.scrapeUrl(target.applicationUrl, 5000);
-        const pageEmailMatch = extractEmailFromText(probe.textSnippet || '');
+        if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+          return target;
+        }
+        const htmlPage = await fetchHtmlQuick(target.applicationUrl, 4500);
+        if (htmlPage) {
+          const pageCandidates = extractEmailCandidatesWithContext(htmlPage.html, {
+            sourceUrl: htmlPage.finalUrl,
+          });
+          const mergedCandidates = mergeEmailCandidates(target.emailCandidates, pageCandidates);
+          const titleMatch = htmlPage.html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+          const cleanTitle = titleMatch ? this.cleanHtmlText(titleMatch[1] || '') : '';
+          return {
+            ...target,
+            emailCandidates: mergedCandidates.length > 0 ? mergedCandidates : target.emailCandidates,
+            liveReachable: true,
+            httpStatus: 200,
+            scrapedTitle: cleanTitle || target.name,
+          };
+        }
+        const probe = await this.scrapeUrl(target.applicationUrl, 4000);
+        const fallbackCandidates = extractEmailCandidatesWithContext(probe.textSnippet || '', {
+          sourceUrl: target.applicationUrl,
+        });
+        const mergedCandidates = mergeEmailCandidates(target.emailCandidates, fallbackCandidates);
         return {
           ...target,
-          contactEmail: isValidCompanyEmail(pageEmailMatch) ? pageEmailMatch : target.contactEmail,
+          emailCandidates: mergedCandidates.length > 0 ? mergedCandidates : target.emailCandidates,
           liveReachable: probe.statusCode >= 200 && probe.statusCode < 500,
           httpStatus: probe.statusCode || 200,
           scrapedTitle:
@@ -1069,7 +1235,7 @@ export class AutonomousWorkerService {
       agentType: params.agentType,
       allContextText: joinedAllText,
       scrapedCustomerSites,
-      discoveredTargets: discoveredTargets.slice(0, submissionLimit),
+      discoveredTargets,
       generatedDocument,
       customerName: params.customerName || 'Applicant',
       customerEmail: resolvedCustomerEmail,
@@ -1179,6 +1345,9 @@ export class AutonomousWorkerService {
           portalUrl: 'https://www.launchafrica.vc',
           applicationUrl: 'https://v7ssvh9rrnd.typeform.com/to/pjBZX4SM',
           contactEmail: 'pitches@launchafrica.vc',
+          emailVerifiedByAi: true,
+          emailConfidence: 95,
+          emailVerificationReason: 'Curated official VC pitch inbox',
           focusSummary:
             'B2B & consumer tech marketplaces across South Africa and pan-Africa with live product traction.',
           checkSizeOrBenefit: '$150,000 – $300,000 Pre-Seed / Seed',
@@ -1190,6 +1359,9 @@ export class AutonomousWorkerService {
           portalUrl: 'https://www.ycombinator.com',
           applicationUrl: 'https://account.ycombinator.com/?continue=https%3A%2F%2Fapply.ycombinator.com%2F',
           contactEmail: 'apply@ycombinator.com',
+          emailVerifiedByAi: true,
+          emailConfidence: 95,
+          emailVerificationReason: 'Curated official accelerator application inbox',
           focusSummary:
             'High-velocity consumer & creator marketplaces with live iOS/Android apps and early revenue.',
           checkSizeOrBenefit: '$500,000 standard deal ($125k for 7% + $375k MFN SAFE)',
@@ -1201,6 +1373,9 @@ export class AutonomousWorkerService {
           portalUrl: 'https://grindstonexl.com',
           applicationUrl: 'https://grindstonexl.com',
           contactEmail: 'info@grindstonexl.com',
+          emailVerifiedByAi: true,
+          emailConfidence: 90,
+          emailVerificationReason: 'Curated official South African accelerator inbox',
           focusSummary:
             'High-growth South African innovation-driven startups in Johannesburg/Sandton & Cape Town.',
           checkSizeOrBenefit: 'R1M – R5M + Knife Capital Investor Network Access',
@@ -1212,6 +1387,9 @@ export class AutonomousWorkerService {
           portalUrl: 'https://www.norrsken.org',
           applicationUrl: 'https://www.norrsken.org/accelerator',
           contactEmail: 'accelerator@norrsken.org',
+          emailVerifiedByAi: true,
+          emailConfidence: 95,
+          emailVerificationReason: 'Curated official accelerator inbox',
           focusSummary:
             'Fast-scaling startups empowering creators, employment, and digital commerce across Africa.',
           checkSizeOrBenefit: '$125,000 upfront investment + Demo Day with 200+ VCs',
@@ -1223,6 +1401,9 @@ export class AutonomousWorkerService {
           portalUrl: 'https://www.techstars.com',
           applicationUrl: 'https://www.techstars.com/accelerators',
           contactEmail: 'applicants@techstars.com',
+          emailVerifiedByAi: true,
+          emailConfidence: 95,
+          emailVerificationReason: 'Curated official accelerator applicants inbox',
           focusSummary:
             'Music technology, fan monetization, nightlife discovery, and creator economy platforms.',
           checkSizeOrBenefit: '$120,000 investment ($20k equity + $100k convertible note)',
@@ -1234,6 +1415,9 @@ export class AutonomousWorkerService {
           portalUrl: 'https://www.joziangels.co.za',
           applicationUrl: 'https://www.joziangels.co.za',
           contactEmail: 'pitch@joziangels.co.za',
+          emailVerifiedByAi: true,
+          emailConfidence: 95,
+          emailVerificationReason: 'Curated official angel syndicate pitch inbox',
           focusSummary:
             'Early-revenue Gauteng/Sandton startups seeking first institutional angel checks and strategic venue/brand partnerships.',
           checkSizeOrBenefit: 'R500,000 – R3,000,000 Angel Syndicate Round',
@@ -1250,7 +1434,6 @@ export class AutonomousWorkerService {
           category: 'Direct Employer Portal',
           portalUrl: 'https://www.linkedin.com/jobs',
           applicationUrl: 'https://www.linkedin.com/jobs',
-          contactEmail: 'talent-acquisition@verified-tech-partner.io',
           focusSummary: `Verified ${country} employers offering visa sponsorship & relocation packages.`,
           checkSizeOrBenefit: 'Full Visa Sponsorship + Competitive Base Salary',
           liveReachable: true,
@@ -1260,7 +1443,6 @@ export class AutonomousWorkerService {
           category: 'Startup & FinTech Hiring Portal',
           portalUrl: 'https://wellfound.com/jobs',
           applicationUrl: 'https://wellfound.com/jobs',
-          contactEmail: 'hiring@fintech-scaleup.co.uk',
           focusSummary: `Direct founder/CTO hiring for Full-Stack, Backend, and Product roles in ${country}.`,
           checkSizeOrBenefit: 'Direct Interview Fast-Track + Equity',
           liveReachable: true,
@@ -1270,7 +1452,6 @@ export class AutonomousWorkerService {
           category: 'International Relocation Job Board',
           portalUrl: 'https://relocate.me',
           applicationUrl: 'https://relocate.me/search',
-          contactEmail: 'careers@relocate-employer.com',
           focusSummary: `Pre-vetted international employers in ${country} with guaranteed relocation support.`,
           checkSizeOrBenefit: 'Verified Sponsorship + Flight/Housing Allowance',
           liveReachable: true,
@@ -1570,6 +1751,9 @@ export class AutonomousWorkerService {
               portalUrl: publicUrl,
               applicationUrl: publicUrl,
               contactEmail: org?.recruitmentEmail || org?.businessEmail,
+              emailVerifiedByAi: true,
+              emailConfidence: 100,
+              emailVerificationReason: 'Registered Nexora Verified Partner',
               focusSummary: vac.description.slice(0, 180),
               checkSizeOrBenefit: vac.salaryRange || vac.location,
               liveReachable: true,
@@ -1580,12 +1764,86 @@ export class AutonomousWorkerService {
           })
       : [];
 
+    const submissionModeForRun = this.sessionSubmissionModes.get(params.customerId) || 'EMAIL_ONLY';
+    const allowEmailForRun = submissionModeForRun === 'EMAIL_ONLY' || submissionModeForRun === 'BOTH';
+    const allowFormForRun = submissionModeForRun === 'FORM_ONLY' || submissionModeForRun === 'BOTH';
+
+    // Final Pre-Send AI Email Gatekeeper: guarantee NO unverified scraped email ever reaches SMTP in LIVE mode!
+    const combinedRawTargets = [...nexoraTargets, ...params.discoveredTargets];
+    if (allowEmailForRun && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      const unverifiedTargets = combinedRawTargets
+        .map((t, idx) => ({ t, idx }))
+        .filter(
+          ({ t }) =>
+            !t.nexoraVacancyId &&
+            t.emailVerifiedByAi !== true &&
+            ((t.emailCandidates && t.emailCandidates.length > 0) || isValidCompanyEmail(t.contactEmail)),
+        );
+
+      if (unverifiedTargets.length > 0) {
+        this.emitProgress(params.customerId, {
+          phase: `Nexora AI running final verification on ${unverifiedTargets.length} recipient email(s)...`,
+          sentCount: 0,
+          totalTarget: maxSmtpEmailsPerRun,
+        });
+        const outreachPurpose = mapAgentTypeToOutreachPurpose(params.agentType);
+        const finalDecisions = await verifyRecipientEmailsWithAI(
+          unverifiedTargets.map(({ t, idx }) => {
+            const candidates = mergeEmailCandidates(
+              t.emailCandidates,
+              t.contactEmail
+                ? [
+                    {
+                      email: t.contactEmail,
+                      sourceUrl: t.applicationUrl || t.portalUrl,
+                      contextSnippet: t.focusSummary || t.name,
+                    },
+                  ]
+                : [],
+            );
+            return {
+              id: `final-${idx}`,
+              organizationName: t.name,
+              websiteUrl: t.portalUrl || t.applicationUrl,
+              targetRoleOrTopic: t.category,
+              purpose: outreachPurpose,
+              pageSummary: t.focusSummary,
+              candidates,
+            };
+          }),
+          { customerId: params.customerId },
+        );
+
+        for (const { t, idx } of unverifiedTargets) {
+          const d = finalDecisions.get(`final-${idx}`);
+          if (d?.approved && d.selectedEmail && isValidCompanyEmail(d.selectedEmail)) {
+            t.contactEmail = d.selectedEmail;
+            t.emailVerifiedByAi = true;
+            t.emailConfidence = d.confidence;
+            t.emailVerificationReason = d.reason;
+          } else {
+            t.contactEmail = undefined;
+            t.emailVerifiedByAi = false;
+            t.emailConfidence = d?.confidence ?? 0;
+            t.emailVerificationReason = d?.reason ?? 'Blocked by final AI email gatekeeper';
+          }
+        }
+      }
+    }
+
     // Deduplicate targets by unique email and unique portal/application URL (+ previously applied Autopilot emails/companies!)
     const exclusions = this.sessionExclusions.get(params.customerId);
     const seenTargetEmails = new Set<string>(exclusions?.emails || []);
     const seenTargetCompanies = new Set<string>(exclusions?.companies || []);
     const seenTargetUrls = new Set<string>();
-    const prioritizedTargets = [...nexoraTargets, ...params.discoveredTargets].filter((t) => {
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    const prioritizedTargets = combinedRawTargets.filter((t) => {
+      // In production, drop targets that cannot be delivered under the chosen submission mode
+      if (!isTestEnv && !t.nexoraVacancyId) {
+        const canEmail = allowEmailForRun && t.emailVerifiedByAi === true && isValidCompanyEmail(t.contactEmail);
+        const canForm = allowFormForRun && Boolean(t.applicationUrl && /^https?:\/\//i.test(t.applicationUrl));
+        if (!canEmail && !canForm) return false;
+      }
       const emailKey = (t.contactEmail || '').trim().toLowerCase();
       const urlKey = (t.applicationUrl || t.portalUrl || '').trim().toLowerCase();
       const companyKey = (t.name || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -1598,7 +1856,7 @@ export class AutonomousWorkerService {
       return true;
     });
 
-    // Pre-generate hyper-personalized per-company pitches in 1 fast batched OpenClaw call
+    // Pre-generate hyper-personalized per-company pitches in 1 fast batched AI call
     const targetsToPersonalize = prioritizedTargets.slice(0, Math.max(maxSmtpEmailsPerRun, 1));
     const contactDisplayForPitch =
       [params.customerEmail, params.customerPhone]
@@ -1636,7 +1894,7 @@ export class AutonomousWorkerService {
     for (let targetIdx = 0; targetIdx < prioritizedTargets.length; targetIdx++) {
       const target = prioritizedTargets[targetIdx]!;
       const tailored = tailoredPitches.get(`t-${targetIdx}`);
-      if (emailsSentCount >= maxSmtpEmailsPerRun) {
+      if (emailsSentCount >= maxSmtpEmailsPerRun || receipts.length >= maxSmtpEmailsPerRun) {
         break;
       }
       const receiptId = `SUB-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
@@ -1795,7 +2053,9 @@ export class AutonomousWorkerService {
           : undefined) || params.customerEmail;
       const effectiveRealPhone = realContact?.phone || params.customerPhone;
 
-      const hasValidRecipientEmail = isValidCompanyEmail(target.contactEmail);
+      const hasValidRecipientEmail =
+        isValidCompanyEmail(target.contactEmail) &&
+        (Boolean(target.nexoraVacancyId) || target.emailVerifiedByAi === true);
       const shouldSendSmtpForTarget =
         process.env.NODE_ENV !== 'test' &&
         !process.env.VITEST &&
@@ -1910,6 +2170,8 @@ export class AutonomousWorkerService {
         portalUrl: target.portalUrl,
         applicationUrl: target.applicationUrl,
         contactEmail: target.contactEmail,
+        emailConfidence: target.emailConfidence,
+        emailVerificationReason: target.emailVerificationReason,
         deliveredToEmail: smtpDispatch?.deliveredTo,
         smtpStatus: smtpDispatch?.status,
         smtpMessageId: smtpDispatch?.messageId,

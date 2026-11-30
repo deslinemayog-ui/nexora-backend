@@ -25,7 +25,7 @@ import {
   Video,
   Zap,
 } from 'lucide-react';
-import { NexoraLogo } from '../components/NexoraLogo';
+import { NexoraIcon, NexoraLogo } from '../components/NexoraLogo';
 
 interface LandingPageProps {
   onNavigate: (path: string) => void;
@@ -409,24 +409,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '14px' }}>
-                      <div
+                      <img
+                        src="/images/ai-interviewer-audrey.jpg"
+                        alt="Audrey — Photorealistic Human AI Interviewer on Nexora AI"
                         style={{
-                          width: '56px',
-                          height: '56px',
+                          width: '58px',
+                          height: '58px',
                           borderRadius: '50%',
-                          background: 'linear-gradient(135deg, #005c4b, #38bdf8)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: '20px',
-                          fontWeight: 800,
-                          color: '#fff',
+                          objectFit: 'cover',
                           border: '2px solid #34d399',
+                          boxShadow: '0 0 18px rgba(52, 211, 153, 0.35)',
                           flexShrink: 0,
+                          background: '#0b141a',
                         }}
-                      >
-                        A
-                      </div>
+                      />
                       <div style={{ flex: 1 }}>
                         <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#fff' }}>
                           Audrey • Photorealistic Human AI Interviewer
@@ -543,7 +539,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 800, color: '#fff' }}>⚡ Morning Autopilot Active</span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 800, color: '#fff' }}>
+                        <NexoraIcon size={20} active />
+                        <span>Morning Autopilot Active</span>
+                      </span>
                       <span style={{ fontSize: '11px', fontWeight: 700, color: '#34d399' }}>08:00 Daily • $0.10/job</span>
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12px', color: '#cbd5e1' }}>
@@ -589,6 +588,148 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               engine, and set retake limits. Usage is billed transparently per minute on your monthly Paystack invoice —
               zero monthly subscription required.
             </p>
+          </div>
+
+          {/* Editorial Live AI Video Interview Studio Visual */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))',
+              gap: '22px',
+              alignItems: 'stretch',
+              marginBottom: '26px',
+            }}
+          >
+            <div className="nx-landing-img-frame" style={{ minHeight: '280px' }}>
+              <img
+                src="/images/ai-interview-studio.jpg"
+                alt="Candidate speaking with a photorealistic AI interviewer inside the Nexora AI Video Interview Studio"
+                loading="lazy"
+                style={{ width: '100%', height: '100%', minHeight: '280px', maxHeight: '360px', objectFit: 'cover' }}
+              />
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  background:
+                    'linear-gradient(180deg, rgba(5, 9, 14, 0.05) 35%, rgba(5, 9, 14, 0.88) 100%)',
+                  pointerEvents: 'none',
+                }}
+              />
+              <div
+                style={{
+                  position: 'absolute',
+                  left: '16px',
+                  right: '16px',
+                  bottom: '16px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    padding: '5px 11px',
+                    borderRadius: '999px',
+                    background: 'rgba(5, 9, 14, 0.78)',
+                    border: '1px solid rgba(52, 211, 153, 0.4)',
+                    color: '#6ee7b7',
+                    backdropFilter: 'blur(8px)',
+                  }}
+                >
+                  ● WHITE-LABEL AI STUDIO • HD VIDEO + DUAL AUDIO
+                </span>
+                <span style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600 }}>
+                  Zero 3rd-party lobby or downloads
+                </span>
+              </div>
+            </div>
+
+            <div
+              className="nx-glass-card"
+              style={{
+                padding: '24px',
+                borderRadius: '20px',
+                borderColor: 'rgba(16, 185, 129, 0.28)',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                gap: '16px',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '11px', fontWeight: 800, color: '#38bdf8', textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '8px' }}>
+                  How Employer AI Screening Works
+                </div>
+                <h3 style={{ fontSize: '20px', fontWeight: 800, color: '#ffffff', margin: '0 0 14px 0', lineHeight: 1.25 }}>
+                  From Shortlisted CV to Recorded Interview in 3 Clicks
+                </h3>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {[
+                    {
+                      step: '01',
+                      title: 'Enter Your Exact Questions',
+                      text: 'Paste technical, behavioral, or role-specific prompts and lock retake limits (default 0).',
+                    },
+                    {
+                      step: '02',
+                      title: 'Candidate Joins White-Label Studio',
+                      text: 'Audrey, Shane, Emily, or Gemini Live conducts a natural real-time camera & voice session.',
+                    },
+                    {
+                      step: '03',
+                      title: 'Employer-Only Video & Billing',
+                      text: 'Encrypted WebM recordings land directly in your dashboard — pay only for actual minutes used.',
+                    },
+                  ].map((s) => (
+                    <div key={s.step} style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          padding: '4px 8px',
+                          borderRadius: '8px',
+                          background: 'rgba(16, 185, 129, 0.16)',
+                          border: '1px solid rgba(16, 185, 129, 0.35)',
+                          color: '#6ee7b7',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {s.step}
+                      </span>
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 700, color: '#ffffff' }}>{s.title}</div>
+                        <div style={{ fontSize: '12px', color: '#94a3b8', lineHeight: 1.5, marginTop: '2px' }}>{s.text}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <a
+                href="/company/register"
+                onClick={(e) => linkClick(e, '/company/register')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  padding: '11px 18px',
+                  borderRadius: '11px',
+                  background: 'linear-gradient(135deg, #005c4b 0%, #10b981 100%)',
+                  color: '#ffffff',
+                  textDecoration: 'none',
+                  fontWeight: 700,
+                  fontSize: '13px',
+                }}
+              >
+                <span>Schedule Your First AI Interview</span>
+                <ArrowRight className="w-4 h-4" />
+              </a>
+            </div>
           </div>
 
           {/* 4 Meeting Engine Cards */}
@@ -796,6 +937,78 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </div>
           </div>
 
+          {/* Editorial Two-Sided Talent & Hiring Team Visual Banner */}
+          <div className="nx-landing-img-frame" style={{ marginBottom: '22px', height: '270px' }}>
+            <img
+              src="/images/talent-ecosystem-visual.jpg"
+              alt="Hiring teams and global talent connecting through AI-scored CVs and verified transcripts on Nexora AI"
+              loading="lazy"
+              style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center 32%' }}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background:
+                  'linear-gradient(90deg, rgba(5, 9, 14, 0.86) 0%, rgba(5, 9, 14, 0.35) 55%, rgba(5, 9, 14, 0.72) 100%)',
+                pointerEvents: 'none',
+              }}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                padding: '24px 28px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div style={{ maxWidth: '480px' }}>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    fontSize: '10.5px',
+                    fontWeight: 800,
+                    letterSpacing: '0.9px',
+                    textTransform: 'uppercase',
+                    color: '#6ee7b7',
+                    marginBottom: '6px',
+                  }}
+                >
+                  AI-Verified Outreach &amp; Talent Matching
+                </span>
+                <div style={{ fontSize: 'clamp(18px, 2.3vw, 24px)', fontWeight: 800, color: '#ffffff', lineHeight: 1.22 }}>
+                  Verified Hiring Emails, Active LinkedIn &amp; Global Feeds, and 0–100% Ranked Shortlists
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                {[
+                  'AI Email Gatekeeper + MX Check',
+                  'LinkedIn & Global Job Feeds',
+                  'Verified Skills Transcripts',
+                  '90/10 Success-Only Paystack Split',
+                ].map((tag) => (
+                  <span
+                    key={tag}
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '5px 11px',
+                      borderRadius: '999px',
+                      background: 'rgba(5, 9, 14, 0.74)',
+                      border: '1px solid rgba(255, 255, 255, 0.14)',
+                      color: '#e2e8f0',
+                      backdropFilter: 'blur(8px)',
+                    }}
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+
           <div
             style={{
               display: 'grid',
@@ -893,6 +1106,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               Every candidate starts with <strong style={{ color: '#34d399' }}>$5.00 free credit</strong>. Partner
               opportunities are prioritized first alongside live global &amp; African job, visa, scholarship, and investor feeds.
             </p>
+          </div>
+
+          <div
+            className="nx-landing-img-frame"
+            style={{
+              marginBottom: '22px',
+              borderColor: 'rgba(56, 189, 248, 0.24)',
+              maxHeight: '250px',
+            }}
+          >
+            <img
+              src="/images/autonomous-agents-visual.svg"
+              alt="Four interconnected Nexora AI autonomous specialist agents: Employment, Relocation & Visas, Investments, and Scholarships"
+              loading="lazy"
+              style={{ width: '100%', height: '220px', objectFit: 'cover' }}
+            />
           </div>
 
           <div

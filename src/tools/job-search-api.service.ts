@@ -1,9 +1,28 @@
 import { logger } from '../utils/logger';
 import { discoverAdditionalEmployersWithAI, filterJobsByCvFitWithAI } from './cv-ai-matcher.service';
+import {
+  discoverRelevantSubpageUrls,
+  extractEmailCandidatesWithContext,
+  isPreFilterValidEmail,
+  mergeEmailCandidates,
+  verifyRecipientEmailsWithAI,
+  type EmailCandidateContext,
+  type OutreachPurpose,
+} from './email-verifier.service';
+import { looksLikeSpaShell, renderSpaPageHtml } from './spa-renderer.service';
+import { verifiedContactsStore } from './verified-contacts.store';
+import {
+  detectAtsFromHtmlOrUrl,
+  fetchCuratedMultiAtsJobs,
+  fetchJobsFromDetectedAts,
+  pickBestMatchingAtsJob,
+  type DetectedAtsBoard,
+} from './ats-jobs.service';
 
 export interface JobApiListing {
   id: string;
   source:
+  | 'linkedin'
   | 'indeed_jsearch'
   | 'indeed_publisher'
   | 'adzuna'
@@ -13,6 +32,14 @@ export interface JobApiListing {
   | 'themuse'
   | 'greenhouse'
   | 'lever'
+  | 'ashby'
+  | 'workable'
+  | 'smartrecruiters'
+  | 'recruitee'
+  | 'breezy'
+  | 'personio'
+  | 'teamtailor'
+  | 'workday'
   | 'himalayas'
   | 'jooble'
   | 'reed'
@@ -23,11 +50,16 @@ export interface JobApiListing {
   title: string;
   company: string;
   location: string;
+  postedDate?: string;
   url: string;
   applyUrl: string;
   salary?: string;
   description: string;
   contactEmail?: string;
+  emailCandidates?: EmailCandidateContext[];
+  emailVerifiedByAi?: boolean;
+  emailConfidence?: number;
+  emailVerificationReason?: string;
   tags: string[];
   matchScore: number;
 }
@@ -44,6 +76,10 @@ export interface JobSearchQuery {
   limit?: number;
   page?: number;
   requireVerifiedEmail?: boolean;
+  purpose?: OutreachPurpose;
+  customerId?: string;
+  excludeEmails?: Set<string> | string[];
+  excludeCompanies?: Set<string> | string[];
   onProgress?: (phase: string) => void;
 }
 
@@ -99,44 +135,8 @@ function isAggregatorOrNoiseHost(hostOrEmail: string): boolean {
   return AGGREGATOR_AND_NOISE_DOMAINS.some((d) => lower.includes(d));
 }
 
-const PLACEHOLDER_EMAIL_DOMAINS = new Set([
-  'domain.com',
-  'example.com',
-  'example.org',
-  'example.net',
-  'test.com',
-  'email.com',
-  'company.com',
-  'yourdomain.com',
-  'yourcompany.com',
-  'placeholder.com',
-  'adzuna.co.uk',
-  'adzuna.com',
-  'sentry.io',
-  'wixpress.com',
-]);
-
-const PLACEHOLDER_EMAIL_LOCAL_PATTERN =
-  /^(your\.?email|your-?name|firstname\.lastname|name|user|test|sample|placeholder|portal-intake|example|someone|email)$/i;
-
-const NON_HIRING_EMAIL_LOCAL_PATTERN =
-  /^(?:noreply|no-reply|donotreply|mailer-daemon|postmaster|support|privacy|legal|dmca|reportfraud|fraud|abuse|security|phishing|whistleblow\w*|ethics|compliance|ombud\w*|complaints?|customercare|customer\.?care|customerservice|customer\.?service|clientcare|client\.?service|helpdesk|claims?|insureinfo|billing|accounts?|payments?|orders?|returns?|refunds?|reservations?|bookings?|press|media|pr|newsroom|communications?|comms|investor\.?relations?|ir|shareholders?|informationofficer|popia|gdpr|dpo|webmaster|hostmaster|ccc|care|feedback|unsubscribe|newsletter|marketing|alerts?|notifications?|mp-dev|contactus|sales|shop|store)$/i;
-
-const NON_HIRING_SUBSTRING_PATTERN =
-  /(?:privacy|dataprotection|data[-_.]?protection|gdpr|popia|dpo|compliance|legal|dmca|copyright|reportfraud|fraud|phishing|abuse|infosec|security|whistleblow|ethics|ombud|complaint|customercare|customer[-_.]?care|customer[-_.]?service|client[-_.]?care|client[-_.]?service|helpdesk|support|insureinfo|billing|refund|returns?|investor[-_.]?relations|information[-_.]?officer|accessibility|unsubscribe|opt[-_.]?out|no[-_.]?reply|do[-_.]?not[-_.]?reply|postmaster|webmaster|hostmaster|press|newsroom|media[-_.]?relations|renaultcare)/i;
-
 export function isValidCompanyEmail(email?: string): email is string {
-  if (!email) return false;
-  const clean = email.trim().toLowerCase();
-  if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(clean)) return false;
-  if (/\.(png|jpg|jpeg|gif|svg|webp|css|js)$/i.test(clean)) return false;
-  const [localPart = '', domain = ''] = clean.split('@');
-  if (PLACEHOLDER_EMAIL_LOCAL_PATTERN.test(localPart)) return false;
-  if (NON_HIRING_EMAIL_LOCAL_PATTERN.test(localPart)) return false;
-  if (NON_HIRING_SUBSTRING_PATTERN.test(localPart)) return false;
-  if (PLACEHOLDER_EMAIL_DOMAINS.has(domain)) return false;
-  if (isAggregatorOrNoiseHost(domain)) return false;
-  return true;
+  return isPreFilterValidEmail(email);
 }
 
 export function getBingMarketParams(targetCountry?: string): string {
@@ -162,33 +162,20 @@ function domainMatchesCompany(hostOrEmail: string, companyName: string): boolean
 }
 
 export function extractEmailFromText(text: string): string | undefined {
-  // Strip <script> and <style> blocks first so JS library author emails (e.g. f@faisalman.com in ua-parser-js) are never extracted!
-  const sanitized = String(text || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ');
-  const mailtoMatches = [...sanitized.matchAll(/mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi)]
-    .map((m) => m[1])
-    .filter(isValidCompanyEmail);
-  const textMatches = (sanitized.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [])
-    .filter(isValidCompanyEmail);
-
-  const candidates = Array.from(new Set([...mailtoMatches, ...textMatches]));
+  const candidates = extractEmailCandidatesWithContext(text).map((c) => c.email);
   if (candidates.length === 0) return undefined;
 
   // Strongly prefer dedicated hiring/careers/HR/recruitment/talent addresses first
   const hiringPreferred = candidates.find((e) =>
-    /^(careers|jobs|hr|humanresources|recruitment|recruit|talent|hiring|apply|people|cv|cvs|vacancies|opportunities|staffing)@/i.test(e),
+    /^(careers?|jobs?|hr|human[-_.]?resources?|recruitment|recruit|talent|hiring|apply|people|cv|cvs|vacancies|opportunities|staffing)@/i.test(e),
   );
   if (hiringPreferred) return hiringPreferred;
 
-  // Next prefer named personal recruiter emails (e.g. alexandra@..., richard@...) over generic info@
+  // Next prefer standard general inboxes over unrecognized arbitrary local parts
   const generalPreferred = candidates.find((e) =>
-    /^(info|contact|hello|enquiries|admin|office|reception)@/i.test(e),
+    /^(info|contact|hello|enquiries|inquiries|admin|office|reception)@/i.test(e),
   );
-  const namedRecruiter = candidates.find(
-    (e) => !/^(info|contact|hello|enquiries|admin|office|reception)@/i.test(e),
-  );
-  return namedRecruiter || generalPreferred || candidates[0];
+  return generalPreferred || candidates[0];
 }
 
 function unwrapDuckDuckGoUrl(rawHref: string): string {
@@ -466,11 +453,88 @@ export function scoreJobListing(
     }
   }
 
-  if (job.source === 'indeed_jsearch' || job.source === 'indeed_publisher' || job.source === 'adzuna') {
+  if (job.source === 'linkedin') {
+    score += 8;
+  } else if (
+    job.source === 'greenhouse' ||
+    job.source === 'lever' ||
+    job.source === 'ashby' ||
+    job.source === 'workable' ||
+    job.source === 'smartrecruiters' ||
+    job.source === 'recruitee' ||
+    job.source === 'breezy' ||
+    job.source === 'personio' ||
+    job.source === 'teamtailor' ||
+    job.source === 'workday'
+  ) {
+    score += 7;
+  } else if (job.source === 'indeed_jsearch' || job.source === 'indeed_publisher' || job.source === 'adzuna') {
     score += 5;
   }
 
   return score;
+}
+
+/**
+ * Parses public LinkedIn guest job search HTML cards returned by
+ * `/jobs-guest/jobs/api/seeMoreJobPostings/search`.
+ */
+export function parseLinkedInGuestCards(
+  html: string,
+  fallbackRole: string,
+  fallbackLocation?: string,
+): Array<Omit<JobApiListing, 'matchScore'>> {
+  if (!html || typeof html !== 'string') return [];
+  const cards = html.split(/<li\b[^>]*>/i).slice(1);
+  const items: Array<Omit<JobApiListing, 'matchScore'>> = [];
+  const seenIds = new Set<string>();
+
+  for (const card of cards) {
+    const jobId =
+      card.match(/urn:li:jobPosting:(\d+)/i)?.[1] ||
+      card.match(/jobs\/view\/[^"/?#]+-(\d+)/i)?.[1];
+    const rawHref =
+      card.match(/class="[^"]*base-card__full-link[^"]*"[^>]*href="([^"]+)"/i)?.[1] ||
+      card.match(/href="(https?:\/\/[^"]*linkedin\.com\/jobs\/view\/[^"]+)"/i)?.[1];
+    const rawTitle = card.match(/class="[^"]*base-search-card__title[^"]*"[^>]*>([\s\S]*?)<\/h3>/i)?.[1];
+    const rawCompany = card.match(/class="[^"]*base-search-card__subtitle[^"]*"[^>]*>([\s\S]*?)<\/h4>/i)?.[1];
+    const rawLocation = card.match(/class="[^"]*job-search-card__location[^"]*"[^>]*>([\s\S]*?)<\/span>/i)?.[1];
+    const postedDate = card.match(/<time[^>]*datetime="([^"]+)"/i)?.[1]?.trim();
+    const postedAgo = stripHtml(card.match(/<time[^>]*>([\s\S]*?)<\/time>/i)?.[1] || '');
+
+    const title = stripHtml(rawTitle || '');
+    const company = stripHtml(rawCompany || '');
+    if (!title || !company) continue;
+    // Skip obfuscated/masked placeholder cards if LinkedIn ever returns asterisks
+    if (/^\*+$/.test(title.replace(/\s+/g, '')) || /^\*+$/.test(company.replace(/\s+/g, ''))) {
+      continue;
+    }
+
+    const dedupeKey = jobId || `${company.toLowerCase()}::${title.toLowerCase()}`;
+    if (seenIds.has(dedupeKey)) continue;
+    seenIds.add(dedupeKey);
+
+    const cleanUrl = (rawHref || 'https://www.linkedin.com/jobs')
+      .replace(/&amp;/g, '&')
+      .split('?')[0]!;
+    const location = stripHtml(rawLocation || '') || fallbackLocation || 'Remote / International';
+    const recencyLabel = postedAgo || (postedDate ? `posted ${postedDate}` : 'recently posted');
+
+    items.push({
+      id: `linkedin-${jobId || items.length}-${Date.now()}`,
+      source: 'linkedin',
+      title: title || fallbackRole,
+      company,
+      location,
+      postedDate,
+      url: cleanUrl,
+      applyUrl: cleanUrl,
+      description: `Active LinkedIn job opening (${recencyLabel}): ${title} at ${company} (${location}).`,
+      tags: ['LinkedIn', ...(postedDate ? [postedDate] : [])],
+    });
+  }
+
+  return items;
 }
 
 export class JobSearchApiService {
@@ -502,8 +566,17 @@ export class JobSearchApiService {
 
     const tasks: Array<Promise<{ source: string; items: Array<Omit<JobApiListing, 'matchScore'>> }>> = [];
 
-    for (const title of titlesToSearch) {
+    for (let titleIdx = 0; titleIdx < titlesToSearch.length; titleIdx++) {
+      const title = titlesToSearch[titleIdx]!;
       const subQuery: JobSearchQuery = { ...query, role: title };
+      // Stagger & cap LinkedIn public guest queries (max 2 titles per search) to avoid 429 burst limits
+      if (titleIdx === 0) {
+        tasks.push(this.fetchLinkedInPublicJobs(subQuery));
+      } else if (titleIdx === 1) {
+        tasks.push(
+          new Promise((r) => setTimeout(r, 650)).then(() => this.fetchLinkedInPublicJobs(subQuery)),
+        );
+      }
       tasks.push(this.fetchDirectIndustryCompanies(subQuery));
       if (process.env.ADZUNA_APP_ID && process.env.ADZUNA_APP_KEY) {
         for (const cc of adzunaCountries) {
@@ -538,7 +611,7 @@ export class JobSearchApiService {
       }
     }
 
-    tasks.push(this.fetchTheMuse(query), this.fetchAfricaJobFeeds(query));
+    tasks.push(this.fetchTheMuse(query), this.fetchAfricaJobFeeds(query), this.fetchMultiAtsBoards(query));
     if (isTechRole) {
       tasks.push(
         this.fetchArbeitnow(query),
@@ -580,21 +653,112 @@ export class JobSearchApiService {
 
     scored.sort((a, b) => b.matchScore - a.matchScore);
 
+    const outreachPurpose: OutreachPurpose = query.purpose ?? 'JOB';
+
+    const verifyJobEmailsBatch = async (jobsToCheck: JobApiListing[]): Promise<void> => {
+      const needsCheck = jobsToCheck.filter(
+        (j) =>
+          j.matchScore >= 0 &&
+          j.emailVerifiedByAi === undefined &&
+          ((j.emailCandidates && j.emailCandidates.length > 0) || isValidCompanyEmail(j.contactEmail)),
+      );
+      if (needsCheck.length === 0) return;
+
+      const verificationInputs = needsCheck.map((j) => {
+        const candidates = mergeEmailCandidates(
+          j.emailCandidates,
+          j.contactEmail
+            ? [
+                {
+                  email: j.contactEmail,
+                  sourceUrl: j.applyUrl || j.url,
+                  contextSnippet: j.description.slice(0, 240),
+                },
+              ]
+            : [],
+        );
+        return {
+          id: j.id,
+          organizationName: j.company,
+          websiteUrl: !isAggregatorOrNoiseHost(j.url)
+            ? j.url
+            : !isAggregatorOrNoiseHost(j.applyUrl)
+              ? j.applyUrl
+              : undefined,
+          targetRoleOrTopic: j.title,
+          country: j.location || query.targetCountry || 'Global',
+          industryTags: Array.from(new Set([...(j.tags || []), query.role, ...(query.skills || []).slice(0, 6)])),
+          purpose: outreachPurpose,
+          pageSummary: j.description.slice(0, 180),
+          candidates,
+        };
+      });
+
+      const decisions = await verifyRecipientEmailsWithAI(verificationInputs, {
+        customerId: query.customerId,
+      });
+
+      for (const j of needsCheck) {
+        const decision = decisions.get(j.id);
+        if (decision?.approved && decision.selectedEmail && isValidCompanyEmail(decision.selectedEmail)) {
+          j.contactEmail = decision.selectedEmail;
+          j.emailVerifiedByAi = true;
+          j.emailConfidence = decision.confidence;
+          j.emailVerificationReason = decision.reason;
+          j.matchScore += 50;
+        } else {
+          j.contactEmail = undefined;
+          j.emailVerifiedByAi = false;
+          j.emailConfidence = decision?.confidence ?? 0;
+          j.emailVerificationReason = decision?.reason ?? 'Rejected by AI email verification';
+        }
+      }
+    };
+
     const enrichSingleJob = async (job: JobApiListing): Promise<void> => {
-      if (isValidCompanyEmail(job.contactEmail)) {
-        job.matchScore += 50;
+      if (job.emailVerifiedByAi === true && isValidCompanyEmail(job.contactEmail)) {
         return;
       }
 
-      // 1. Scrape the job detail / Adzuna redirect page for real email & fuller description
-      if (job.applyUrl && job.applyUrl.startsWith('http')) {
+      // 0. Instant lookup in Firestore Verified Contacts Directory by hiring company name (0ms for known LinkedIn/Adzuna/Jooble employers!)
+      const knownOrg = verifiedContactsStore.findByOrganizationName(job.company, outreachPurpose);
+      if (knownOrg && isValidCompanyEmail(knownOrg.email)) {
+        job.contactEmail = knownOrg.email;
+        job.emailVerifiedByAi = true;
+        job.emailConfidence = knownOrg.confidence;
+        job.emailVerificationReason = `Matched active ${job.source.toUpperCase()} vacancy to pre-verified directory contact (${knownOrg.reason})`;
+        if (knownOrg.websiteUrl && isAggregatorOrNoiseHost(job.url)) {
+          job.url = knownOrg.websiteUrl;
+        }
+        job.matchScore += 55;
+        return;
+      }
+
+      let gatheredCandidates: EmailCandidateContext[] = mergeEmailCandidates(
+        job.emailCandidates,
+        extractEmailCandidatesWithContext(job.description, { sourceUrl: job.url }),
+        job.contactEmail
+          ? [
+              {
+                email: job.contactEmail,
+                sourceUrl: job.applyUrl || job.url,
+                contextSnippet: job.description.slice(0, 240),
+              },
+            ]
+          : [],
+      );
+
+      // 1. Scrape the job detail / Adzuna redirect page for real emails + context & fuller description
+      //    (Skip direct scrape of linkedin.com/jobs/view URLs since detail pages are login/challenge-gated; go straight to company website!)
+      const isLinkedInUrl = job.source === 'linkedin' || /linkedin\.com/i.test(job.applyUrl || '');
+      if (job.applyUrl && job.applyUrl.startsWith('http') && !isLinkedInUrl && gatheredCandidates.length === 0) {
         const detailPage = await fetchHtmlQuick(job.applyUrl, 4500);
         if (detailPage) {
           const pageText = stripHtml(detailPage.html);
-          const emailOnPage = extractEmailFromText(detailPage.html) || extractEmailFromText(pageText);
-          if (isValidCompanyEmail(emailOnPage)) {
-            job.contactEmail = emailOnPage;
-          }
+          const pageCandidates = extractEmailCandidatesWithContext(detailPage.html, {
+            sourceUrl: detailPage.finalUrl,
+          });
+          gatheredCandidates = mergeEmailCandidates(gatheredCandidates, pageCandidates);
           if (pageText.length > job.description.length + 80) {
             job.description = pageText.slice(0, 1500);
           }
@@ -609,28 +773,34 @@ export class JobSearchApiService {
       if (rescored < 0) {
         job.matchScore = -100;
         job.contactEmail = undefined;
+        job.emailCandidates = [];
+        job.emailVerifiedByAi = false;
         return;
       }
       job.matchScore = rescored;
 
-      // 2. If still no verified company email, search Bing + DuckDuckGo + company website for real email
+      // 2. If still no candidate emails, search Bing + DuckDuckGo + company website (careers/jobs/contact)
       const genericCompany = /^(adzuna employer|hiring company|remote company|tech employer)$/i.test(
         job.company.trim(),
       );
-      if (!isValidCompanyEmail(job.contactEmail) && !genericCompany) {
-        const found = await this.findRealCompanyEmailViaWeb(job.company, query.targetCountry);
-        if (found?.email) {
-          job.contactEmail = found.email;
+      if (gatheredCandidates.length === 0 && !genericCompany) {
+        const found = await this.findRealCompanyEmailViaWeb(
+          job.company,
+          query.targetCountry,
+          outreachPurpose,
+        );
+        if (found?.candidates && found.candidates.length > 0) {
+          gatheredCandidates = mergeEmailCandidates(gatheredCandidates, found.candidates);
           if (found.websiteUrl && isAggregatorOrNoiseHost(job.url)) {
             job.url = found.websiteUrl;
           }
         }
       }
 
-      if (isValidCompanyEmail(job.contactEmail)) {
-        job.matchScore += 50;
-      } else {
+      job.emailCandidates = gatheredCandidates;
+      if (gatheredCandidates.length === 0) {
         job.contactEmail = undefined;
+        job.emailVerifiedByAi = false;
       }
     };
 
@@ -650,8 +820,8 @@ export class JobSearchApiService {
       return out;
     };
 
-    // Throttled enrichment (4 at a time) so search engines don't rate-limit us,
-    // stopping the instant we reach `stopAtVerifiedCount` unique verified-email jobs!
+    // Throttled enrichment (5 at a time) + batched AI email gatekeeper per chunk,
+    // stopping the instant we reach `targetCount` unique AI-verified jobs!
     const enrichDeadlineMs = Date.now() + Math.min(360_000, Math.max(60_000, limit * 5000));
     const enrichThrottledUntilTarget = async (
       pool: JobApiListing[],
@@ -664,18 +834,70 @@ export class JobSearchApiService {
         if (Date.now() > deadlineMs) break;
         const currentVerified = dedupeUniqueByCompanyAndEmail([
           ...alreadyVerified,
-          ...pool.filter((j) => j.matchScore >= 0 && isValidCompanyEmail(j.contactEmail)),
+          ...pool.filter(
+            (j) =>
+              j.matchScore >= 0 &&
+              j.emailVerifiedByAi === true &&
+              isValidCompanyEmail(j.contactEmail),
+          ),
         ]);
         if (currentVerified.length >= targetCount) break;
         const chunk = pool.slice(i, i + CHUNK_SIZE);
         await Promise.allSettled(chunk.map((job) => enrichSingleJob(job)));
+        await verifyJobEmailsBatch(chunk);
       }
     };
 
-    // Step A: Scrape OpenClaw's recommended real employers in parallel (live HTML -> real verified emails!)
+    // Step 0: Pull instant, pre-verified contacts from Nexora's Firestore Verified Contacts Directory
+    // (+ vetted ODC-BY careerLauncher seed for matching tech searches) while keeping room for fresh live discovery!
     const verifiedEmployerJobs: JobApiListing[] = [];
     const triedEmployerNames = new Set<string>();
 
+    if (query.requireVerifiedEmail !== false) {
+      await verifiedContactsStore.ensureFresh();
+      const directoryCap = Math.max(1, Math.min(limit, Math.ceil(limit * 0.6)));
+      const dirContacts = verifiedContactsStore.findMatchingVerifiedContacts({
+        purpose: outreachPurpose,
+        role: query.role,
+        skills: query.skills,
+        targetCountry: query.targetCountry,
+        isTechRole,
+        limit: directoryCap,
+        excludeEmails: query.excludeEmails,
+        excludeCompanies: query.excludeCompanies,
+      });
+      for (const rec of dirContacts) {
+        if (!isValidCompanyEmail(rec.email)) continue;
+        triedEmployerNames.add(rec.organizationName);
+        verifiedEmployerJobs.push({
+          id: `verified-dir-${rec.id}`,
+          source: 'company_direct',
+          title: `${query.role} — Direct Application`,
+          company: rec.organizationName,
+          location: rec.country || query.targetCountry || 'Global',
+          url: rec.sourceUrl || rec.websiteUrl || `https://${rec.email.split('@')[1]}`,
+          applyUrl: rec.sourceUrl || rec.websiteUrl || `https://${rec.email.split('@')[1]}`,
+          description:
+            rec.description ||
+            `${query.role} direct application to ${rec.organizationName} (${rec.country}).`,
+          contactEmail: rec.email,
+          emailVerifiedByAi: true,
+          emailConfidence: rec.confidence,
+          emailVerificationReason: rec.reason,
+          tags: [query.role, ...rec.industryTags.slice(0, 4)],
+          matchScore: 95,
+        });
+      }
+      if (verifiedEmployerJobs.length > 0) {
+        sourcesUsed.push('verified_directory');
+        query.onProgress?.(
+          `Loaded ${verifiedEmployerJobs.length} instant pre-verified employer contact(s) — discovering additional live roles...`,
+        );
+      }
+    }
+
+    // Step A: Scrape AI-recommended real employers in parallel, extract ALL candidate emails + context
+    // (with Playwright SPA fallback for JS-only career pages), and gatekeep via MX + AI verification!
     const scrapeEmployerBatch = async (
       employers: Array<{ name: string; websiteUrl: string }>,
       targetNeeded: number,
@@ -686,82 +908,163 @@ export class JobSearchApiService {
         const verifiedSoFar = dedupeUniqueByCompanyAndEmail(verifiedEmployerJobs).length;
         if (verifiedSoFar >= targetNeeded) break;
         query.onProgress?.(
-          `${roundLabel}: Scraping employer websites (${verifiedSoFar} / ${targetNeeded} verified emails found)...`,
+          `${roundLabel}: Scraping employer websites (${verifiedSoFar} / ${targetNeeded} AI-verified emails found)...`,
         );
         const slice = employers.slice(i, i + CHUNK);
         slice.forEach((e) => triedEmployerNames.add(e.name));
         const resChunk = await Promise.allSettled(
-          slice.map(async (emp, idx) => {
+          slice.map(async (emp, idx): Promise<JobApiListing | null> => {
             let origin = '';
             try {
               origin = new URL(emp.websiteUrl).origin;
             } catch {
               return null;
             }
-            // Fetch /careers, /jobs, /contact, and homepage in parallel — prioritizing dedicated hiring pages first!
+            const fixedSubUrls = [`${origin}/careers`, `${origin}/jobs`, `${origin}/contact`];
             const [careersPage, jobsPage, contactPage, homePage] = await Promise.all([
-              fetchHtmlQuick(`${origin}/careers`, 3000),
-              fetchHtmlQuick(`${origin}/jobs`, 3000),
-              fetchHtmlQuick(`${origin}/contact`, 3000),
+              fetchHtmlQuick(fixedSubUrls[0]!, 3000),
+              fetchHtmlQuick(fixedSubUrls[1]!, 3000),
+              fetchHtmlQuick(fixedSubUrls[2]!, 3000),
               fetchHtmlQuick(emp.websiteUrl, 3500),
             ]);
-            const pages = [careersPage, jobsPage, contactPage, homePage].filter((p): p is NonNullable<typeof p> => Boolean(p));
-            let email: string | undefined;
+
+            // Discover up to 2 extra real careers/vacancies/contact subpages linked on the homepage
+            const extraPages: Array<{ finalUrl: string; html: string }> = [];
+            if (homePage?.html) {
+              const discoveredUrls = discoverRelevantSubpageUrls(
+                homePage.html,
+                homePage.finalUrl,
+                outreachPurpose,
+                [...fixedSubUrls, emp.websiteUrl],
+                2,
+              );
+              if (discoveredUrls.length > 0) {
+                const fetchedExtras = await Promise.all(
+                  discoveredUrls.map((u) => fetchHtmlQuick(u, 2800)),
+                );
+                for (const ep of fetchedExtras) {
+                  if (ep) extraPages.push(ep);
+                }
+              }
+            }
+
+            const pages = [careersPage, jobsPage, ...extraPages, contactPage, homePage].filter(
+              (p): p is NonNullable<typeof p> => Boolean(p),
+            );
             let finalUrl = homePage?.finalUrl || emp.websiteUrl;
             let desc = `${query.role} application to ${emp.name} (${query.targetCountry || 'Direct Employer'}).`;
 
+            const candidateLists: EmailCandidateContext[][] = [];
+            let detectedAts: DetectedAtsBoard | null = null;
             for (const p of pages) {
               const clean = stripHtml(p.html);
               if (p === homePage && clean.length > 40) desc = clean.slice(0, 480);
-              const foundEmail = extractEmailFromText(p.html) || extractEmailFromText(clean);
-              if (isValidCompanyEmail(foundEmail)) {
-                email = foundEmail;
-                break;
+              if (!detectedAts) {
+                detectedAts = detectAtsFromHtmlOrUrl(p.html, p.finalUrl);
+              }
+              const extracted = extractEmailCandidatesWithContext(p.html, {
+                sourceUrl: p.finalUrl,
+              });
+              if (extracted.length > 0) candidateLists.push(extracted);
+            }
+
+            // Auto-ATS Upgrade: if this employer uses Greenhouse/Lever/Ashby/Workable/SmartRecruiters/etc.,
+            // pull their actual live open jobs JSON so we apply for a REAL open requisition instead of a generic pitch!
+            let matchedAtsJob: Awaited<ReturnType<typeof pickBestMatchingAtsJob>> | undefined;
+            if (detectedAts) {
+              const atsPostings = await fetchJobsFromDetectedAts(detectedAts, emp.name, 4200);
+              matchedAtsJob = pickBestMatchingAtsJob(atsPostings, {
+                role: query.role,
+                searchTitles: titlesToSearch,
+                skills: query.skills,
+                targetCountry: query.targetCountry,
+              });
+              if (matchedAtsJob) {
+                const atsDescEmails = extractEmailCandidatesWithContext(matchedAtsJob.description, {
+                  sourceUrl: matchedAtsJob.url,
+                });
+                if (atsDescEmails.length > 0) candidateLists.push(atsDescEmails);
               }
             }
-            if (!isValidCompanyEmail(email)) {
-              const found = await this.findRealCompanyEmailViaWeb(emp.name, query.targetCountry);
-              if (isValidCompanyEmail(found?.email)) {
-                email = found.email;
+
+            let mergedCandidates = mergeEmailCandidates(...candidateLists);
+
+            // Playwright SPA Fallback: if raw fetch found 0 emails and a careers/contact/home page is a JS SPA shell, hydrate it!
+            if (mergedCandidates.length === 0) {
+              const spaPage = pages.find((p) => looksLikeSpaShell(p.html));
+              if (spaPage) {
+                const rendered = await renderSpaPageHtml(spaPage.finalUrl, 6500);
+                if (rendered) {
+                  const spaCandidates = extractEmailCandidatesWithContext(rendered.html, {
+                    sourceUrl: rendered.finalUrl,
+                  });
+                  if (spaCandidates.length > 0) {
+                    mergedCandidates = mergeEmailCandidates(spaCandidates);
+                    finalUrl = rendered.finalUrl;
+                  }
+                }
+              }
+            }
+
+            if (mergedCandidates.length === 0) {
+              const found = await this.findRealCompanyEmailViaWeb(
+                emp.name,
+                query.targetCountry,
+                outreachPurpose,
+              );
+              if (found?.candidates && found.candidates.length > 0) {
+                mergedCandidates = mergeEmailCandidates(found.candidates);
                 if (found.websiteUrl) finalUrl = found.websiteUrl;
               }
             }
-            if (!isValidCompanyEmail(email)) return null;
+
+            if (mergedCandidates.length === 0) return null;
             return {
-              id: `employer-direct-${triedEmployerNames.size}-${idx}-${Date.now()}`,
-              source: 'company_direct' as const,
-              title: `${query.role} — Direct Application`,
+              id: matchedAtsJob?.id || `employer-direct-${triedEmployerNames.size}-${idx}-${Date.now()}`,
+              source: matchedAtsJob ? matchedAtsJob.provider : ('company_direct' as const),
+              title: matchedAtsJob ? matchedAtsJob.title : `${query.role} — Direct Application`,
               company: emp.name,
-              location: query.targetCountry || 'Direct Employer',
-              url: finalUrl,
-              applyUrl: finalUrl,
-              description: desc,
-              contactEmail: email,
-              tags: [query.role],
-              matchScore: 92,
+              location: matchedAtsJob?.location || query.targetCountry || 'Direct Employer',
+              postedDate: matchedAtsJob?.postedDate,
+              salary: matchedAtsJob?.salary,
+              url: matchedAtsJob?.url || finalUrl,
+              applyUrl: matchedAtsJob?.applyUrl || finalUrl,
+              description: matchedAtsJob?.description || desc,
+              emailCandidates: mergedCandidates,
+              tags: matchedAtsJob ? Array.from(new Set([query.role, ...matchedAtsJob.tags])) : [query.role],
+              matchScore: matchedAtsJob ? 96 : 92,
             } satisfies JobApiListing;
           }),
         );
-        for (const r of resChunk) {
-          if (r.status === 'fulfilled' && r.value) {
-            verifiedEmployerJobs.push(r.value);
+
+        const rawChunkJobs = resChunk
+          .filter(
+            (r): r is PromiseFulfilledResult<JobApiListing | null> =>
+              r.status === 'fulfilled' && Boolean(r.value),
+          )
+          .map((r) => r.value!);
+
+        if (rawChunkJobs.length > 0) {
+          query.onProgress?.(
+            `${roundLabel}: AI verifying ${rawChunkJobs.length} candidate employer email(s) (${verifiedSoFar} / ${targetNeeded} approved)...`,
+          );
+          await verifyJobEmailsBatch(rawChunkJobs);
+          for (const verifiedJob of rawChunkJobs) {
+            if (verifiedJob.emailVerifiedByAi === true && isValidCompanyEmail(verifiedJob.contactEmail)) {
+              verifiedEmployerJobs.push(verifiedJob);
+            }
           }
         }
+
         const updatedVerified = dedupeUniqueByCompanyAndEmail(verifiedEmployerJobs).length;
         query.onProgress?.(
-          `${roundLabel}: Found ${updatedVerified} / ${targetNeeded} verified company emails so far...`,
+          `${roundLabel}: Approved ${updatedVerified} / ${targetNeeded} AI-verified company emails so far...`,
         );
       }
     };
 
-    if (query.recommendedEmployers && query.recommendedEmployers.length > 0) {
-      await scrapeEmployerBatch(query.recommendedEmployers, limit);
-      if (verifiedEmployerJobs.length > 0) {
-        sourcesUsed.push('employer_direct_scrape');
-      }
-    }
-
-    // Step B: Screen unique job-board candidates with OpenClaw ONCE (never 3x in a loop!), then enrich with fresh deadline
+    // Step B (Active Job Postings FIRST): Screen fresh LinkedIn / Adzuna / Jooble / Greenhouse / Lever / Africa RSS
+    // job openings against the candidate's CV ONCE, then enrich & AI-verify their hiring company emails!
     let approvedPool: JobApiListing[] = dedupeUniqueByCompanyAndEmail(scored);
     if (approvedPool.length > 0 && (query.cvText || (query.skills && query.skills.length > 0))) {
       approvedPool = await filterJobsByCvFitWithAI(
@@ -770,29 +1073,56 @@ export class JobSearchApiService {
           skills: query.skills,
           yearsExperience: query.candidateYearsExperience,
           cvText: query.cvText,
+          customerId: query.customerId,
         },
         approvedPool.slice(0, 35),
       );
     }
 
-    // Start enrichment timer AFTER OpenClaw finishes so OpenClaw latency never eats the enrichment budget!
+    // Start enrichment timer AFTER CV-fit screening finishes so AI latency never eats the enrichment budget!
     const freshEnrichDeadlineMs = Date.now() + Math.min(240_000, Math.max(45_000, limit * 4000));
     const targetVerified = query.requireVerifiedEmail ? limit : Math.min(limit, 8);
     await enrichThrottledUntilTarget(approvedPool, verifiedEmployerJobs, targetVerified, freshEnrichDeadlineMs);
 
-    // Combine job-board verified matches FIRST + live-scraped verified direct employers
+    // Step A (Direct Employers): If active job-board + directory matches haven't filled `limit`,
+    // scrape AI-recommended employers & AI-verify their emails until `limit` is met!
+    const verifiedAfterBoards = dedupeUniqueByCompanyAndEmail([
+      ...approvedPool.filter((j) => j.matchScore >= 0 && j.emailVerifiedByAi === true && isValidCompanyEmail(j.contactEmail)),
+      ...verifiedEmployerJobs,
+    ]).length;
+    if (
+      verifiedAfterBoards < limit &&
+      query.recommendedEmployers &&
+      query.recommendedEmployers.length > 0
+    ) {
+      const remainingFromBoards = Math.max(1, limit - (verifiedAfterBoards - verifiedEmployerJobs.length));
+      await scrapeEmployerBatch(query.recommendedEmployers, remainingFromBoards);
+      if (verifiedEmployerJobs.length > 0) {
+        sourcesUsed.push('employer_direct_scrape');
+      }
+    }
+
+    // Combine active job-board verified matches (LinkedIn, Adzuna, Jooble, etc.) FIRST + direct verified employers
     approvedPool = dedupeUniqueByCompanyAndEmail([...approvedPool, ...verifiedEmployerJobs]);
 
-    // Step C: If STILL short of `limit` unique verified-email jobs, paginate Adzuna page 2 (without re-calling OpenClaw 3x)
+    // Step C: If STILL short of `limit` unique AI-verified jobs, paginate LinkedIn, Adzuna & JSearch
     if (query.requireVerifiedEmail) {
       const getVerifiedSoFar = () =>
         dedupeUniqueByCompanyAndEmail(
-          approvedPool.filter((j) => j.matchScore >= 0 && isValidCompanyEmail(j.contactEmail)),
+          approvedPool.filter(
+            (j) =>
+              j.matchScore >= 0 &&
+              j.emailVerifiedByAi === true &&
+              isValidCompanyEmail(j.contactEmail),
+          ),
         );
 
       const maxPages = limit > 30 ? 6 : limit > 10 ? 4 : 2;
       for (let page = 2; page <= maxPages && getVerifiedSoFar().length < limit && Date.now() < freshEnrichDeadlineMs; page++) {
         const pageTasks: Array<Promise<{ source: string; items: Array<Omit<JobApiListing, 'matchScore'>> }>> = [];
+        if (titlesToSearch[0]) {
+          pageTasks.push(this.fetchLinkedInPublicJobs({ ...query, role: titlesToSearch[0], page }));
+        }
         for (const title of titlesToSearch) {
           for (const cc of adzunaCountries) {
             const pagedQuery: JobSearchQuery = {
@@ -842,8 +1172,8 @@ export class JobSearchApiService {
         approvedPool.push(...newCandidates);
       }
 
-      // Step D: Dynamically request additional batches of unique real employers from OpenClaw
-      // until we genuinely reach the user's exact requested count (works for 10, 25, 50, or 100!)
+      // Step D: Dynamically request additional batches of unique real employers via Nexora AI
+      // until we genuinely reach the user's exact requested count with AI-verified emails
       const maxExtraRounds = Math.min(12, Math.ceil(limit / 8) + 2);
       const stepDDeadlineMs = Date.now() + Math.min(480_000, Math.max(90_000, limit * 10_000));
       for (
@@ -854,7 +1184,7 @@ export class JobSearchApiService {
         const currentFound = getVerifiedSoFar().length;
         const remainingNeeded = limit - currentFound;
         query.onProgress?.(
-          `Found ${currentFound} / ${limit} verified emails — asking OpenClaw for batch ${round + 1} employers...`,
+          `Found ${currentFound} / ${limit} AI-verified hiring emails — discovering batch ${round + 1} employers...`,
         );
         const alreadyKnownCompanies = [
           ...Array.from(triedEmployerNames),
@@ -866,6 +1196,7 @@ export class JobSearchApiService {
           targetCountry: query.targetCountry,
           excludeCompanies: alreadyKnownCompanies,
           batchSize: Math.min(35, Math.max(20, remainingNeeded * 3)),
+          customerId: query.customerId,
         });
         if (moreEmployers.length === 0) break;
 
@@ -876,20 +1207,66 @@ export class JobSearchApiService {
           approvedPool = dedupeUniqueByCompanyAndEmail([...approvedPool, ...newlyVerified]);
         }
       }
+
+      // Final top-up from Verified Contacts Directory if live scraping still ended short of `limit`
+      if (getVerifiedSoFar().length < limit) {
+        const needed = limit - getVerifiedSoFar().length;
+        const usedEmails = new Set<string>([
+          ...(query.excludeEmails ? Array.from(query.excludeEmails) : []),
+          ...approvedPool.map((j) => (j.contactEmail || '').toLowerCase()).filter(Boolean),
+        ]);
+        const usedCompanies = new Set<string>([
+          ...(query.excludeCompanies ? Array.from(query.excludeCompanies) : []),
+          ...approvedPool.map((j) => j.company.toLowerCase()),
+        ]);
+        const topUp = verifiedContactsStore.findMatchingVerifiedContacts({
+          purpose: outreachPurpose,
+          role: query.role,
+          skills: query.skills,
+          targetCountry: query.targetCountry,
+          isTechRole,
+          limit: needed,
+          excludeEmails: usedEmails,
+          excludeCompanies: usedCompanies,
+        });
+        for (const rec of topUp) {
+          if (!isValidCompanyEmail(rec.email)) continue;
+          approvedPool.push({
+            id: `verified-dir-topup-${rec.id}`,
+            source: 'company_direct',
+            title: `${query.role} — Direct Application`,
+            company: rec.organizationName,
+            location: rec.country || query.targetCountry || 'Global',
+            url: rec.sourceUrl || rec.websiteUrl || `https://${rec.email.split('@')[1]}`,
+            applyUrl: rec.sourceUrl || rec.websiteUrl || `https://${rec.email.split('@')[1]}`,
+            description:
+              rec.description ||
+              `${query.role} direct application to ${rec.organizationName} (${rec.country}).`,
+            contactEmail: rec.email,
+            emailVerifiedByAi: true,
+            emailConfidence: rec.confidence,
+            emailVerificationReason: rec.reason,
+            tags: [query.role, ...rec.industryTags.slice(0, 4)],
+            matchScore: 93,
+          });
+        }
+      }
     }
 
     const qualified = approvedPool.filter((j) => j.matchScore >= 0);
+    // Final sweep: guarantee no unverified candidate email slips out of searchJobs
+    await verifyJobEmailsBatch(qualified);
     qualified.sort((a, b) => b.matchScore - a.matchScore);
 
-    // Prefer unique jobs (by company & email) that actually have a verified real company email!
+    // Prefer unique jobs (by company & email) that passed AI email verification!
     const withEmail = dedupeUniqueByCompanyAndEmail(
-      qualified.filter((j) => isValidCompanyEmail(j.contactEmail)),
+      qualified.filter((j) => j.emailVerifiedByAi === true && isValidCompanyEmail(j.contactEmail)),
     );
     const finalJobs = query.requireVerifiedEmail
       ? withEmail.slice(0, limit)
       : (withEmail.length >= limit
           ? withEmail
-          : [...withEmail, ...dedupeUniqueByCompanyAndEmail(qualified.filter((j) => !isValidCompanyEmail(j.contactEmail)))]
+          : [...withEmail, ...dedupeUniqueByCompanyAndEmail(qualified.filter((j) => !j.emailVerifiedByAi || !isValidCompanyEmail(j.contactEmail)))]
         ).slice(0, limit);
 
     logger.info(
@@ -899,13 +1276,49 @@ export class JobSearchApiService {
         returned: finalJobs.length,
         sourcesUsed,
       },
-      'Aggregated & email-enriched live jobs',
+      'Aggregated & AI-verified live jobs',
     );
 
     return {
       jobs: finalJobs,
       sourcesUsed,
     };
+  }
+
+  /**
+   * Fetches the latest publicly listed LinkedIn job postings (last 7 days, sorted newest-first)
+   * via LinkedIn's unauthenticated guest search endpoint (zero login / zero API key required).
+   * Hiring companies are then matched against Nexora's Verified Directory + AI Email Gatekeeper.
+   */
+  public async fetchLinkedInPublicJobs(
+    query: JobSearchQuery,
+  ): Promise<{ source: string; items: Array<Omit<JobApiListing, 'matchScore'>> }> {
+    try {
+      const isGlobal =
+        !query.targetCountry ||
+        /anywhere|worldwide|global|remote|international/i.test(query.targetCountry);
+      const locationParam = isGlobal ? 'Worldwide' : query.targetCountry!.trim();
+      const start = Math.max(0, ((query.page ?? 1) - 1) * 10);
+      const remoteFilter = isGlobal ? '&f_WT=2' : '';
+      // f_TPR=r604800 => posted within the last 7 days; sortBy=DD => newest first
+      const url = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${encodeURIComponent(query.role)}&location=${encodeURIComponent(locationParam)}&f_TPR=r604800&sortBy=DD${remoteFilter}&start=${start}`;
+
+      const res = await fetch(url, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+        signal: AbortSignal.timeout(6500),
+      });
+      if (!res.ok) return { source: 'linkedin', items: [] };
+      const html = await res.text();
+      const items = parseLinkedInGuestCards(html, query.role, query.targetCountry).slice(0, 12);
+      return { source: 'linkedin', items };
+    } catch {
+      return { source: 'linkedin', items: [] };
+    }
   }
 
   private async fetchIndeedViaJSearch(
@@ -1109,6 +1522,41 @@ export class JobSearchApiService {
       return { source: 'arbeitnow', items };
     } catch {
       return { source: 'arbeitnow', items: [] };
+    }
+  }
+
+  /**
+   * Queries curated public ATS JSON feeds across Ashby (with salary bands), Workable (including SA/Africa),
+   * SmartRecruiters, and Recruitee — zero API key required.
+   */
+  private async fetchMultiAtsBoards(
+    query: JobSearchQuery,
+  ): Promise<{ source: string; items: Array<Omit<JobApiListing, 'matchScore'>> }> {
+    try {
+      const postings = await fetchCuratedMultiAtsJobs({
+        role: query.role,
+        searchTitles: query.searchTitles,
+        skills: query.skills,
+        targetCountry: query.targetCountry,
+        maxResults: 20,
+      });
+      const items: Array<Omit<JobApiListing, 'matchScore'>> = postings.map((p) => ({
+        id: p.id,
+        source: p.provider,
+        title: p.title,
+        company: p.company,
+        location: p.location,
+        postedDate: p.postedDate,
+        salary: p.salary,
+        url: p.url,
+        applyUrl: p.applyUrl,
+        description: p.description,
+        contactEmail: extractEmailFromText(p.description),
+        tags: p.tags,
+      }));
+      return { source: 'multi_ats_json', items };
+    } catch {
+      return { source: 'multi_ats_json', items: [] };
     }
   }
 
@@ -1620,15 +2068,18 @@ export class JobSearchApiService {
   }
 
   /**
-   * Searches DuckDuckGo HTML for a specific company's real website & hiring/contact email
-   * (e.g. "Lesedi Cleaning" -> info@lesedicleaning.co.za, "MTN" -> info@mtn.co.za).
+   * Searches Bing/DuckDuckGo + the company's real website (/careers, /jobs, /contact, discovered links)
+   * and returns ALL context-rich candidate emails for the AI Email Gatekeeper to evaluate.
    */
   private async findRealCompanyEmailViaWeb(
     companyName: string,
     targetCountry?: string,
-  ): Promise<{ email?: string; websiteUrl?: string } | null> {
+    purpose: OutreachPurpose = 'JOB',
+  ): Promise<{ email?: string; candidates: EmailCandidateContext[]; websiteUrl?: string } | null> {
     try {
       const candidateSites: string[] = [];
+      const gatheredLists: EmailCandidateContext[][] = [];
+      let bestWebsiteUrl: string | undefined;
 
       // 0. If the company name itself is a domain (e.g. "Lemon.io", "Turing.com"), check it directly first!
       const cleanBrand = companyName.trim();
@@ -1638,19 +2089,23 @@ export class JobSearchApiService {
 
       const countryHint =
         targetCountry && !/anywhere|worldwide|global|remote/i.test(targetCountry) ? targetCountry : '';
-      const q = `"${cleanBrand}" ${countryHint} careers OR contact email`.trim();
+      const q = `"${cleanBrand}" ${countryHint} careers OR recruitment OR contact email`.trim();
 
       // 1. Try Bing HTML search first (much higher rate-limit tolerance than DuckDuckGo HTML)
       const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(q)}${getBingMarketParams(countryHint)}`;
       const bing = await fetchHtmlQuick(bingUrl, 3500);
       if (bing) {
-        const bingSnippetEmail = extractEmailFromText(stripHtml(bing.html));
+        const bingSnippetCandidates = extractEmailCandidatesWithContext(bing.html, {
+          sourceUrl: bingUrl,
+          pageTitle: `Bing search for ${cleanBrand}`,
+        }).filter((c) => domainMatchesCompany(c.email, cleanBrand));
+        if (bingSnippetCandidates.length > 0) {
+          gatheredLists.push(bingSnippetCandidates);
+        }
         const bingLinks = [...bing.html.matchAll(/<h2[^>]*><a[^>]+href="(https?:\/\/[^"]+)"/gi)]
           .map((m) => decodeSearchResultUrl(m[1]))
           .filter((u) => u.startsWith('http') && !isAggregatorOrNoiseHost(u) && domainMatchesCompany(u, cleanBrand));
-        if (bingSnippetEmail && domainMatchesCompany(bingSnippetEmail, cleanBrand)) {
-          return { email: bingSnippetEmail, websiteUrl: bingLinks[0] || candidateSites[0] };
-        }
+        if (bingLinks[0]) bestWebsiteUrl = bingLinks[0];
         candidateSites.push(...bingLinks.slice(0, 2));
       }
 
@@ -1659,42 +2114,67 @@ export class JobSearchApiService {
         const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
         const ddg = await fetchHtmlQuick(ddgUrl, 3500);
         if (ddg) {
-          const snippetEmail = extractEmailFromText(stripHtml(ddg.html));
+          const ddgSnippetCandidates = extractEmailCandidatesWithContext(ddg.html, {
+            sourceUrl: ddgUrl,
+            pageTitle: `Search for ${cleanBrand}`,
+          }).filter((c) => domainMatchesCompany(c.email, cleanBrand));
+          if (ddgSnippetCandidates.length > 0) {
+            gatheredLists.push(ddgSnippetCandidates);
+          }
           const ddgLinks = [...ddg.html.matchAll(/class="result__a"[^>]*href="([^"]+)"/gi)]
             .map((m) => unwrapDuckDuckGoUrl(m[1]))
             .filter((u) => u.startsWith('http') && !isAggregatorOrNoiseHost(u) && domainMatchesCompany(u, cleanBrand));
-          if (snippetEmail && domainMatchesCompany(snippetEmail, cleanBrand)) {
-            return { email: snippetEmail, websiteUrl: ddgLinks[0] };
-          }
+          if (ddgLinks[0] && !bestWebsiteUrl) bestWebsiteUrl = ddgLinks[0];
           candidateSites.push(...ddgLinks.slice(0, 2));
         }
       }
 
-      // 3. Scrape top matching company site + /contact, /careers
+      // 3. Scrape top matching company site + /careers, /jobs, /contact + discovered subpages
       const uniqueSites = Array.from(new Set(candidateSites)).slice(0, 2);
       for (const siteUrl of uniqueSites) {
         const page = await fetchHtmlQuick(siteUrl, 3000);
         if (!page) continue;
-        const found = extractEmailFromText(page.html) || extractEmailFromText(stripHtml(page.html));
-        if (found && domainMatchesCompany(found, cleanBrand)) {
-          return { email: found, websiteUrl: page.finalUrl };
-        }
+        if (!bestWebsiteUrl) bestWebsiteUrl = page.finalUrl;
+        const pageCandidates = extractEmailCandidatesWithContext(page.html, {
+          sourceUrl: page.finalUrl,
+        });
+        if (pageCandidates.length > 0) gatheredLists.push(pageCandidates);
+
         try {
           const origin = new URL(page.finalUrl).origin;
-          for (const sub of ['/contact', '/careers']) {
-            const subPage = await fetchHtmlQuick(`${origin}${sub}`, 2500);
+          const fixedSubs = [`${origin}/careers`, `${origin}/jobs`, `${origin}/contact`];
+          const discovered = discoverRelevantSubpageUrls(
+            page.html,
+            page.finalUrl,
+            purpose,
+            [page.finalUrl, ...fixedSubs],
+            2,
+          );
+          const subPages = await Promise.all(
+            [...fixedSubs, ...discovered].map((u) => fetchHtmlQuick(u, 2500)),
+          );
+          for (const subPage of subPages) {
             if (!subPage) continue;
-            const subEmail =
-              extractEmailFromText(subPage.html) || extractEmailFromText(stripHtml(subPage.html));
-            if (subEmail && domainMatchesCompany(subEmail, cleanBrand)) {
-              return { email: subEmail, websiteUrl: page.finalUrl };
-            }
+            const subCandidates = extractEmailCandidatesWithContext(subPage.html, {
+              sourceUrl: subPage.finalUrl,
+            });
+            if (subCandidates.length > 0) gatheredLists.push(subCandidates);
           }
         } catch {
           // ignore
         }
+        if (mergeEmailCandidates(...gatheredLists).length > 0) {
+          break;
+        }
       }
-      return null;
+
+      const merged = mergeEmailCandidates(...gatheredLists);
+      if (merged.length === 0) return null;
+      return {
+        email: merged[0]?.email,
+        candidates: merged,
+        websiteUrl: bestWebsiteUrl,
+      };
     } catch {
       return null;
     }
@@ -1702,19 +2182,20 @@ export class JobSearchApiService {
 
   /**
    * Discovers real hiring companies in the user's industry & location directly via web search
-   * (e.g. cleaning companies, construction firms, banks, telecoms) and scrapes their real emails.
+   * and collects all context-rich candidate emails across their careers/contact pages for AI verification.
    */
   private async fetchDirectIndustryCompanies(
     query: JobSearchQuery,
   ): Promise<{ source: string; items: Array<Omit<JobApiListing, 'matchScore'>> }> {
     try {
+      const purpose: OutreachPurpose = query.purpose ?? 'JOB';
       const country =
         query.targetCountry && !/anywhere|worldwide|global|remote/i.test(query.targetCountry)
           ? query.targetCountry
           : '';
       const pageNum = Math.max(1, query.page ?? 1);
       const firstOffset = (pageNum - 1) * 10 + 1;
-      const q = `${query.role} ${country} company OR workshop OR services contact email`.trim();
+      const q = `${query.role} ${country} company OR workshop OR services careers OR contact email`.trim();
       const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(q)}&first=${firstOffset}${getBingMarketParams(country)}`;
       const bing = await fetchHtmlQuick(bingUrl, 5000);
       if (!bing) return { source: 'company_direct', items: [] };
@@ -1744,23 +2225,35 @@ export class JobSearchApiService {
           const page = await fetchHtmlQuick(t.url, 3800);
           if (!page) return null;
           const cleanText = stripHtml(page.html);
-          let email = extractEmailFromText(page.html) || extractEmailFromText(cleanText);
-          if (!email) {
-            try {
-              const origin = new URL(page.finalUrl).origin;
-              for (const sub of ['/contact', '/contact-us', '/careers']) {
-                const contactPage = await fetchHtmlQuick(`${origin}${sub}`, 2800);
-                if (!contactPage) continue;
-                email =
-                  extractEmailFromText(contactPage.html) ||
-                  extractEmailFromText(stripHtml(contactPage.html));
-                if (email) break;
-              }
-            } catch {
-              // ignore
+          const candidateLists: EmailCandidateContext[][] = [
+            extractEmailCandidatesWithContext(page.html, { sourceUrl: page.finalUrl }),
+          ];
+          try {
+            const origin = new URL(page.finalUrl).origin;
+            const fixedSubs = [`${origin}/careers`, `${origin}/jobs`, `${origin}/contact`, `${origin}/contact-us`];
+            const discovered = discoverRelevantSubpageUrls(
+              page.html,
+              page.finalUrl,
+              purpose,
+              [page.finalUrl, ...fixedSubs],
+              1,
+            );
+            const subPages = await Promise.all(
+              [...fixedSubs, ...discovered].map((u) => fetchHtmlQuick(u, 2800)),
+            );
+            for (const subPage of subPages) {
+              if (!subPage) continue;
+              const extracted = extractEmailCandidatesWithContext(subPage.html, {
+                sourceUrl: subPage.finalUrl,
+              });
+              if (extracted.length > 0) candidateLists.push(extracted);
             }
+          } catch {
+            // ignore
           }
-          if (!isValidCompanyEmail(email)) return null;
+
+          const mergedCandidates = mergeEmailCandidates(...candidateLists);
+          if (mergedCandidates.length === 0) return null;
 
           const companyName =
             t.title.split(/[|\-–—:]/)[0]?.trim() ||
@@ -1774,7 +2267,7 @@ export class JobSearchApiService {
             url: page.finalUrl,
             applyUrl: page.finalUrl,
             description: cleanText.slice(0, 500),
-            contactEmail: email,
+            emailCandidates: mergedCandidates,
             tags: [query.role],
           };
         }),

@@ -2843,6 +2843,38 @@ export const App: React.FC = () => {
     return htmlParts.join('');
   };
 
+  const hasActiveProgressBubble = Boolean(
+    activeConversation?.messages?.some(
+      (m) => m.direction === 'OUTBOUND' && m.content.trimStart().startsWith('⏳'),
+    ),
+  );
+  const isAppWorking =
+    isSending ||
+    hasActiveProgressBubble ||
+    isRunningAutopilotNow ||
+    isGeneratingDoc ||
+    isSendingFollowUp ||
+    isProcessingPaystack ||
+    isSubmittingVerification ||
+    loadingAutopilotSubs ||
+    pdfPreviewLoading;
+
+  const appActivityLabel = isRunningAutopilotNow
+    ? 'Running Autopilot'
+    : isGeneratingDoc
+      ? 'Drafting document'
+      : isSendingFollowUp
+        ? 'Sending reply'
+        : isProcessingPaystack
+          ? 'Processing payment'
+          : isSubmittingVerification
+            ? 'Verifying form'
+            : hasActiveProgressBubble
+              ? 'Submitting'
+              : isSending
+                ? 'Thinking'
+                : 'Syncing';
+
   return (
     <div className="gpt-shell">
       {/* ==================== 1. SIDEBAR ==================== */}
@@ -2852,7 +2884,11 @@ export const App: React.FC = () => {
             onClick={handleNewConversation}
             className="brand-toggle-btn"
           >
-            <NexoraIcon size={24} />
+            <NexoraIcon
+              size={24}
+              active={isAppWorking}
+              title={isAppWorking ? `Nexora AI — ${appActivityLabel}` : 'Nexora AI'}
+            />
             <span className="font-extrabold tracking-tight">Nexora AI</span>
           </button>
           <div className="flex items-center gap-1">
@@ -3242,6 +3278,17 @@ export const App: React.FC = () => {
               </span>
               <ChevronDown className="w-4 h-4 text-slate-400" />
             </button>
+            {isAppWorking && (
+              <div className="nx-activity-pill" aria-live="polite">
+                <NexoraIcon size={16} active />
+                <span>{appActivityLabel}</span>
+                <span className="nx-dots" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="gpt-header-right">
@@ -3723,7 +3770,10 @@ export const App: React.FC = () => {
                           (currentUser?.displayName || currentUser?.email || 'U')[0].toUpperCase()
                         )
                       ) : (
-                        <NexoraIcon size={18} />
+                        <NexoraIcon
+                          size={18}
+                          active={msg.content.trimStart().startsWith('⏳')}
+                        />
                       )}
                     </div>
                     <div className="turn-content">
@@ -3913,12 +3963,16 @@ export const App: React.FC = () => {
                 {isSending && (
                   <div className="chat-turn-container assistant">
                     <div className="turn-avatar assistant">
-                      <NexoraIcon size={18} />
+                      <NexoraIcon size={20} active />
                     </div>
                     <div className="turn-content flex items-center gap-3">
-                      <div className="w-4 h-4 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin" />
-                      <span className="text-xs text-slate-400 font-medium">
-                        Nexora AI is processing your request and scanning portals...
+                      <span className="text-xs text-emerald-300/90 font-medium">
+                        Nexora AI is analyzing your request &amp; verifying opportunities
+                      </span>
+                      <span className="nx-dots" aria-hidden="true">
+                        <span />
+                        <span />
+                        <span />
                       </span>
                     </div>
                   </div>

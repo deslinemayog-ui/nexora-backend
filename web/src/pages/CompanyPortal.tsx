@@ -708,7 +708,7 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
               <ArrowLeft className="w-4 h-4" />
               <span>Candidate App</span>
             </button>
-            <NexoraLogo size="sm" showSubtitle={false} />
+            <NexoraLogo size="sm" showSubtitle={false} active={authBusy || verifyBusy} />
           </div>
 
           <div className="cp-card" style={{ padding: '26px' }}>
@@ -1116,7 +1116,11 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
       <aside className={`cp-sidebar ${mobileMenuOpen ? 'open' : ''}`}>
         <div>
           <div className="flex items-center justify-between mb-5 px-2">
-            <NexoraLogo size="sm" showSubtitle={false} />
+            <NexoraLogo
+              size="sm"
+              showSubtitle={false}
+              active={scoringBusy || aiBusy || matchingLoading || inviteBusy || verifyBusy}
+            />
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}

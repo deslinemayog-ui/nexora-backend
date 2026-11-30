@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" fill="none">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="48%" r="60%">
+      <stop offset="0%" stop-color="#0d2524" />
+      <stop offset="48%" stop-color="#081320" />
+      <stop offset="100%" stop-color="#05090e" />
+    </radialGradient>
+    <radialGradient id="nodeEmerald" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="nodeCyan" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="nodeIndigo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="nodeViolet" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#c084fc" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#c084fc" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="fiberArc" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.15" />
+      <stop offset="30%" stop-color="#34d399" stop-opacity="0.85" />
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.9" />
+      <stop offset="72%" stop-color="#818cf8" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#c084fc" stop-opacity="0.2" />
+    </linearGradient>
+    <linearGradient id="hexStroke1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6ee7b7" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <linearGradient id="hexStroke2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7dd3fc" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </linearGradient>
+    <linearGradient id="hexStroke3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#a5b4fc" />
+      <stop offset="100%" stop-color="#4f46e5" />
+    </linearGradient>
+    <linearGradient id="hexStroke4" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d8b4fe" />
+      <stop offset="100%" stop-color="#9333ea" />
+    </linearGradient>
+    <linearGradient id="glassFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#172536" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#09111a" stop-opacity="0.96" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="420" fill="url(#bgGlow)" />
+
+  <!-- Subtle architectural perspective grid -->
+  <g stroke="#38bdf8" stroke-opacity="0.07" stroke-width="1">
+    <line x1="0" y1="295" x2="1200" y2="295" />
+    <line x1="0" y1="330" x2="1200" y2="330" />
+    <line x1="0" y1="370" x2="1200" y2="370" />
+    <line x1="600" y1="220" x2="40" y2="420" />
+    <line x1="600" y1="220" x2="220" y2="420" />
+    <line x1="600" y1="220" x2="410" y2="420" />
+    <line x1="600" y1="220" x2="600" y2="420" />
+    <line x1="600" y1="220" x2="790" y2="420" />
+    <line x1="600" y1="220" x2="980" y2="420" />
+    <line x1="600" y1="220" x2="1160" y2="420" />
+  </g>
+
+  <!-- Glowing fiber-optic data arcs connecting the 4 agent prisms -->
+  <path d="M90 215 Q 205 110 345 190 T 600 180 T 855 190 T 1110 215" stroke="url(#fiberArc)" stroke-width="2.2" fill="none" opacity="0.85" />
+  <path d="M90 230 Q 260 285 450 210 T 750 210 T 1110 230" stroke="url(#fiberArc)" stroke-width="1.3" stroke-dasharray="6 8" fill="none" opacity="0.55" />
+  <path d="M210 190 C 330 95, 510 95, 630 190" stroke="#34d399" stroke-opacity="0.28" stroke-width="1.5" fill="none" />
+  <path d="M470 190 C 590 95, 770 95, 890 190" stroke="#38bdf8" stroke-opacity="0.28" stroke-width="1.5" fill="none" />
+
+  <!-- Ambient node halos -->
+  <circle cx="210" cy="195" r="120" fill="url(#nodeEmerald)" />
+  <circle cx="470" cy="195" r="120" fill="url(#nodeCyan)" />
+  <circle cx="730" cy="195" r="120" fill="url(#nodeIndigo)" />
+  <circle cx="990" cy="195" r="120" fill="url(#nodeViolet)" />
+
+  <!-- Node 1: Employment & Staffing Prism -->
+  <g transform="translate(210, 195)">
+    <polygon points="0,-78 68,-39 68,39 0,78 -68,39 -68,-39" fill="url(#glassFill)" stroke="url(#hexStroke1)" stroke-width="2.2" />
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="none" stroke="#34d399" stroke-opacity="0.32" stroke-width="1.2" />
+    <!-- Briefcase vector icon -->
+    <rect x="-22" y="-12" width="44" height="30" rx="6" fill="none" stroke="#6ee7b7" stroke-width="2.6" />
+    <path d="M-10,-12 V-18 C-10,-21 -7,-23 -4,-23 H4 C7,-23 10,-21 10,-18 V-12" fill="none" stroke="#6ee7b7" stroke-width="2.6" />
+    <line x1="-22" y1="0" x2="22" y2="0" stroke="#34d399" stroke-opacity="0.6" stroke-width="2" />
+    <circle cx="0" cy="0" r="3.5" fill="#ffffff" />
+  </g>
+
+  <!-- Node 2: Relocation & Visas Prism -->
+  <g transform="translate(470, 195)">
+    <polygon points="0,-78 68,-39 68,39 0,78 -68,39 -68,-39" fill="url(#glassFill)" stroke="url(#hexStroke2)" stroke-width="2.2" />
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="none" stroke="#38bdf8" stroke-opacity="0.32" stroke-width="1.2" />
+    <!-- Globe / flight vector icon -->
+    <circle cx="0" cy="0" r="22" fill="none" stroke="#7dd3fc" stroke-width="2.4" />
+    <ellipse cx="0" cy="0" rx="10" ry="22" fill="none" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.8" />
+    <line x1="-22" y1="0" x2="22" y2="0" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.8" />
+    <path d="M-14,-12 Q 0,-22 18,-8" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" />
+    <circle cx="18" cy="-8" r="3" fill="#ffffff" />
+  </g>
+
+  <!-- Node 3: Investments & Funding Prism -->
+  <g transform="translate(730, 195)">
+    <polygon points="0,-78 68,-39 68,39 0,78 -68,39 -68,-39" fill="url(#glassFill)" stroke="url(#hexStroke3)" stroke-width="2.2" />
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="none" stroke="#818cf8" stroke-opacity="0.32" stroke-width="1.2" />
+    <!-- Growth trajectory vector icon -->
+    <polyline points="-22,16 -8,2 4,10 22,-14" fill="none" stroke="#a5b4fc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+    <polyline points="11,-14 22,-14 22,-3" fill="none" stroke="#a5b4fc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="-8" cy="2" r="3" fill="#ffffff" />
+    <circle cx="4" cy="10" r="3" fill="#ffffff" />
+    <circle cx="22" cy="-14" r="3.5" fill="#ffffff" />
+  </g>
+
+  <!-- Node 4: Scholarships & Study Prism -->
+  <g transform="translate(990, 195)">
+    <polygon points="0,-78 68,-39 68,39 0,78 -68,39 -68,-39" fill="url(#glassFill)" stroke="url(#hexStroke4)" stroke-width="2.2" />
+    <polygon points="0,-58 50,-29 50,29 0,58 -50,29 -50,-29" fill="none" stroke="#c084fc" stroke-opacity="0.32" stroke-width="1.2" />
+    <!-- Graduation cap vector icon -->
+    <polygon points="0,-18 26,-5 0,8 -26,-5" fill="none" stroke="#e9d5ff" stroke-width="2.5" stroke-linejoin="round" />
+    <path d="M-15,1 V13 C-15,17 -8,21 0,21 C8,21 15,17 15,13 V1" fill="none" stroke="#c084fc" stroke-width="2.4" />
+    <line x1="26" y1="-5" x2="26" y2="14" stroke="#e9d5ff" stroke-width="2.2" stroke-linecap="round" />
+    <circle cx="0" cy="-5" r="3" fill="#ffffff" />
+  </g>
+
+  <!-- Subtle glowing data particles -->
+  <g fill="#ffffff" opacity="0.75">
+    <circle cx="340" cy="146" r="2.5" />
+    <circle cx="600" cy="180" r="3" />
+    <circle cx="860" cy="146" r="2.5" />
+    <circle cx="135" cy="150" r="1.8" opacity="0.45" />
+    <circle cx="1075" cy="142" r="1.8" opacity="0.45" />
+  </g>
+</svg>

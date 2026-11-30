@@ -1886,3 +1886,174 @@ button.bg-white\/5:hover {
     padding: 0 14px;
   }
 }
+
+/* ==================== NON-BLOCKING ACTIVE VECTOR ICON ANIMATIONS ==================== */
+@keyframes nxHexTrace {
+  0% {
+    stroke-dashoffset: 146;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes nxOrbitSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes nxCoreHalo {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.95);
+    opacity: 0;
+  }
+}
+
+@keyframes nxCoreBreath {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 1;
+  }
+}
+
+@keyframes nxWingShimmer {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes nxDotWave {
+  0%, 80%, 100% {
+    transform: translateY(0) scale(0.85);
+    opacity: 0.45;
+  }
+  40% {
+    transform: translateY(-2.5px) scale(1.05);
+    opacity: 1;
+  }
+}
+
+.nx-icon-wrap {
+  will-change: transform;
+}
+
+.nx-icon-active .nx-hex-trace {
+  stroke-dasharray: 42 104;
+  animation: nxHexTrace 1.7s linear infinite;
+}
+
+.nx-icon-active .nx-orbit-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nxOrbitSpin 3.2s linear infinite;
+  will-change: transform;
+}
+
+.nx-icon-active .nx-core-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nxCoreHalo 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.nx-icon-active .nx-core-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nxCoreBreath 1.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.nx-icon-active .nx-wing-left {
+  animation: nxWingShimmer 1.4s ease-in-out infinite;
+}
+
+.nx-icon-active .nx-wing-right {
+  animation: nxWingShimmer 1.4s ease-in-out 0.7s infinite;
+}
+
+.nx-activity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px 4px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  color: #a7f3d0;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+.nx-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.nx-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #34d399;
+  animation: nxDotWave 1.2s ease-in-out infinite;
+}
+
+.nx-dots span:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.nx-dots span:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+.nx-landing-img-frame {
+  position: relative;
+  border-radius: 20px;
+  overflow: hidden;
+  border: 1px solid rgba(16, 185, 129, 0.26);
+  background: #070d12;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 36px rgba(16, 185, 129, 0.08);
+}
+
+.nx-landing-img-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nx-landing-img-frame:hover img {
+  transform: scale(1.025);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-icon-active .nx-hex-trace,
+  .nx-icon-active .nx-orbit-ring,
+  .nx-icon-active .nx-core-halo,
+  .nx-icon-active .nx-core-pulse,
+  .nx-icon-active .nx-wing-left,
+  .nx-icon-active .nx-wing-right,
+  .nx-dots span {
+    animation: none !important;
+  }
+}

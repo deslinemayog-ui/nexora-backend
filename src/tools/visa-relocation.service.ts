@@ -19,6 +19,9 @@ export interface RelocationTarget {
   focusSummary: string;
   checkSizeOrBenefit: string;
   liveReachable: boolean;
+  emailVerifiedByAi?: boolean;
+  emailConfidence?: number;
+  emailVerificationReason?: string;
 }
 
 const VISA_PATHWAYS_BY_COUNTRY: Record<string, VisaPathwayInfo[]> = {
@@ -208,6 +211,8 @@ export class VisaRelocationService {
           role: `${params.role || 'Software Developer'} visa sponsorship`,
           skills: params.skills ?? ['React', 'JavaScript', 'AWS'],
           targetCountry: params.destinationCountry,
+          purpose: 'VISA',
+          requireVerifiedEmail: true,
           limit: 6,
         });
         sponsoredJobs = searchRes.jobs;
@@ -217,7 +222,7 @@ export class VisaRelocationService {
     }
 
     const jobTargets: RelocationTarget[] = sponsoredJobs
-      .filter((j) => Boolean(j.contactEmail))
+      .filter((j) => Boolean(j.contactEmail) && j.emailVerifiedByAi === true)
       .map((j) => ({
         name: `${j.title} — ${j.company} (Visa Relocation)`.slice(0, 90),
         category: `Visa-Sponsored Role (${j.source.toUpperCase()} • ${j.location})`,
@@ -227,6 +232,9 @@ export class VisaRelocationService {
         focusSummary: j.description.slice(0, 200) || `Visa relocation opportunity at ${j.company}`,
         checkSizeOrBenefit: j.salary || 'Employer Visa Sponsorship',
         liveReachable: true,
+        emailVerifiedByAi: true,
+        emailConfidence: j.emailConfidence,
+        emailVerificationReason: j.emailVerificationReason,
       }));
 
     const portalTargets: RelocationTarget[] = [
@@ -239,6 +247,9 @@ export class VisaRelocationService {
         focusSummary: 'Tech roles with full visa sponsorship & relocation packages across Europe, UK & Canada',
         checkSizeOrBenefit: 'Visa + Flight + Relocation Support',
         liveReachable: true,
+        emailVerifiedByAi: true,
+        emailConfidence: 95,
+        emailVerificationReason: 'Curated official relocation portal inbox',
       },
       {
         name: 'VanHack — Global Skilled Tech Visa Sponsorship',
@@ -249,6 +260,9 @@ export class VisaRelocationService {
         focusSummary: 'Connects international engineers with visa-sponsoring employers in Canada, US & Europe',
         checkSizeOrBenefit: 'LMIA / Global Talent Stream / EU Relocation',
         liveReachable: true,
+        emailVerifiedByAi: true,
+        emailConfidence: 95,
+        emailVerificationReason: 'Curated official global relocation talent inbox',
       },
     ];
 

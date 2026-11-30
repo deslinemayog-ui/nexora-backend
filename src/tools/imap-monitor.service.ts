@@ -1,6 +1,7 @@
 import { ImapFlow } from 'imapflow';
 import { logger } from '../utils/logger';
 import { sendMail } from './email.service';
+import { verifiedContactsStore } from './verified-contacts.store';
 
 export interface SubmissionAttachmentSummary {
   fileName: string;
@@ -75,6 +76,107 @@ export function detectBounceEmail(params: {
     return { isBounce: true, reason: snippet.trim() };
   }
   return { isBounce: false, reason: '' };
+}
+
+/**
+ * Detects automated replies indicating an inbox does not accept emailed CVs/applications
+ * or is unmonitored, so Nexora automatically blacklists that address from future runs.
+ */
+export function detectPortalOnlyAutoReply(params: {
+  subject: string;
+  body: string;
+  fromAddress?: string;
+}): { isPortalOnly: boolean; reason: string } {
+  const combined = `${params.subject}\n${params.body}`;
+  const patterns: Array<[RegExp, string]> = [
+    [
+      /\b(?:do\s+not|cannot|can't|unable\s+to|no\s+longer)\s+accept\s+(?:job\s+)?(?:applications?|cvs?|resumes?)\s+(?:by|via|through)\s+email\b/i,
+      'Auto-reply: does not accept applications/CVs via email',
+    ],
+    [
+      /\b(?:please\s+apply\s+online|apply\s+(?:directly\s+)?(?:through|via|on)\s+our\s+(?:careers?|jobs?|recruitment|online)\s+(?:portal|website|page)|applications?\s+must\s+be\s+submitted\s+(?:online|through|via))\b/i,
+      'Auto-reply: portal-only applications (email CVs not accepted)',
+    ],
+    [
+      /\b(?:this\s+(?:email|mailbox|inbox|address)\s+is\s+(?:not\s+monitored|unmonitored)|unmonitored\s+(?:mailbox|inbox|email))\b/i,
+      'Auto-reply: unmonitored mailbox',
+    ],
+    [
+      /\b(?:do\s+not\s+send\s+(?:cvs?|resumes?|applications?)\s+to\s+this)\b/i,
+      'Auto-reply: mailbox does not accept CV submissions',
+    ],
+  ];
+
+  for (const [re, reason] of patterns) {
+    if (re.test(combined)) {
+      return { isPortalOnly: true, reason };
+    }
+  }
+  return { isPortalOnly: false, reason: '' };
+}
+
+/**
+ * Extracts the failed external recipient email from a bounce DSN (RFC 3464 headers or body).
+ */
+export function extractFailedRecipientFromBounce(params: {
+  rawSource?: string;
+  body?: string;
+  matchedContactEmail?: string;
+  ownAddresses?: string[];
+}): string | undefined {
+  const ownSet = new Set(
+    [
+      'mrdocs@empiredigitals.org',
+      'info@empiredigitals.org',
+      'nexora@empirelabs.digital',
+      process.env.SMTP_USER,
+      process.env.SMTP_FROM,
+      process.env.IMAP_USER,
+      process.env.TEST_RECIPIENT_EMAIL,
+      ...(params.ownAddresses || []),
+    ]
+      .filter((v): v is string => Boolean(v && v.trim()))
+      .map((v) => v.trim().toLowerCase()),
+  );
+
+  const isExternalCandidate = (addr?: string): addr is string => {
+    if (!addr) return false;
+    const clean = addr.trim().toLowerCase().replace(/^[<"'(\s]+|[>"'),;.\s]+$/g, '');
+    if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(clean)) return false;
+    if (ownSet.has(clean)) return false;
+    if (/^(?:mailer-daemon|postmaster|bounce)@/i.test(clean)) return false;
+    return true;
+  };
+
+  const raw = params.rawSource || '';
+  const dsnPatterns = [
+    /Final-Recipient:\s*(?:rfc822;\s*)?([^\s\r\n<>]+@[^\s\r\n<>]+)/i,
+    /Original-Recipient:\s*(?:rfc822;\s*)?([^\s\r\n<>]+@[^\s\r\n<>]+)/i,
+    /X-Failed-Recipients:\s*([^\s\r\n,<>]+@[^\s\r\n,<>]+)/i,
+  ];
+  for (const re of dsnPatterns) {
+    const m = raw.match(re);
+    if (isExternalCandidate(m?.[1])) {
+      return m![1]!.trim().toLowerCase().replace(/^[<"'(\s]+|[>"'),;.\s]+$/g, '');
+    }
+  }
+
+  const combined = `${params.body || ''}\n${raw.slice(0, 6000)}`;
+  const bodyPatterns = [
+    /<([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})>\s*[:\s]*(?:550|551|553|554|user\s+unknown|does\s+not\s+exist|address\s+not\s+found|recipient\s+address\s+rejected)/i,
+    /(?:failed\s+permanently|could\s+not\s+be\s+delivered\s+to|address\s+not\s+found|undeliverable\s+to)[\s:<>]*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i,
+  ];
+  for (const re of bodyPatterns) {
+    const m = combined.match(re);
+    if (isExternalCandidate(m?.[1])) {
+      return m![1]!.trim().toLowerCase();
+    }
+  }
+
+  if (isExternalCandidate(params.matchedContactEmail)) {
+    return params.matchedContactEmail.trim().toLowerCase();
+  }
+  return undefined;
 }
 
 /**
@@ -288,11 +390,38 @@ export class ImapMonitorService {
     receiptId?: string;
     receivedAt?: string;
   }): SubmissionThreadMessage {
-    const classification = classifyInterviewEmail({
+    const bounceCheck = detectBounceEmail({
       subject: params.subject,
       body: params.body,
       fromAddress: params.from,
     });
+    const portalOnlyCheck = !bounceCheck.isBounce
+      ? detectPortalOnlyAutoReply({
+          subject: params.subject,
+          body: params.body,
+          fromAddress: params.from,
+        })
+      : { isPortalOnly: false, reason: '' };
+
+    if (bounceCheck.isBounce) {
+      const failedEmail = extractFailedRecipientFromBounce({ body: params.body });
+      if (failedEmail) {
+        verifiedContactsStore.blacklistEmail(failedEmail, bounceCheck.reason);
+      }
+    } else if (portalOnlyCheck.isPortalOnly && params.from) {
+      const senderAddr = params.from.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/)?.[0];
+      if (senderAddr) {
+        verifiedContactsStore.blacklistEmail(senderAddr, portalOnlyCheck.reason);
+      }
+    }
+
+    const classification = bounceCheck.isBounce
+      ? { isInterview: false, companyName: 'Mail Delivery Subsystem', summary: bounceCheck.reason }
+      : classifyInterviewEmail({
+          subject: params.subject,
+          body: params.body,
+          fromAddress: params.from,
+        });
     const receiptMatch = params.receiptId || `${params.subject}\n${params.body}`.match(/SUB-[A-Z0-9]{6,10}/i)?.[0];
 
     const entry: SubmissionThreadMessage = {
@@ -304,8 +433,13 @@ export class ImapMonitorService {
       subject: params.subject,
       body: params.body,
       receivedAt: params.receivedAt || new Date().toISOString(),
-      isInterview: classification.isInterview,
-      interviewSummary: classification.isInterview ? classification.summary : undefined,
+      isInterview: !bounceCheck.isBounce && !portalOnlyCheck.isPortalOnly && classification.isInterview,
+      interviewSummary:
+        !bounceCheck.isBounce && !portalOnlyCheck.isPortalOnly && classification.isInterview
+          ? classification.summary
+          : undefined,
+      isBounce: bounceCheck.isBounce,
+      bounceReason: bounceCheck.isBounce ? bounceCheck.reason : undefined,
       companyName: classification.companyName,
     };
     webhookInboundReplies.unshift(entry);
@@ -314,7 +448,7 @@ export class ImapMonitorService {
 
   /**
    * Connects to Zoho IMAP (`imap.zoho.com:993`), reads recent INBOX replies, matches them
-   * to submissions, and flags interview invitations.
+   * to submissions, flags interview invitations, and auto-blacklists bounced / portal-only emails.
    */
   public async fetchRepliesAndInterviews(params?: {
     submissions?: SubmissionLookupTarget[];
@@ -325,6 +459,7 @@ export class ImapMonitorService {
     outboundMessages: SubmissionThreadMessage[];
     interviews: InterviewAlert[];
     bouncedReceiptIds: string[];
+    blacklistedEmails: string[];
     imapConnected: boolean;
     error?: string;
   }> {
@@ -349,6 +484,7 @@ export class ImapMonitorService {
 
     const replies: SubmissionThreadMessage[] = [...webhookInboundReplies];
     const bouncedReceiptSet = new Set<string>();
+    const blacklistedEmailSet = new Set<string>();
     const interviews: InterviewAlert[] = webhookInboundReplies
       .filter((r) => r.isInterview)
       .map((r) => ({
@@ -400,9 +536,31 @@ export class ImapMonitorService {
               rawSource,
             });
 
-            // Skip automated newsletters, bulk marketing emails, and Nexora's own outbound dispatches (but NEVER skip bounces!)
+            const portalOnlyCheck = !bounceCheck.isBounce
+              ? detectPortalOnlyAutoReply({
+                  subject,
+                  body,
+                  fromAddress,
+                })
+              : { isPortalOnly: false, reason: '' };
+
+            // Closed-loop blacklist: ALWAYS blacklist hard-bounced recipients from DSN headers even before user filtering!
+            if (bounceCheck.isBounce) {
+              const failedEmail = extractFailedRecipientFromBounce({
+                rawSource,
+                body,
+                ownAddresses: [imapUser],
+              });
+              if (failedEmail) {
+                const blocked = verifiedContactsStore.blacklistEmail(failedEmail, bounceCheck.reason);
+                if (blocked) blacklistedEmailSet.add(failedEmail);
+              }
+            }
+
+            // Skip automated newsletters, bulk marketing emails, and Nexora's own outbound dispatches (but NEVER skip bounces or portal-only auto-replies!)
             const isNewsletterOrBulk =
               !bounceCheck.isBounce &&
+              !portalOnlyCheck.isPortalOnly &&
               (/(?:no[-_.]?reply|noreply|newsletter|marketing|updates@|hello@ollama\.com)/i.test(fromAddress) ||
                 /\bList-Unsubscribe:/i.test(rawSource.slice(0, 4000)) ||
                 /\b(?:unsubscribe|opted in to receive updates)\b/i.test(body));
@@ -421,8 +579,8 @@ export class ImapMonitorService {
               submissions,
             );
 
-            // For bounce DSNs, also match by bounced recipient email address in rawSource
-            if (!matched && bounceCheck.isBounce && submissions.length > 0) {
+            // For bounce DSNs or portal-only replies, also match by recipient email address in rawSource
+            if (!matched && (bounceCheck.isBounce || portalOnlyCheck.isPortalOnly) && submissions.length > 0) {
               const rawLower = rawSource.slice(0, 8000).toLowerCase();
               matched = submissions.find(
                 (sub) =>
@@ -431,6 +589,25 @@ export class ImapMonitorService {
                     sub.deliveredToEmail.toLowerCase() !== (process.env.TEST_RECIPIENT_EMAIL || 'info@empiredigitals.org').toLowerCase() &&
                     rawLower.includes(sub.deliveredToEmail.toLowerCase())),
               );
+            }
+
+            // Closed-loop blacklist for portal-only / unmonitored auto-replies (e.g. "please apply on our portal only")
+            if (portalOnlyCheck.isPortalOnly) {
+              const targetToBan =
+                matched?.contactEmail ||
+                extractFailedRecipientFromBounce({ rawSource, body, ownAddresses: [imapUser] }) ||
+                (fromAddress && !/(?:no[-_.]?reply|noreply)/i.test(fromAddress) ? fromAddress : undefined);
+              if (targetToBan) {
+                const blocked = verifiedContactsStore.blacklistEmail(targetToBan, portalOnlyCheck.reason, {
+                  organizationName: matched?.targetName,
+                });
+                if (blocked) blacklistedEmailSet.add(targetToBan.toLowerCase());
+              }
+            } else if (bounceCheck.isBounce && matched?.contactEmail) {
+              const blocked = verifiedContactsStore.blacklistEmail(matched.contactEmail, bounceCheck.reason, {
+                organizationName: matched.targetName,
+              });
+              if (blocked) blacklistedEmailSet.add(matched.contactEmail.toLowerCase());
             }
 
             // Skip unrelated inbox noise (newsletters, Google security alerts, Ollama updates, etc.)
@@ -454,12 +631,14 @@ export class ImapMonitorService {
 
             const classification = bounceCheck.isBounce
               ? { isInterview: false, companyName: matched?.targetName || 'Mail Delivery Subsystem', summary: bounceCheck.reason }
-              : classifyInterviewEmail({
-                  subject,
-                  body,
-                  fromName,
-                  fromAddress,
-                });
+              : portalOnlyCheck.isPortalOnly
+                ? { isInterview: false, companyName: matched?.targetName || fromName || 'Employer', summary: portalOnlyCheck.reason }
+                : classifyInterviewEmail({
+                    subject,
+                    body,
+                    fromName,
+                    fromAddress,
+                  });
 
             const companyName = matched?.targetName || classification.companyName;
             const msgRecord: SubmissionThreadMessage = {
@@ -503,6 +682,7 @@ export class ImapMonitorService {
         outboundMessages,
         interviews,
         bouncedReceiptIds: Array.from(bouncedReceiptSet),
+        blacklistedEmails: Array.from(blacklistedEmailSet),
         imapConnected: true,
       };
     } catch (err) {
@@ -514,6 +694,7 @@ export class ImapMonitorService {
         outboundMessages,
         interviews,
         bouncedReceiptIds: Array.from(bouncedReceiptSet),
+        blacklistedEmails: Array.from(blacklistedEmailSet),
         imapConnected: false,
         error: detailedError,
       };

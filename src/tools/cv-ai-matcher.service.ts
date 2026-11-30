@@ -52,13 +52,14 @@ function extractJsonObject(rawText: string): Record<string, any> | null {
   return null;
 }
 
-async function callOpenClawJson(
+export async function callOpenClawJson(
   prompt: string,
   customerId = 'cv-matcher',
+  systemInstructions?: string,
 ): Promise<Record<string, any> | null> {
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) return null;
   if (!registeredOpenClawService) {
-    logger.warn('OpenClawService not registered for CV AI matcher; falling back to deterministic rules');
+    logger.warn('OpenClawService not registered for AI matcher; falling back to deterministic rules');
     return null;
   }
 
@@ -77,13 +78,14 @@ async function callOpenClawJson(
       sessionKey,
       userMessage: prompt,
       systemInstructions:
+        systemInstructions ||
         'You are a strict JSON-only CV analysis and job-matching engine. Output ONLY a single valid JSON object matching the exact schema requested. Never include markdown code fences, prose, or explanations.',
       allowedTools: [],
     });
 
     return extractJsonObject(output.responseText);
   } catch (err) {
-    logger.warn({ err }, 'OpenClaw CV matcher call failed; falling back to deterministic rules');
+    logger.warn({ err }, 'AI matcher JSON call failed; falling back to deterministic rules');
     return null;
   }
 }
