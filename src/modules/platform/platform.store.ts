@@ -22,7 +22,47 @@ export type AssignmentStatusType =
   | 'UNDER_REVIEW'
   | 'PASSED'
   | 'FAILED'
+  | 'DISQUALIFIED'
   | 'EXPIRED';
+
+export type ProctorEventType =
+  | 'TAB_SWITCH'
+  | 'WINDOW_BLUR'
+  | 'SCREENSHOT_ATTEMPT'
+  | 'COPY_ATTEMPT'
+  | 'PASTE_ATTEMPT'
+  | 'CONTEXT_MENU'
+  | 'PRINT_ATTEMPT'
+  | 'DEVTOOLS_ATTEMPT'
+  | 'FULLSCREEN_EXIT'
+  | 'SPLIT_SCREEN'
+  | 'DUPLICATE_TAB'
+  | 'AUTOMATION_DETECTED';
+
+export interface ProctorViolationEvent {
+  type: ProctorEventType;
+  detail?: string;
+  questionId?: string;
+  occurredAt: string;
+}
+
+export interface ProctorSummary {
+  tabSwitchCount: number;
+  maxTabSwitches: number;
+  screenshotAttempts: number;
+  copyAttempts: number;
+  devtoolsAlerts: number;
+  fullscreenExits: number;
+  splitScreenAlerts: number;
+  duplicateTabAlerts: number;
+  rapidAnswerCount: number;
+  automationDetected: boolean;
+  totalViolations: number;
+  integrityScore: number;
+  integrityStatus: 'CLEAN' | 'FLAGGED' | 'DISQUALIFIED';
+  disqualified: boolean;
+  disqualificationReason?: string;
+}
 
 export type ApplicationStatusType =
   | 'RECEIVED'
@@ -118,6 +158,8 @@ export interface AssignmentRecord {
   prerequisitesMet: boolean;
   missingPrerequisites: string[];
   dueDate?: string;
+  disqualificationCount?: number;
+  lastDisqualifiedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -163,6 +205,12 @@ export interface AssessmentSessionRecord {
   difficultyBreakdown: Record<string, { correct: number; total: number }>;
   questions: AssessmentQuestionRecord[];
   answers: Record<string, AssessmentAnswerRecord>;
+  proctorEvents?: ProctorViolationEvent[];
+  tabSwitchCount?: number;
+  maxTabSwitches?: number;
+  disqualified?: boolean;
+  disqualificationReason?: string;
+  proctorSummary?: ProctorSummary;
   createdAt: string;
 }
 
@@ -196,6 +244,9 @@ export interface AssessmentTranscriptRecord {
     timeSpentSec: number;
   }>;
   aiPerformanceSummary: string;
+  disqualified?: boolean;
+  disqualificationReason?: string;
+  proctorSummary?: ProctorSummary;
   pdfFileName?: string;
   pdfDownloadUrl?: string;
   submittedAt: string;

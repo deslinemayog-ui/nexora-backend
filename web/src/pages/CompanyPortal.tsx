@@ -2240,7 +2240,11 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
                             >
                               <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" style={{ flexShrink: 0 }} />
                               <span>
-                                {tr.assignmentTitle} ({tr.percentageScore}%)
+                                {tr.assignmentTitle} (
+                                {tr.disqualified
+                                  ? 'DISQUALIFIED — 0%'
+                                  : `${tr.percentageScore}%${tr.proctorSummary?.integrityStatus === 'FLAGGED' ? ' • Integrity Flagged' : ''}`}
+                                )
                               </span>
                               <ExternalLink className="w-3 h-3 text-cyan-300" style={{ flexShrink: 0, opacity: 0.8 }} />
                             </a>
@@ -2485,12 +2489,16 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
                                           href={resolveApiUrl(tr.pdfDownloadUrl)}
                                           target="_blank"
                                           rel="noreferrer"
-                                          style={{ color: '#6ee7b7', textDecoration: 'none' }}
+                                          style={{ color: tr.disqualified ? '#fca5a5' : tr.proctorSummary?.integrityStatus === 'FLAGGED' ? '#fcd34d' : '#6ee7b7', textDecoration: 'none' }}
                                         >
-                                          Transcript ({tr.assignmentTitle} • {tr.percentageScore}%)
+                                          Transcript ({tr.assignmentTitle} •{' '}
+                                          {tr.disqualified
+                                            ? 'DISQUALIFIED'
+                                            : `${tr.percentageScore}%${tr.proctorSummary?.integrityStatus === 'FLAGGED' ? ' • Flagged' : ''}`}
+                                          )
                                         </a>
                                       ) : (
-                                        `Transcript: ${tr.assignmentTitle} (${tr.percentageScore}%)`
+                                        `Transcript: ${tr.assignmentTitle} (${tr.disqualified ? 'DISQUALIFIED' : `${tr.percentageScore}%`})`
                                       )}
                                     </span>
                                   ))}

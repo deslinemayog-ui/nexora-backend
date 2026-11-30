@@ -135,6 +135,44 @@ export function registerPlatformRoutes(
     }
   });
 
+  app.post('/api/v1/assessments/sessions/:sessionId/proctor-event', async (request, reply) => {
+    const params = z.object({ sessionId: z.string().min(1) }).parse(request.params);
+    const body = z
+      .object({
+        userUid: z.string().min(1),
+        type: z.enum([
+          'TAB_SWITCH',
+          'WINDOW_BLUR',
+          'SCREENSHOT_ATTEMPT',
+          'COPY_ATTEMPT',
+          'PASTE_ATTEMPT',
+          'CONTEXT_MENU',
+          'PRINT_ATTEMPT',
+          'DEVTOOLS_ATTEMPT',
+          'FULLSCREEN_EXIT',
+          'SPLIT_SCREEN',
+          'DUPLICATE_TAB',
+          'AUTOMATION_DETECTED',
+        ]),
+        detail: z.string().max(240).optional(),
+        questionId: z.string().optional(),
+      })
+      .parse(request.body);
+
+    try {
+      const result = await assessmentService.recordProctorEvent({
+        sessionId: params.sessionId,
+        userUid: body.userUid,
+        type: body.type,
+        detail: body.detail,
+        questionId: body.questionId,
+      });
+      return { ok: true, data: result };
+    } catch (err: any) {
+      return reply.status(400).send({ ok: false, error: err?.message || 'Cannot record proctoring event' });
+    }
+  });
+
   app.post('/api/v1/assessments/sessions/:sessionId/submit', async (request, reply) => {
     const params = z.object({ sessionId: z.string().min(1) }).parse(request.params);
     const body = z.object({ userUid: z.string().min(1) }).parse(request.body);

@@ -1684,7 +1684,11 @@ export const App: React.FC = () => {
                     }}
                   />
                   <span>
-                    Transcript PDF: {trn.assignmentTitle} ({trn.percentageScore}%)
+                    Transcript PDF: {trn.assignmentTitle} (
+                    {trn.disqualified
+                      ? 'DISQUALIFIED — 0%'
+                      : `${trn.percentageScore}%${trn.proctorSummary?.integrityStatus === 'FLAGGED' ? ' • Flagged' : ''}`}
+                    )
                   </span>
                 </label>
               ) : null,

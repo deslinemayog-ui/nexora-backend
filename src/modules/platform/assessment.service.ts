@@ -11,8 +11,14 @@ import {
   AssessmentQuestionRecord,
   AssessmentSessionRecord,
   AssessmentTranscriptRecord,
+  ProctorEventType,
+  ProctorSummary,
+  ProctorViolationEvent,
   platformStore,
 } from './platform.store';
+
+export const MAX_ASSIGNMENT_TAB_SWITCHES = 2;
+const TAB_SWITCH_DEDUP_MS = 1200;
 
 export class AssessmentService {
   constructor(private readonly openclawService?: OpenClawService) {}
@@ -67,6 +73,7 @@ export class AssessmentService {
       const statusRank: Record<string, number> = {
         PASSED: 5,
         FAILED: 4,
+        DISQUALIFIED: 4,
         IN_PROGRESS: 3,
         READY_TO_START: 2,
         PREREQUISITES_REQUIRED: 1,
@@ -255,18 +262,23 @@ export class AssessmentService {
       throw new Error(`Prerequisites incomplete: ${prereqCheck.missing.join(', ')}`);
     }
 
-    // Recover active in-progress session on page refresh if not expired, not stale placeholder,
+    // Recover active in-progress session on page refresh if not expired, not disqualified, not stale placeholder,
     // and not a legacy unshuffled all-A session
     const existingActive = state.sessions.find(
       (s) =>
         s.assignmentId === asg.id &&
         s.userUid === params.userUid &&
         !s.isCompleted &&
+        !s.disqualified &&
         Date.now() < new Date(s.expiresAt).getTime() &&
         !s.questions.some((q) => q.statement.includes('faces conflicting requirements and a strict deadline')) &&
         s.questions.some((q) => q.correctIndex !== 0),
     );
     if (existingActive) {
+      existingActive.maxTabSwitches = existingActive.maxTabSwitches ?? MAX_ASSIGNMENT_TAB_SWITCHES;
+      existingActive.tabSwitchCount = existingActive.tabSwitchCount ?? 0;
+      existingActive.proctorEvents = existingActive.proctorEvents ?? [];
+      existingActive.proctorSummary = this.buildProctorSummary(existingActive);
       return {
         assignment: asg,
         session: {
@@ -309,8 +321,13 @@ export class AssessmentService {
       difficultyBreakdown: {},
       questions,
       answers: {},
+      proctorEvents: [],
+      tabSwitchCount: 0,
+      maxTabSwitches: MAX_ASSIGNMENT_TAB_SWITCHES,
+      disqualified: false,
       createdAt: startedAt,
     };
+    session.proctorSummary = this.buildProctorSummary(session);
 
     state.sessions.push(session);
     asg.status = 'IN_PROGRESS';
@@ -326,6 +343,92 @@ export class AssessmentService {
     };
   }
 
+  public buildProctorSummary(session: AssessmentSessionRecord): ProctorSummary {
+    const events = session.proctorEvents || [];
+    const maxTabSwitches = session.maxTabSwitches ?? MAX_ASSIGNMENT_TAB_SWITCHES;
+    const tabSwitchCount = session.tabSwitchCount ?? 0;
+
+    let screenshotAttempts = 0;
+    let copyAttempts = 0;
+    let devtoolsAlerts = 0;
+    let fullscreenExits = 0;
+    let splitScreenAlerts = 0;
+    let duplicateTabAlerts = 0;
+    let automationDetected = false;
+
+    for (const ev of events) {
+      if (ev.type === 'SCREENSHOT_ATTEMPT' || ev.type === 'PRINT_ATTEMPT') screenshotAttempts++;
+      else if (ev.type === 'COPY_ATTEMPT' || ev.type === 'PASTE_ATTEMPT' || ev.type === 'CONTEXT_MENU') copyAttempts++;
+      else if (ev.type === 'DEVTOOLS_ATTEMPT') devtoolsAlerts++;
+      else if (ev.type === 'FULLSCREEN_EXIT') fullscreenExits++;
+      else if (ev.type === 'SPLIT_SCREEN') splitScreenAlerts++;
+      else if (ev.type === 'DUPLICATE_TAB') duplicateTabAlerts++;
+      else if (ev.type === 'AUTOMATION_DETECTED') automationDetected = true;
+    }
+
+    const answerList = Object.values(session.answers || {});
+    const rapidAnswerCount = answerList.filter((a) => typeof a.timeSpentSec === 'number' && a.timeSpentSec < 3).length;
+    const rapidFlagged = rapidAnswerCount >= 5;
+
+    const totalViolations =
+      tabSwitchCount +
+      screenshotAttempts +
+      copyAttempts +
+      devtoolsAlerts +
+      fullscreenExits +
+      splitScreenAlerts +
+      duplicateTabAlerts +
+      (automationDetected ? 1 : 0) +
+      (rapidFlagged ? 1 : 0);
+
+    const disqualified = Boolean(session.disqualified || tabSwitchCount >= maxTabSwitches);
+    let integrityScore = 100;
+    if (disqualified) {
+      integrityScore = 0;
+    } else {
+      integrityScore -= tabSwitchCount * 25;
+      integrityScore -= screenshotAttempts * 20;
+      integrityScore -= devtoolsAlerts * 20;
+      integrityScore -= duplicateTabAlerts * 25;
+      integrityScore -= copyAttempts * 10;
+      integrityScore -= splitScreenAlerts * 15;
+      integrityScore -= fullscreenExits * 8;
+      if (rapidFlagged) integrityScore -= 25;
+      if (automationDetected) integrityScore -= 35;
+      integrityScore = Math.max(0, Math.min(100, integrityScore));
+    }
+
+    const integrityStatus: ProctorSummary['integrityStatus'] = disqualified
+      ? 'DISQUALIFIED'
+      : integrityScore < 80 ||
+          tabSwitchCount > 0 ||
+          screenshotAttempts > 0 ||
+          devtoolsAlerts > 0 ||
+          duplicateTabAlerts > 0 ||
+          automationDetected ||
+          rapidFlagged
+        ? 'FLAGGED'
+        : 'CLEAN';
+
+    return {
+      tabSwitchCount,
+      maxTabSwitches,
+      screenshotAttempts,
+      copyAttempts,
+      devtoolsAlerts,
+      fullscreenExits,
+      splitScreenAlerts,
+      duplicateTabAlerts,
+      rapidAnswerCount,
+      automationDetected,
+      totalViolations,
+      integrityScore,
+      integrityStatus,
+      disqualified,
+      disqualificationReason: session.disqualificationReason,
+    };
+  }
+
   public saveAnswer(params: {
     sessionId: string;
     userUid: string;
@@ -336,6 +439,7 @@ export class AssessmentService {
     const state = platformStore.getState();
     const session = state.sessions.find((s) => s.id === params.sessionId && s.userUid === params.userUid);
     if (!session) throw new Error('Assessment session not found');
+    if (session.disqualified) throw new Error('Assessment session was disqualified due to integrity violations.');
     if (session.isCompleted) throw new Error('Assessment has already been submitted');
 
     const expired = Date.now() > new Date(session.expiresAt).getTime() + 5000;
@@ -346,15 +450,293 @@ export class AssessmentService {
     const q = session.questions.find((item) => item.id === params.questionId);
     if (!q) throw new Error('Question not found in session');
 
+    const nowMs = Date.now();
+    const clientSpent = Math.max(0, Math.round(params.timeSpentSec || 0));
+    const existing = session.answers[q.id];
+    let effectiveSpentSec = clientSpent;
+    if (existing) {
+      effectiveSpentSec = Math.max(existing.timeSpentSec, clientSpent);
+    } else {
+      const otherAnswerTimes = Object.values(session.answers)
+        .filter((a) => a.questionId !== q.id && a.answeredAt)
+        .map((a) => new Date(a.answeredAt).getTime())
+        .filter((t) => Number.isFinite(t));
+      const referenceMs =
+        otherAnswerTimes.length > 0 ? Math.max(...otherAnswerTimes) : new Date(session.startedAt).getTime();
+      const serverDeltaSec = Math.max(0, Math.round((nowMs - referenceMs) / 1000));
+      effectiveSpentSec = Math.min(clientSpent, serverDeltaSec);
+    }
+
     session.answers[q.id] = {
       questionId: q.id,
       selectedIndex: params.selectedIndex,
       isCorrect: params.selectedIndex === q.correctIndex,
-      timeSpentSec: Math.max(0, Math.round(params.timeSpentSec || 0)),
-      answeredAt: new Date().toISOString(),
+      timeSpentSec: effectiveSpentSec,
+      answeredAt: new Date(nowMs).toISOString(),
     };
+    session.proctorSummary = this.buildProctorSummary(session);
     platformStore.save();
     return { saved: true, expired: false };
+  }
+
+  public async recordProctorEvent(params: {
+    sessionId: string;
+    userUid: string;
+    type: ProctorEventType;
+    detail?: string;
+    questionId?: string;
+    nowMs?: number;
+  }): Promise<{
+    disqualified: boolean;
+    deduplicated: boolean;
+    tabSwitchCount: number;
+    maxTabSwitches: number;
+    remainingTabSwitches: number;
+    proctorSummary: ProctorSummary;
+    session?: AssessmentSessionRecord;
+    assignment?: AssignmentRecord;
+    transcript?: AssessmentTranscriptRecord;
+  }> {
+    const state = platformStore.getState();
+    const session = state.sessions.find((s) => s.id === params.sessionId && s.userUid === params.userUid);
+    if (!session) throw new Error('Assessment session not found');
+
+    const asg = state.assignments.find((a) => a.id === session.assignmentId);
+    if (!asg) throw new Error('Assignment not found');
+
+    const maxTabSwitches = session.maxTabSwitches ?? MAX_ASSIGNMENT_TAB_SWITCHES;
+    session.maxTabSwitches = maxTabSwitches;
+    session.proctorEvents = session.proctorEvents || [];
+    session.tabSwitchCount = session.tabSwitchCount ?? 0;
+
+    if (session.isCompleted) {
+      const existingTranscript = state.transcripts.find((t) => t.sessionId === session.id);
+      const summary = session.proctorSummary || this.buildProctorSummary(session);
+      return {
+        disqualified: Boolean(session.disqualified),
+        deduplicated: true,
+        tabSwitchCount: session.tabSwitchCount,
+        maxTabSwitches,
+        remainingTabSwitches: Math.max(0, maxTabSwitches - session.tabSwitchCount),
+        proctorSummary: summary,
+        session: session.disqualified ? session : undefined,
+        assignment: session.disqualified ? asg : undefined,
+        transcript: session.disqualified ? existingTranscript : undefined,
+      };
+    }
+
+    const nowMs = params.nowMs ?? Date.now();
+    const occurredAt = new Date(nowMs).toISOString();
+    const isTabEvent = params.type === 'TAB_SWITCH' || params.type === 'WINDOW_BLUR';
+
+    if (isTabEvent) {
+      const lastTabEvent = [...session.proctorEvents]
+        .reverse()
+        .find((ev) => ev.type === 'TAB_SWITCH' || ev.type === 'WINDOW_BLUR');
+      if (lastTabEvent && nowMs - new Date(lastTabEvent.occurredAt).getTime() < TAB_SWITCH_DEDUP_MS) {
+        const summary = this.buildProctorSummary(session);
+        session.proctorSummary = summary;
+        return {
+          disqualified: Boolean(session.disqualified),
+          deduplicated: true,
+          tabSwitchCount: session.tabSwitchCount,
+          maxTabSwitches,
+          remainingTabSwitches: Math.max(0, maxTabSwitches - session.tabSwitchCount),
+          proctorSummary: summary,
+        };
+      }
+      session.tabSwitchCount += 1;
+    }
+
+    const eventRecord: ProctorViolationEvent = {
+      type: params.type,
+      detail: params.detail ? String(params.detail).slice(0, 240) : undefined,
+      questionId: params.questionId,
+      occurredAt,
+    };
+    session.proctorEvents.push(eventRecord);
+    if (session.proctorEvents.length > 100) {
+      session.proctorEvents = session.proctorEvents.slice(-100);
+    }
+
+    if (session.tabSwitchCount >= maxTabSwitches) {
+      const reason = `Automatically disqualified: switched tabs or left the assessment window ${session.tabSwitchCount} times (maximum allowed: ${maxTabSwitches}).`;
+      const finalized = await this.finalizeDisqualification(session, asg, reason, nowMs);
+      return {
+        disqualified: true,
+        deduplicated: false,
+        tabSwitchCount: session.tabSwitchCount,
+        maxTabSwitches,
+        remainingTabSwitches: 0,
+        proctorSummary: finalized.session.proctorSummary!,
+        session: finalized.session,
+        assignment: finalized.assignment,
+        transcript: finalized.transcript,
+      };
+    }
+
+    const summary = this.buildProctorSummary(session);
+    session.proctorSummary = summary;
+    platformStore.save();
+
+    return {
+      disqualified: false,
+      deduplicated: false,
+      tabSwitchCount: session.tabSwitchCount,
+      maxTabSwitches,
+      remainingTabSwitches: Math.max(0, maxTabSwitches - session.tabSwitchCount),
+      proctorSummary: summary,
+    };
+  }
+
+  private async finalizeDisqualification(
+    session: AssessmentSessionRecord,
+    asg: AssignmentRecord,
+    reason: string,
+    nowMs = Date.now(),
+  ): Promise<{
+    session: AssessmentSessionRecord;
+    assignment: AssignmentRecord;
+    transcript: AssessmentTranscriptRecord;
+  }> {
+    const state = platformStore.getState();
+    const submittedAt = new Date(nowMs).toISOString();
+    const elapsedSec = Math.max(
+      1,
+      Math.min(
+        asg.durationMinutes * 60,
+        Math.round((nowMs - new Date(session.startedAt).getTime()) / 1000),
+      ),
+    );
+
+    const topicBreakdown: Record<string, { correct: number; total: number }> = {};
+    const difficultyBreakdown: Record<string, { correct: number; total: number }> = {};
+    const questionDetails = session.questions.map((q) => {
+      const ans = session.answers[q.id];
+      const selectedIdx = ans?.selectedIndex ?? -1;
+      topicBreakdown[q.topic] = topicBreakdown[q.topic] || { correct: 0, total: 0 };
+      topicBreakdown[q.topic].total += 1;
+      difficultyBreakdown[q.difficulty] = difficultyBreakdown[q.difficulty] || { correct: 0, total: 0 };
+      difficultyBreakdown[q.difficulty].total += 1;
+      return {
+        order: q.questionOrder,
+        topic: q.topic,
+        difficulty: q.difficulty,
+        statement: q.statement,
+        selectedAnswer: selectedIdx >= 0 && q.options[selectedIdx] ? q.options[selectedIdx] : 'Voided (Disqualified)',
+        correctAnswer: q.options[q.correctIndex] || '',
+        isCorrect: false,
+        timeSpentSec: ans?.timeSpentSec ?? 0,
+      };
+    });
+
+    const totalQuestions = session.questions.length;
+    session.disqualified = true;
+    session.disqualificationReason = reason;
+    session.submittedAt = submittedAt;
+    session.durationSeconds = elapsedSec;
+    session.correctCount = 0;
+    session.incorrectCount = totalQuestions;
+    session.percentageScore = 0;
+    session.passed = false;
+    session.isCompleted = true;
+    session.topicBreakdown = topicBreakdown;
+    session.difficultyBreakdown = difficultyBreakdown;
+    const proctorSummary = this.buildProctorSummary(session);
+    session.proctorSummary = proctorSummary;
+
+    asg.status = 'DISQUALIFIED';
+    asg.disqualificationCount = (asg.disqualificationCount ?? 0) + 1;
+    asg.lastDisqualifiedAt = submittedAt;
+    asg.updatedAt = submittedAt;
+
+    const candidateName =
+      String(asg.prerequisiteData?.fullName || asg.prerequisiteData?.candidateName || 'Candidate').trim();
+    const candidateEmail = asg.prerequisiteData?.email ? String(asg.prerequisiteData.email).trim() : undefined;
+    const cvFileName = asg.prerequisiteData?.cvFileName
+      ? String(asg.prerequisiteData.cvFileName)
+      : undefined;
+
+    const aiPerformanceSummary = `${candidateName}'s attempt on "${asg.title}" (${asg.category}) was DISQUALIFIED (0%). ${reason} Recorded telemetry: ${proctorSummary.tabSwitchCount}/${proctorSummary.maxTabSwitches} tab switches, ${proctorSummary.screenshotAttempts} screenshot/print attempts, ${proctorSummary.copyAttempts} copy/context blocks, ${proctorSummary.devtoolsAlerts} DevTools alerts.`;
+
+    let pdfFileName: string | undefined;
+    let pdfDownloadUrl: string | undefined;
+    if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      try {
+        const pdf = await documentGeneratorService.generateAssessmentTranscriptPdf({
+          candidateName,
+          candidateEmail,
+          cvFileName,
+          assignmentTitle: asg.title,
+          category: asg.category,
+          totalQuestions,
+          correctCount: 0,
+          percentageScore: 0,
+          passed: false,
+          totalDurationSec: elapsedSec,
+          topicBreakdown,
+          difficultyBreakdown,
+          aiPerformanceSummary,
+          submittedAt,
+          disqualified: true,
+          disqualificationReason: reason,
+          proctorSummary,
+          questionDetails,
+        });
+        pdfFileName = pdf.fileName;
+        pdfDownloadUrl = pdf.downloadUrl;
+      } catch (err) {
+        logger.warn({ err }, 'Could not render disqualified assessment transcript PDF');
+      }
+    }
+
+    const transcript: AssessmentTranscriptRecord = {
+      id: `trn-${crypto.randomUUID().slice(0, 10)}`,
+      customerId: asg.customerId,
+      userUid: session.userUid,
+      assignmentId: asg.id,
+      sessionId: session.id,
+      cvFileName,
+      candidateName,
+      candidateEmail,
+      assignmentTitle: asg.title,
+      category: asg.category,
+      totalQuestions,
+      correctCount: 0,
+      percentageScore: 0,
+      passed: false,
+      totalDurationSec: elapsedSec,
+      topicBreakdown,
+      difficultyBreakdown,
+      questionDetails,
+      aiPerformanceSummary,
+      disqualified: true,
+      disqualificationReason: reason,
+      proctorSummary,
+      pdfFileName,
+      pdfDownloadUrl,
+      submittedAt,
+      createdAt: submittedAt,
+    };
+
+    state.transcripts = state.transcripts.filter(
+      (t) => !(t.userUid === session.userUid && t.category === asg.category),
+    );
+    state.transcripts.unshift(transcript);
+    state.notifications.unshift({
+      id: `ntf-${crypto.randomUUID().slice(0, 8)}`,
+      customerId: asg.customerId,
+      userUid: session.userUid,
+      type: 'ASSESSMENT_DISQUALIFIED',
+      title: `Assessment Disqualified: ${asg.title}`,
+      message: reason,
+      actionUrl: '/app',
+      isRead: false,
+      createdAt: submittedAt,
+    });
+    platformStore.save();
+
+    return { session, assignment: asg, transcript };
   }
 
   public async submitSession(params: {
@@ -378,6 +760,15 @@ export class AssessmentService {
       if (existingTranscript) {
         return { session, assignment: asg, transcript: existingTranscript };
       }
+    }
+
+    if (session.disqualified || (session.tabSwitchCount ?? 0) >= (session.maxTabSwitches ?? MAX_ASSIGNMENT_TAB_SWITCHES)) {
+      return this.finalizeDisqualification(
+        session,
+        asg,
+        session.disqualificationReason ||
+          `Automatically disqualified: switched tabs or left the assessment window ${session.tabSwitchCount ?? MAX_ASSIGNMENT_TAB_SWITCHES} times.`,
+      );
     }
 
     const submittedAt = new Date().toISOString();
@@ -433,6 +824,8 @@ export class AssessmentService {
     session.isCompleted = true;
     session.topicBreakdown = topicBreakdown;
     session.difficultyBreakdown = difficultyBreakdown;
+    const proctorSummary = this.buildProctorSummary(session);
+    session.proctorSummary = proctorSummary;
 
     asg.status = passed ? 'PASSED' : 'FAILED';
     asg.updatedAt = submittedAt;
@@ -451,38 +844,48 @@ export class AssessmentService {
       .filter(([, s]) => s.total > 0 && s.correct / s.total < 0.7)
       .map(([topic]) => topic);
 
+    const integrityNote =
+      proctorSummary.integrityStatus === 'CLEAN'
+        ? `Proctoring integrity verified CLEAN (${proctorSummary.integrityScore}/100).`
+        : `Proctoring integrity FLAGGED (${proctorSummary.integrityScore}/100 — ${proctorSummary.totalViolations} event(s) logged).`;
+
     const aiPerformanceSummary = [
       `${candidateName} completed "${asg.title}" (${asg.category}) scoring ${percentageScore}% (${correctCount}/${totalQuestions}) — ${passed ? 'PASSED' : 'NEEDS IMPROVEMENT'} (threshold ${asg.passingScorePercent}%).`,
       strengths.length > 0 ? `Strongest areas: ${strengths.join(', ')}.` : '',
       gaps.length > 0 ? `Recommended growth areas: ${gaps.join(', ')}.` : '',
+      integrityNote,
     ]
       .filter(Boolean)
       .join(' ');
 
     let pdfFileName: string | undefined;
     let pdfDownloadUrl: string | undefined;
-    try {
-      const pdf = await documentGeneratorService.generateAssessmentTranscriptPdf({
-        candidateName,
-        candidateEmail,
-        cvFileName,
-        assignmentTitle: asg.title,
-        category: asg.category,
-        totalQuestions,
-        correctCount,
-        percentageScore,
-        passed,
-        totalDurationSec: elapsedSec,
-        topicBreakdown,
-        difficultyBreakdown,
-        aiPerformanceSummary,
-        submittedAt,
-        questionDetails,
-      });
-      pdfFileName = pdf.fileName;
-      pdfDownloadUrl = pdf.downloadUrl;
-    } catch (err) {
-      logger.warn({ err }, 'Could not render assessment transcript PDF');
+    if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      try {
+        const pdf = await documentGeneratorService.generateAssessmentTranscriptPdf({
+          candidateName,
+          candidateEmail,
+          cvFileName,
+          assignmentTitle: asg.title,
+          category: asg.category,
+          totalQuestions,
+          correctCount,
+          percentageScore,
+          passed,
+          totalDurationSec: elapsedSec,
+          topicBreakdown,
+          difficultyBreakdown,
+          aiPerformanceSummary,
+          submittedAt,
+          disqualified: false,
+          proctorSummary,
+          questionDetails,
+        });
+        pdfFileName = pdf.fileName;
+        pdfDownloadUrl = pdf.downloadUrl;
+      } catch (err) {
+        logger.warn({ err }, 'Could not render assessment transcript PDF');
+      }
     }
 
     const transcript: AssessmentTranscriptRecord = {
@@ -505,6 +908,8 @@ export class AssessmentService {
       difficultyBreakdown,
       questionDetails,
       aiPerformanceSummary,
+      disqualified: false,
+      proctorSummary,
       pdfFileName,
       pdfDownloadUrl,
       submittedAt,

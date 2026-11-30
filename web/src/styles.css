@@ -2057,3 +2057,111 @@ button.bg-white\/5:hover {
     animation: none !important;
   }
 }
+
+/* ==================== ASSIGNMENT-ONLY PROCTORING LOCKDOWN ==================== */
+body.nx-exam-active,
+body.nx-exam-active *,
+.nx-exam-lockdown,
+.nx-exam-lockdown * {
+  -webkit-user-select: none !important;
+  -moz-user-select: none !important;
+  -ms-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+  -webkit-user-drag: none !important;
+}
+
+.nx-exam-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background: radial-gradient(circle at top center, #111827 0%, #09090b 65%);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.nx-exam-content-blurred {
+  filter: blur(26px) brightness(0.15) !important;
+  opacity: 0.08 !important;
+  pointer-events: none !important;
+  transition: none !important;
+}
+
+.nx-exam-instant-shield {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 1380;
+  background: #020617;
+  color: #f8fafc;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
+body.nx-exam-blackout .nx-exam-question-surface {
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+
+body.nx-exam-blackout .nx-exam-instant-shield {
+  display: flex !important;
+}
+
+.nx-exam-privacy-curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 1350;
+  background: rgba(2, 6, 23, 0.985);
+  backdrop-filter: blur(22px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.nx-exam-watermark {
+  position: fixed;
+  inset: 0;
+  z-index: 1120;
+  pointer-events: none;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 80px;
+  padding: 40px;
+  opacity: 0.055;
+  transform: rotate(-22deg) scale(1.25);
+}
+
+.nx-exam-watermark span {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #e2e8f0;
+  white-space: nowrap;
+  text-align: center;
+}
+
+@media print {
+  body.nx-exam-active * {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  body.nx-exam-active::before {
+    content: "Printing, saving as PDF, or capturing assessment content is strictly prohibited by Nexora AI Proctoring.";
+    display: block !important;
+    visibility: visible !important;
+    padding: 48px;
+    font-size: 18px;
+    font-weight: 700;
+    color: #991b1b;
+    text-align: center;
+  }
+}

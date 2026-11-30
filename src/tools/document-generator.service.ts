@@ -1117,6 +1117,23 @@ export class DocumentGeneratorService {
     difficultyBreakdown: Record<string, { correct: number; total: number }>;
     aiPerformanceSummary: string;
     submittedAt: string;
+    disqualified?: boolean;
+    disqualificationReason?: string;
+    proctorSummary?: {
+      tabSwitchCount: number;
+      maxTabSwitches: number;
+      screenshotAttempts: number;
+      copyAttempts: number;
+      devtoolsAlerts: number;
+      fullscreenExits: number;
+      splitScreenAlerts: number;
+      duplicateTabAlerts: number;
+      rapidAnswerCount: number;
+      automationDetected: boolean;
+      totalViolations: number;
+      integrityScore: number;
+      integrityStatus: 'CLEAN' | 'FLAGGED' | 'DISQUALIFIED';
+    };
     questionDetails: Array<{
       order: number;
       topic: string;
@@ -1130,6 +1147,39 @@ export class DocumentGeneratorService {
   }): Promise<GeneratedDocumentResult> {
     const safeSlug = params.candidateName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'candidate';
     const fileName = `transcript_${safeSlug}_${Date.now()}.pdf`;
+    const statusLabel = params.disqualified ? 'DISQUALIFIED' : params.passed ? 'PASSED' : 'FAILED';
+    const statusColor = params.disqualified ? '#dc2626' : params.passed ? '#059669' : '#dc2626';
+    const ps = params.proctorSummary;
+    const integrityBannerHtml = ps
+      ? (() => {
+          const isDisq = params.disqualified || ps.integrityStatus === 'DISQUALIFIED';
+          const isFlagged = !isDisq && ps.integrityStatus === 'FLAGGED';
+          const bg = isDisq ? '#fef2f2' : isFlagged ? '#fffbeb' : '#ecfdf5';
+          const border = isDisq ? '#fecaca' : isFlagged ? '#fde68a' : '#a7f3d0';
+          const color = isDisq ? '#991b1b' : isFlagged ? '#92400e' : '#065f46';
+          const badge = isDisq
+            ? 'DISQUALIFIED — INTEGRITY VIOLATION'
+            : isFlagged
+              ? `FLAGGED FOR REVIEW (Integrity Score: ${ps.integrityScore}/100)`
+              : `VERIFIED CLEAN (Integrity Score: ${ps.integrityScore}/100)`;
+          const details = [
+            `Tab Switches: ${ps.tabSwitchCount}/${ps.maxTabSwitches}`,
+            `Screenshot Attempts: ${ps.screenshotAttempts}`,
+            `Copy/Context Blocks: ${ps.copyAttempts}`,
+            `DevTools Alerts: ${ps.devtoolsAlerts}`,
+            `Fullscreen Exits: ${ps.fullscreenExits}`,
+            `Split-Screen Alerts: ${ps.splitScreenAlerts}`,
+            `Duplicate Tabs: ${ps.duplicateTabAlerts}`,
+            `Rapid Answers (<3s): ${ps.rapidAnswerCount}`,
+          ].join(' • ');
+          return `
+  <div style="padding:11px 14px;background:${bg};border:1px solid ${border};border-radius:8px;margin-bottom:14px;font-size:11px;color:${color};">
+    <div style="font-weight:800;margin-bottom:4px;">Proctoring &amp; Integrity Status: ${this.escapeHtml(badge)}</div>
+    ${params.disqualificationReason ? `<div style="margin-bottom:4px;font-weight:600;">Reason: ${this.escapeHtml(params.disqualificationReason)}</div>` : ''}
+    <div style="font-size:10px;opacity:0.9;">${this.escapeHtml(details)}</div>
+  </div>`;
+        })()
+      : '';
     const topicRows = Object.entries(params.topicBreakdown)
       .map(
         ([topic, s]) =>
@@ -1167,11 +1217,12 @@ export class DocumentGeneratorService {
     <div style="font-size:11.5px;color:#cbd5e1;margin-top:4px;">Candidate: <strong>${this.escapeHtml(params.candidateName)}</strong>${params.candidateEmail ? ` (${this.escapeHtml(params.candidateEmail)})` : ''} • Category: ${this.escapeHtml(params.category)}</div>
   </div>
   <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px;">
-    <div style="padding:10px;border:1px solid #cbd5e1;border-radius:8px;text-align:center;"><div style="font-size:10px;color:#64748b;">Score</div><div style="font-size:18px;font-weight:800;color:${params.passed ? '#059669' : '#dc2626'};">${params.percentageScore.toFixed(1)}%</div></div>
-    <div style="padding:10px;border:1px solid #cbd5e1;border-radius:8px;text-align:center;"><div style="font-size:10px;color:#64748b;">Status</div><div style="font-size:16px;font-weight:800;color:${params.passed ? '#059669' : '#dc2626'};">${params.passed ? 'PASSED' : 'FAILED'}</div></div>
+    <div style="padding:10px;border:1px solid #cbd5e1;border-radius:8px;text-align:center;"><div style="font-size:10px;color:#64748b;">Score</div><div style="font-size:18px;font-weight:800;color:${statusColor};">${params.percentageScore.toFixed(1)}%</div></div>
+    <div style="padding:10px;border:1px solid #cbd5e1;border-radius:8px;text-align:center;"><div style="font-size:10px;color:#64748b;">Status</div><div style="font-size:16px;font-weight:800;color:${statusColor};">${statusLabel}</div></div>
     <div style="padding:10px;border:1px solid #cbd5e1;border-radius:8px;text-align:center;"><div style="font-size:10px;color:#64748b;">Correct</div><div style="font-size:16px;font-weight:800;">${params.correctCount}/${params.totalQuestions}</div></div>
     <div style="padding:10px;border:1px solid #cbd5e1;border-radius:8px;text-align:center;"><div style="font-size:10px;color:#64748b;">Duration</div><div style="font-size:16px;font-weight:800;">${Math.floor(params.totalDurationSec / 60)}m ${params.totalDurationSec % 60}s</div></div>
   </div>
+  ${integrityBannerHtml}
   <div style="padding:12px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:14px;font-size:11.5px;">
     <strong>Linked CV:</strong> ${this.escapeHtml(params.cvFileName || 'Candidate Profile CV')} • <strong>Submitted:</strong> ${this.escapeHtml(new Date(params.submittedAt).toLocaleString())}<br/>
     <strong>AI Performance Summary:</strong> ${this.escapeHtml(params.aiPerformanceSummary)}
