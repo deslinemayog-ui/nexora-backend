@@ -11,3 +11,4 @@ uploads/
 baileys_auth_info/
 *.log
 .DS_Store
+nexora-agents/

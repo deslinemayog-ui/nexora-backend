@@ -142,9 +142,14 @@ export function isValidCompanyEmail(email?: string): email is string {
 export function getBingMarketParams(targetCountry?: string): string {
   const c = (targetCountry || '').toLowerCase();
   if (c.includes('south africa')) return '&mkt=en-ZA&cc=za';
-  if (c.includes('uk') || c.includes('united kingdom')) return '&mkt=en-GB&cc=gb';
+  if (c.includes('uk') || c.includes('united kingdom') || c.includes('britain') || c.includes('england') || c.includes('scotland')) return '&mkt=en-GB&cc=gb';
+  if (c.includes('ireland') || c.includes('dublin')) return '&mkt=en-IE&cc=ie';
   if (c.includes('canada')) return '&mkt=en-CA&cc=ca';
-  if (c.includes('germany')) return '&mkt=de-DE&cc=de';
+  if (c.includes('australia') || c.includes('sydney') || c.includes('melbourne')) return '&mkt=en-AU&cc=au';
+  if (c.includes('new zealand') || c.includes('auckland')) return '&mkt=en-NZ&cc=nz';
+  if (c.includes('germany') || c.includes('deutschland')) return '&mkt=de-DE&cc=de';
+  if (c.includes('netherlands') || c.includes('amsterdam') || c.includes('holland')) return '&mkt=en-NL&cc=nl';
+  if (c.includes('uae') || c.includes('dubai') || c.includes('emirates') || c.includes('abu dhabi')) return '&mkt=en-AE&cc=ae';
   if (c.includes('usa') || c.includes('united states')) return '&mkt=en-US&cc=us';
   return '';
 }
@@ -339,22 +344,43 @@ const GENERIC_ROLE_WORDS = new Set([
   'consultant',
   'dev',
   'software',
+  'visa',
+  'sponsorship',
+  'sponsored',
+  'relocation',
+  'international',
+  'abroad',
+  'overseas',
+  'registered',
+  'certified',
+  'licensed',
+  'qualified',
+  'skilled',
+  'professional',
+  'general',
+  'full',
+  'time',
+  'part',
+  'experienced',
 ]);
 
 const NON_ENGINEERING_TITLE_REGEX =
-  /\b(content\s+creator|youtube|tiktok|video\s+editor|social\s+media|copywriter|marketing|growth\s+marketer|seo\s+specialist|sales\s+rep|sales\s+manager|account\s+executive|business\s+development|bdr|sdr|recruiter|talent\s+acquisition|hr\s+manager|human\s+resources|customer\s+support|customer\s+success|call\s+center|graphic\s+designer|brand\s+designer|bookkeeper|accountant|payroll|receptionist|executive\s+assistant|virtual\s+assistant|legal\s+counsel|paralegal|nurse|teacher|tutor|writer|editor|journalist|community\s+manager)\b/i;
+  /\b(content\s+creator|youtube|tiktok|video\s+editor|social\s+media|copywriter|marketing|growth\s+marketer|seo\s+specialist|sales\s+rep|sales\s+manager|account\s+executive|business\s+development|bdr|sdr|recruiter|talent\s+acquisition|hr\s+manager|human\s+resources|customer\s+support|customer\s+success|call\s+center|graphic\s+designer|brand\s+designer|bookkeeper|accountant|payroll|receptionist|executive\s+assistant|virtual\s+assistant|legal\s+counsel|paralegal|nurse|nursing|midwife|caregiver|care\s*worker|carer|healthcare\s*assistant|hca|aged\s*care|home\s*care|domiciliary\s*care|support\s*worker|pharmacist|physiotherapist|occupational\s*therapist|doctor|physician|dentist|paramedic|radiographer|clinical\s*officer|teacher|teaching|lecturer|tutor|educator|headteacher|professor|early\s*childhood|teaching\s*assistant|electrician|plumber|mechanic|carpenter|welder|fitter|chef|cook|baker|hospitality|housekeeper|cleaner|driver|truck\s*driver|warehouse|construction|social\s*worker|agriculture|farmer|security\s*guard|writer|editor|journalist|community\s+manager)\b/i;
 
 const NON_ENGINEERING_URL_REGEX =
   /\/(?:marketing|sales|customer-support|customer-service|writing|hr|human-resources|finance-legal|business|all-others)\//i;
 
 const ENGINEERING_TITLE_SIGNAL_REGEX =
-  /\b(dev|developer|engineer|engineering|programmer|architect|software|mobile|frontend|front-end|backend|back-end|full[- ]?stack|react|node\.?js|typescript|javascript|ios|android|web|app|tech\s+lead|cto)\b/i;
+  /\b(dev|developer|software\s+engineer|systems\s+engineer|cloud\s+engineer|devops\s+engineer|data\s+engineer|ml\s+engineer|ai\s+engineer|qa\s+engineer|backend\s+engineer|frontend\s+engineer|full[- ]?stack\s+engineer|mobile\s+engineer|platform\s+engineer|site\s+reliability|programmer|software\s+architect|software|frontend|front-end|backend|back-end|full[- ]?stack|react|node\.?js|typescript|javascript|ios\s+dev|android\s+dev|tech\s+lead|cto)\b/i;
 
 export function scoreJobListing(
   job: Omit<JobApiListing, 'matchScore'>,
   query: JobSearchQuery,
 ): number {
-  const isCandidateEngineeringRole = ENGINEERING_TITLE_SIGNAL_REGEX.test(query.role);
+  const isCandidateEngineeringRole =
+    typeof query.isTechRole === 'boolean'
+      ? query.isTechRole
+      : ENGINEERING_TITLE_SIGNAL_REGEX.test(query.role) && !NON_ENGINEERING_TITLE_REGEX.test(query.role);
   if (isCandidateEngineeringRole) {
     if (
       NON_ENGINEERING_TITLE_REGEX.test(job.title) ||
@@ -367,7 +393,7 @@ export function scoreJobListing(
       return -100;
     }
   } else {
-    // Non-engineering candidate (e.g. Security Guard, Nurse, Driver, Cleaner, Accountant):
+    // Non-engineering candidate (e.g. Registered Nurse, Caregiver, Teacher, Electrician, Driver, Accountant):
     // NEVER give them software/engineering jobs, and require actual role-keyword overlap in title or body!
     const isSoftwareJob =
       /\b(software\s+(?:developer|engineer)|frontend|backend|full[- ]?stack|react|node\.?js|typescript|javascript|devops|kubernetes|programmer|mobile\s+developer)\b/i.test(
@@ -376,10 +402,13 @@ export function scoreJobListing(
     if (isSoftwareJob) {
       return -100;
     }
-    const candidateRoleWords = query.role
+    const rawRoleWords = query.role
       .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
       .split(/\s+/)
-      .filter((w) => w.length >= 3 && !GENERIC_ROLE_WORDS.has(w));
+      .filter((w) => w.length >= 3);
+    const filteredRoleWords = rawRoleWords.filter((w) => !GENERIC_ROLE_WORDS.has(w));
+    const candidateRoleWords = filteredRoleWords.length > 0 ? filteredRoleWords : rawRoleWords;
     if (candidateRoleWords.length > 0) {
       const hay = `${job.title} ${job.description} ${job.tags.join(' ')}`.toLowerCase();
       const hasRoleHit = candidateRoleWords.some((w) => hay.includes(w));
@@ -555,7 +584,8 @@ export class JobSearchApiService {
     const isTechRole =
       typeof query.isTechRole === 'boolean'
         ? query.isTechRole
-        : ENGINEERING_TITLE_SIGNAL_REGEX.test(titlesToSearch.join(' '));
+        : ENGINEERING_TITLE_SIGNAL_REGEX.test(titlesToSearch.join(' ')) &&
+          !NON_ENGINEERING_TITLE_REGEX.test(titlesToSearch.join(' '));
 
     const isGlobalTarget =
       !query.targetCountry ||
@@ -1415,10 +1445,31 @@ export class JobSearchApiService {
         canada: 'ca',
         uk: 'gb',
         'united kingdom': 'gb',
+        england: 'gb',
+        scotland: 'gb',
+        wales: 'gb',
+        britain: 'gb',
         'south africa': 'za',
         germany: 'de',
+        deutschland: 'de',
+        australia: 'au',
+        'new zealand': 'nz',
+        netherlands: 'nl',
+        holland: 'nl',
+        france: 'fr',
+        austria: 'at',
+        switzerland: 'ch',
+        singapore: 'sg',
+        poland: 'pl',
+        belgium: 'be',
+        italy: 'it',
+        spain: 'es',
+        india: 'in',
+        brazil: 'br',
       };
-      const cc = countryMap[(query.targetCountry || '').toLowerCase()] || 'gb';
+      const lowerCountry = (query.targetCountry || '').toLowerCase();
+      const matchedEntry = Object.entries(countryMap).find(([k]) => lowerCountry.includes(k));
+      const cc = matchedEntry?.[1] || 'gb';
       const pageNum = Math.max(1, query.page ?? 1);
       const url = `https://api.adzuna.com/v1/api/jobs/${cc}/search/${pageNum}?app_id=${encodeURIComponent(appId)}&app_key=${encodeURIComponent(appKey)}&what=${encodeURIComponent(query.role)}&results_per_page=15`;
       const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
@@ -2195,7 +2246,19 @@ export class JobSearchApiService {
           : '';
       const pageNum = Math.max(1, query.page ?? 1);
       const firstOffset = (pageNum - 1) * 10 + 1;
-      const q = `${query.role} ${country} company OR workshop OR services careers OR contact email`.trim();
+      const roleLower = query.role.toLowerCase();
+      let orgKeywords = 'company OR agency OR services';
+      if (/\b(nurse|nursing|midwife|clinical|hospital|medical|doctor|pharmacist|physio|radiographer|paramedic)\b/.test(roleLower)) {
+        orgKeywords = 'hospital OR healthcare OR nursing staffing agency OR clinic';
+      } else if (/\b(caregiver|care\s*worker|carer|healthcare\s*assistant|hca|aged\s*care|home\s*care|support\s*worker|domiciliary)\b/.test(roleLower)) {
+        orgKeywords = 'care home OR home care OR aged care OR care agency';
+      } else if (/\b(teacher|teaching|educator|lecturer|tutor|school|early\s*childhood|sen\s*teacher|headteacher)\b/.test(roleLower)) {
+        orgKeywords = 'school OR international school OR academy OR education recruitment';
+      } else if (/\b(electrician|plumber|mechanic|welder|carpenter|chef|cook|hospitality|hotel|driver|construction|warehouse)\b/.test(roleLower)) {
+        orgKeywords = 'company OR contractor OR workshop OR hotel OR recruitment agency';
+      }
+      const visaHint = query.purpose === 'VISA' ? 'visa sponsorship' : '';
+      const q = `${query.role} ${visaHint} ${country} ${orgKeywords} careers OR recruitment email`.replace(/\s+/g, ' ').trim();
       const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(q)}&first=${firstOffset}${getBingMarketParams(country)}`;
       const bing = await fetchHtmlQuick(bingUrl, 5000);
       if (!bing) return { source: 'company_direct', items: [] };
@@ -2290,7 +2353,20 @@ export class JobSearchApiService {
     query: JobSearchQuery,
   ): Promise<{ source: string; items: Array<Omit<JobApiListing, 'matchScore'>> }> {
     try {
-      const url = 'https://www.themuse.com/api/public/jobs?category=Software%20Engineering&page=1';
+      const roleLower = (query.role || '').toLowerCase();
+      let category = 'Software Engineering';
+      if (/\b(nurse|nursing|midwife|caregiver|care\s*worker|carer|healthcare|medical|clinical|doctor|pharmacist|physio|support\s*worker)\b/.test(roleLower)) {
+        category = 'Healthcare';
+      } else if (/\b(teacher|teaching|educator|lecturer|tutor|school|education|early\s*childhood)\b/.test(roleLower)) {
+        category = 'Education';
+      } else if (/\b(accountant|finance|financial|auditor|bookkeeper|bank)\b/.test(roleLower)) {
+        category = 'Accounting';
+      } else if (/\b(hospitality|hotel|chef|customer|support|receptionist|admin)\b/.test(roleLower)) {
+        category = 'Customer Service';
+      } else if (query.isTechRole === false || NON_ENGINEERING_TITLE_REGEX.test(query.role)) {
+        return { source: 'themuse', items: [] };
+      }
+      const url = `https://www.themuse.com/api/public/jobs?category=${encodeURIComponent(category)}&page=1`;
       const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
       if (!res.ok) return { source: 'themuse', items: [] };
       const json = (await res.json()) as { results?: Array<Record<string, any>> };

@@ -1,0 +1,563 @@
+import crypto from 'crypto';
+import { platformStore } from '../modules/platform/platform.store';
+import { logger } from '../utils/logger';
+import { callOpenClawJson } from './cv-ai-matcher.service';
+import {
+  documentGeneratorService,
+  type CvPdfOptions,
+  type GeneratedDocumentResult,
+  type ScholarshipSopOptions,
+} from './document-generator.service';
+import { extractTextFromStoredInvestorDoc } from './investor-documents.service';
+import { classifyOccupationSector } from './visa-relocation.service';
+
+export interface ScholarshipContextInput {
+  applicantName: string;
+  nationality?: string;
+  email?: string;
+  phone?: string;
+  studyLevel: string;
+  fieldOfStudy: string;
+  targetCountry: string;
+  academicStanding?: string;
+  currentInstitution?: string;
+  notes?: string;
+  uploadedTranscriptText?: string;
+  uploadedCvText?: string;
+}
+
+export interface CandidateCvContextInput {
+  candidateName: string;
+  targetRole: string;
+  email?: string;
+  phone?: string;
+  location?: string;
+  portfolioUrl?: string;
+  notes?: string;
+  uploadedCvText?: string;
+}
+
+export function parseScholarshipContextFromMessages(
+  messagesText: string,
+  fallback: {
+    applicantName?: string;
+    email?: string;
+    phone?: string;
+    targetCountry?: string;
+  } = {},
+): ScholarshipContextInput {
+  const clean = messagesText || '';
+
+  const nameMatch =
+    clean.match(/^([A-Z][A-Za-z\s.'-]{2,45})\s+is\s+applying\s+for\s+scholarships/im) ||
+    clean.match(/(?:Applicant|Full|Candidate)\s*Name\s*[:=-]\s*([^\n|]+)/i);
+
+  const nationalityMatch = clean.match(/Nationality\s*[:=-]\s*([^,)\n|]+)/i);
+  const levelMatch = clean.match(/Study\s*Level\s*[:=-]\s*([^,)\n|]+)/i);
+  const fieldMatch = clean.match(/Field(?:\s+of\s+Study)?\s*[:=-]\s*([^,)\n|]+)/i);
+  const countryMatch = clean.match(/Target\s+Country\s*[:=-]\s*([^,)\n|]+)/i);
+  const emailMatch =
+    clean.match(/Contact:\s*Email\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i) ||
+    clean.match(/\b([a-zA-Z0-9._%+-]+@(?!nexora\.ai\b)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/i);
+  const phoneMatch =
+    clean.match(/Phone\s*[:=]?\s*(\+?[\d\s\-()]{7,18}\d)/i) ||
+    clean.match(/(\+\d{1,3}[\s-]?\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4})/);
+  const gpaMatch = clean.match(/(?:GPA|Average|Grade|Standing|Honours|Cum Laude|First Class)[^\n,.;]{0,40}/i);
+  const instMatch = clean.match(/(?:University|College|Institute)\s+of\s+[A-Z][A-Za-z\s&-]{2,45}|[A-Z][A-Za-z\s&-]{2,35}\s+University/i);
+
+  const notesMatch = clean.match(
+    /(?:Academic\s+Background[^:\n]*|Additional\s+Notes[^:\n]*|Motivation[^:\n]*)\s*:\s*([\s\S]+)/i,
+  );
+  const rawNotes = (notesMatch?.[1] || clean)
+    .replace(/\[(?:DRAFT_SOP|DRAFT_ACADEMIC_CV|INTERVIEW_FIRST|DO_NOT_DRAFT_NEW_DOCUMENT)\]/gi, '')
+    .trim();
+
+  return {
+    applicantName: (nameMatch?.[1] || fallback.applicantName || 'Scholarship Applicant').trim(),
+    nationality: nationalityMatch?.[1]?.trim() || 'South African / International',
+    email: emailMatch?.[1]?.trim() || fallback.email,
+    phone: phoneMatch?.[1]?.trim() || fallback.phone,
+    studyLevel: levelMatch?.[1]?.trim() || "Master's Degree",
+    fieldOfStudy: fieldMatch?.[1]?.trim() || 'Computer Science & Artificial Intelligence',
+    targetCountry: countryMatch?.[1]?.trim() || fallback.targetCountry || 'United Kingdom / Europe',
+    academicStanding: gpaMatch?.[0]?.trim().slice(0, 40) || 'Distinction / Strong Academic Standing',
+    currentInstitution: instMatch?.[0]?.trim(),
+    notes: rawNotes.slice(0, 4500),
+  };
+}
+
+export function parseCandidateContextFromMessages(
+  messagesText: string,
+  fallback: {
+    candidateName?: string;
+    email?: string;
+    phone?: string;
+    location?: string;
+  } = {},
+): CandidateCvContextInput {
+  const clean = messagesText || '';
+
+  const nameMatch =
+    clean.match(/^([A-Z][A-Za-z\s.'-]{2,45})\s+wants\s+help\s+applying\s+for\s+a\s+job/im) ||
+    clean.match(/(?:Candidate|Full|Applicant)\s*Name\s*[:=-]\s*([^\n|]+)/i);
+  const jobParenMatch = clean.match(/applying\s+for\s+a\s+job\s*\(\s*([^)]+?)\s+in\s+([^)]+)\)/i);
+  const roleMatch =
+    jobParenMatch?.[1] ||
+    clean.match(/(?:Target\s+(?:Job\s+)?Role|Profession|Job\s+Title)\s*[:=-]\s*([^\n|]+)/i)?.[1];
+  const locMatch =
+    jobParenMatch?.[2] ||
+    clean.match(/(?:Target\s+)?Location\s*[:=-]\s*([^\n|]+)/i)?.[1];
+  const emailMatch =
+    clean.match(/Contact:\s*Email\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i) ||
+    clean.match(/\b([a-zA-Z0-9._%+-]+@(?!nexora\.ai\b)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/i);
+  const phoneMatch =
+    clean.match(/Phone\s*[:=]?\s*(\+?[\d\s\-()]{7,18}\d)/i) ||
+    clean.match(/(\+\d{1,3}[\s-]?\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4})/);
+  const portfolioMatch = clean.match(/(?:Portfolio|LinkedIn|GitHub)[^:\n]*:\s*(https?:\/\/[^\s)\]]+)/i);
+
+  const notesMatch = clean.match(
+    /(?:Candidate\s+Background[^:\n]*|Additional\s+Notes[^:\n]*|Work\s+Experience[^:\n]*)\s*:\s*([\s\S]+)/i,
+  );
+  const rawNotes = (notesMatch?.[1] || clean)
+    .replace(/\[(?:DRAFT_CV|INTERVIEW_FIRST|DO_NOT_DRAFT_NEW_DOCUMENT)\]/gi, '')
+    .trim();
+
+  return {
+    candidateName: (nameMatch?.[1] || fallback.candidateName || 'Candidate').trim(),
+    targetRole: (roleMatch || 'Skilled Professional').trim(),
+    email: emailMatch?.[1]?.trim() || fallback.email,
+    phone: phoneMatch?.[1]?.trim() || fallback.phone,
+    location: (locMatch || fallback.location || 'South Africa / Remote').trim(),
+    portfolioUrl: portfolioMatch?.[1]?.trim(),
+    notes: rawNotes.slice(0, 5000),
+  };
+}
+
+function buildFallbackScholarshipSop(ctx: ScholarshipContextInput): ScholarshipSopOptions {
+  return {
+    applicantName: ctx.applicantName,
+    nationality: ctx.nationality,
+    email: ctx.email,
+    phone: ctx.phone,
+    studyLevel: ctx.studyLevel,
+    fieldOfStudy: ctx.fieldOfStudy,
+    targetCountry: ctx.targetCountry,
+    academicStanding: ctx.academicStanding,
+    currentInstitution: ctx.currentInstitution,
+    headline: `Applicant for ${ctx.studyLevel} in ${ctx.fieldOfStudy} (${ctx.targetCountry})`,
+    journeySteps: [
+      {
+        title: 'Academic Foundation',
+        subtitle: ctx.currentInstitution || `Strong undergraduate foundation in ${ctx.fieldOfStudy}`,
+      },
+      {
+        title: ctx.studyLevel,
+        subtitle: `Advanced specialization in ${ctx.fieldOfStudy} (${ctx.targetCountry})`,
+      },
+      {
+        title: 'Applied Research',
+        subtitle: 'Translating technical & analytical skills into scalable real-world impact',
+      },
+      {
+        title: 'Regional Impact',
+        subtitle: `Building capacity and innovation for ${ctx.nationality || 'emerging'} communities`,
+      },
+    ],
+    sections: [
+      {
+        title: '1. Academic Foundation & Motivation',
+        body: `My decision to pursue a ${ctx.studyLevel} in ${ctx.fieldOfStudy} in ${ctx.targetCountry} grows directly out of my academic training and hands-on work solving real-world challenges. ${ctx.notes ? ctx.notes.slice(0, 650) : `Throughout my studies, I have maintained a strong academic record while focusing on rigorous problem-solving and applied innovation in ${ctx.fieldOfStudy}.`}`,
+      },
+      {
+        title: '2. Leadership, Projects & Verified Achievements',
+        body: `Beyond formal coursework, I have consistently sought high-impact projects that demonstrate initiative, technical depth, and collaborative leadership.`,
+        bullets: [
+          `Demonstrated academic rigor and practical execution across core areas of ${ctx.fieldOfStudy}.`,
+          'Applied analytical and engineering methods to solve measurable community and organizational problems.',
+          'Committed to mentorship, knowledge sharing, and ethical leadership within multidisciplinary teams.',
+        ],
+      },
+      {
+        title: `3. Why This ${ctx.studyLevel} Programme & ${ctx.targetCountry}`,
+        body: `${ctx.targetCountry} offers world-leading research ecosystems, faculty mentorship, and cross-border academic collaboration in ${ctx.fieldOfStudy}. This scholarship provides the structured research environment needed to deepen my methodological expertise and connect with international scholars.`,
+      },
+      {
+        title: '4. Post-Study Career Vision & Long-Term Impact',
+        body: `Upon completing my ${ctx.studyLevel}, I plan to apply advanced methods in ${ctx.fieldOfStudy} to accelerate digital transformation, high-skill capacity building, and sustainable economic development—creating measurable long-term return on the scholarship committee’s investment.`,
+      },
+    ],
+    calloutHighlight: `Committed to academic excellence, ethical research, and measurable post-graduation impact in ${ctx.fieldOfStudy}.`,
+  };
+}
+
+export async function buildScholarshipDocumentPackage(params: {
+  customerId: string;
+  userUid: string;
+  context: ScholarshipContextInput;
+  generateSop: boolean;
+  generateAcademicCv: boolean;
+}): Promise<{
+  sop?: GeneratedDocumentResult;
+  academicCv?: GeneratedDocumentResult;
+  usedUploadedTranscript: boolean;
+}> {
+  const ctx: ScholarshipContextInput = { ...params.context };
+  let usedUploadedTranscript = false;
+
+  const savedEduDocs = platformStore
+    .getState()
+    .supportingDocuments.filter(
+      (d) =>
+        (d.userUid === params.userUid || d.userUid === params.customerId) &&
+        (d.agentType === 'EDUCATION_AGENT' || d.docType === 'CV' || d.docType === 'ACADEMIC_TRANSCRIPT'),
+    );
+  const transcriptDoc = savedEduDocs.find((d) => d.docType === 'ACADEMIC_TRANSCRIPT');
+  const cvDoc = savedEduDocs.find((d) => d.docType === 'CV');
+
+  if (transcriptDoc && !ctx.uploadedTranscriptText) {
+    const txt = await extractTextFromStoredInvestorDoc(transcriptDoc.storedFileName, transcriptDoc.fileName);
+    if (txt.length >= 40) {
+      ctx.uploadedTranscriptText = txt;
+      usedUploadedTranscript = true;
+    }
+  }
+  if (cvDoc && !ctx.uploadedCvText) {
+    const txt = await extractTextFromStoredInvestorDoc(cvDoc.storedFileName, cvDoc.fileName);
+    if (txt.length >= 40) {
+      ctx.uploadedCvText = txt;
+    }
+  }
+
+  const persistEduDoc = (
+    docType: string,
+    label: string,
+    doc: GeneratedDocumentResult,
+  ): void => {
+    try {
+      const state = platformStore.getState();
+      state.supportingDocuments = state.supportingDocuments.filter(
+        (d) =>
+          !(
+            d.userUid === params.userUid &&
+            d.agentType === 'EDUCATION_AGENT' &&
+            d.docType === docType
+          ),
+      );
+      state.supportingDocuments.unshift({
+        id: `sdoc-${crypto.randomUUID().slice(0, 10)}`,
+        userUid: params.userUid,
+        agentType: 'EDUCATION_AGENT',
+        docType,
+        label,
+        fileName: doc.fileName,
+        storedFileName: doc.fileName,
+        mimeType: 'application/pdf',
+        fileSizeBytes: doc.fileSizeBytes,
+        downloadUrl: doc.downloadUrl,
+        createdAt: new Date().toISOString(),
+      });
+      platformStore.save();
+    } catch (err) {
+      logger.warn({ err, docType }, 'Failed to persist generated scholarship doc');
+    }
+  };
+
+  let sop: GeneratedDocumentResult | undefined;
+  let academicCv: GeneratedDocumentResult | undefined;
+  const tasks: Array<Promise<void>> = [];
+
+  if (params.generateSop) {
+    tasks.push(
+      (async () => {
+        const prompt = `Draft a compelling, authentic, scholarship-winning Statement of Purpose (SOP) JSON for ${ctx.applicantName}.
+NEVER invent degrees, GPAs, publications, or employers not grounded in the provided background!
+
+APPLICANT PROFILE:
+- Name: ${ctx.applicantName}
+- Nationality: ${ctx.nationality || 'International'}
+- Contact: ${ctx.email || ''} ${ctx.phone ? `| ${ctx.phone}` : ''}
+- Study Level: ${ctx.studyLevel}
+- Field of Study: ${ctx.fieldOfStudy}
+- Target Country / Region: ${ctx.targetCountry}
+- Academic Standing: ${ctx.academicStanding || 'Strong Academic Standing'}
+- Current/Prior Institution: ${ctx.currentInstitution || 'See notes'}
+${ctx.uploadedTranscriptText ? `\nUPLOADED ACADEMIC TRANSCRIPT EXTRACT:\n${ctx.uploadedTranscriptText.slice(0, 4000)}` : ''}
+${ctx.uploadedCvText ? `\nUPLOADED CV EXTRACT:\n${ctx.uploadedCvText.slice(0, 3500)}` : ''}
+\nAPPLICANT BACKGROUND, ACHIEVEMENTS & GOALS:\n${ctx.notes || 'Not provided'}
+
+Return STRICT JSON ONLY:
+{
+  "headline": "1 concise academic headline (max 15 words)",
+  "academicStanding": "short verified merit badge (max 28 chars, e.g. First Class Honours / 3.8 GPA)",
+  "journeySteps": [
+    {"title": "2-3 word step", "subtitle": "concise 6-10 word milestone"}
+  ],
+  "sections": [
+    {
+      "title": "1. Academic Foundation & Intellectual Motivation",
+      "body": "2 crisp, persuasive paragraphs tailored specifically to this applicant",
+      "bullets": ["optional 2-4 concrete verified highlights"]
+    }
+  ],
+  "calloutHighlight": "1 memorable closing statement summarizing scholarship fit and post-study impact"
+}
+Provide exactly 4 journeySteps and 4 rich sections (Academic Foundation, Achievements & Leadership, Programme & Country Fit, Post-Study Vision & Impact).`;
+
+        const ai = await callOpenClawJson(
+          prompt,
+          params.customerId,
+          'You are an Oxford/Chevening/DAAD Admissions Advisor writing an authentic Statement of Purpose. Output ONLY valid JSON. Never fabricate degrees or scores.',
+        );
+
+        let sopOpts: ScholarshipSopOptions;
+        if (ai && Array.isArray(ai.sections) && ai.sections.length >= 3) {
+          sopOpts = {
+            applicantName: ctx.applicantName,
+            nationality: ctx.nationality,
+            email: ctx.email,
+            phone: ctx.phone,
+            studyLevel: ctx.studyLevel,
+            fieldOfStudy: ctx.fieldOfStudy,
+            targetCountry: ctx.targetCountry,
+            academicStanding: String(ai.academicStanding || ctx.academicStanding || 'Strong Standing').slice(0, 38),
+            currentInstitution: ctx.currentInstitution,
+            headline: String(ai.headline || `Applicant for ${ctx.studyLevel} in ${ctx.fieldOfStudy} (${ctx.targetCountry})`),
+            journeySteps: Array.isArray(ai.journeySteps)
+              ? ai.journeySteps.slice(0, 4).map((s: any) => ({
+                  title: String(s?.title || 'Milestone'),
+                  subtitle: String(s?.subtitle || ''),
+                }))
+              : undefined,
+            sections: ai.sections.slice(0, 5).map((s: any, idx: number) => ({
+              title: String(s?.title || `${idx + 1}. Academic Statement`),
+              body: String(s?.body || ''),
+              bullets: Array.isArray(s?.bullets) ? s.bullets.map(String).filter(Boolean).slice(0, 5) : undefined,
+            })),
+            calloutHighlight: ai.calloutHighlight ? String(ai.calloutHighlight) : undefined,
+          };
+        } else {
+          sopOpts = buildFallbackScholarshipSop(ctx);
+        }
+
+        sop = await documentGeneratorService.generateScholarshipSopPdf(sopOpts);
+        persistEduDoc('MOTIVATION_LETTER', 'Statement of Purpose / Motivation Letter', sop);
+      })(),
+    );
+  }
+
+  if (params.generateAcademicCv) {
+    tasks.push(
+      (async () => {
+        const cvOpts = await generateStructuredCvOptionsWithAI(
+          {
+            candidateName: ctx.applicantName,
+            targetRole: `${ctx.studyLevel} Candidate — ${ctx.fieldOfStudy}`,
+            email: ctx.email,
+            phone: ctx.phone,
+            location: ctx.nationality || ctx.targetCountry,
+            notes: [ctx.notes, ctx.uploadedTranscriptText, ctx.uploadedCvText].filter(Boolean).join('\n\n'),
+          },
+          params.customerId,
+          true,
+        );
+        academicCv = await documentGeneratorService.generateCvPdf(cvOpts);
+        persistEduDoc('CV', 'Academic CV', academicCv);
+      })(),
+    );
+  }
+
+  await Promise.all(tasks);
+  return { sop, academicCv, usedUploadedTranscript };
+}
+
+export async function generateStructuredCvOptionsWithAI(
+  ctx: CandidateCvContextInput,
+  customerId: string,
+  isAcademic = false,
+): Promise<CvPdfOptions> {
+  const prompt = `Create a crisp, ATS-optimized ${isAcademic ? 'Academic CV' : 'Executive CV / Resume'} JSON for ${ctx.candidateName}.
+STRICT INTEGRITY RULE: Use ONLY real employers, roles, projects, education, dates, and skills from the candidate background below. NEVER invent fake companies, degrees, or employment dates!
+
+CANDIDATE PROFILE:
+- Name: ${ctx.candidateName}
+- Target Role: ${ctx.targetRole}
+- Location: ${ctx.location || 'Remote / International'}
+- Email: ${ctx.email || ''}
+- Phone: ${ctx.phone || ''}
+- Portfolio / LinkedIn: ${ctx.portfolioUrl || ''}
+${ctx.uploadedCvText ? `\nEXISTING CV CONTENT:\n${ctx.uploadedCvText.slice(0, 5000)}` : ''}
+\nBACKGROUND & NOTES:\n${ctx.notes || 'Not provided'}
+
+Return STRICT JSON ONLY:
+{
+  "targetRole": "clear professional headline",
+  "summary": "3-sentence impactful professional summary tailored to targetRole",
+  "skills": ["8 to 16 concrete verified skills"],
+  "experienceItems": [
+    {
+      "role": "Job Title",
+      "company": "Company or Organization",
+      "period": "e.g. 2022 – Present",
+      "highlights": ["3-4 measurable action-verb bullet points"]
+    }
+  ],
+  "projects": [
+    {
+      "name": "Project Name",
+      "description": "1-2 sentence real technical/impact description",
+      "tech": "Key tools/stack"
+    }
+  ],
+  "educationItems": [
+    {
+      "qualification": "Degree / Diploma",
+      "institution": "University / College",
+      "year": "Year or status"
+    }
+  ],
+  "certifications": ["optional verified certifications or honours"]
+}`;
+
+  const ai = await callOpenClawJson(
+    prompt,
+    customerId,
+    `You are an Executive International Recruiter & ATS Resume Specialist across ALL professions (Healthcare, Nursing, Caregiving, Teaching, Skilled Trades, Hospitality, Finance, and Technology). Build a clean, honest, high-impact ${isAcademic ? 'Academic CV' : 'CV'} JSON strictly from verified candidate facts. Output ONLY valid JSON.`,
+  );
+
+  const sector = classifyOccupationSector(ctx.targetRole, ctx.notes);
+  const sectorFallbackSkills: Record<string, string[]> = {
+    HEALTHCARE_NURSING: ['Patient Assessment & Care Planning', 'Medication Administration', 'Infection Control & Safeguarding', 'Clinical Documentation', 'Emergency & ICU Triage', 'Multidisciplinary Team Collaboration'],
+    CAREGIVING: ['Elderly & Dementia Care', 'Personal Care & Daily Living Support', 'Safeguarding & Infection Control', 'Manual Handling & Mobility Assistance', 'Medication Prompting', 'Compassionate Communication'],
+    TEACHING_EDUCATION: ['Curriculum Planning & Assessment', 'Classroom Management', 'Differentiated Instruction', 'Student Safeguarding & Welfare', 'Exam Preparation & Reporting', 'Parent & Stakeholder Engagement'],
+    TRADES_HOSPITALITY: ['Preventative Maintenance & Diagnostics', 'Workplace Health & Safety (OHS)', 'Quality Assurance & Compliance', 'Tools & Equipment Operation', 'Team Coordination', 'Customer Service'],
+    BUSINESS_FINANCE: ['Financial Reporting & Compliance', 'Stakeholder Management', 'Operational Analysis', 'Project Coordination', 'Risk Management', 'Strategic Planning'],
+    TECH_ENGINEERING: ['TypeScript', 'Node.js', 'React', 'SQL', 'Cloud Architecture', 'Agile Delivery'],
+    GENERAL: ['Communication & Collaboration', 'Problem Solving', 'Quality & Compliance', 'Time Management', 'Stakeholder Coordination', 'Continuous Improvement'],
+  };
+
+  if (ai && typeof ai.summary === 'string' && Array.isArray(ai.experienceItems) && ai.experienceItems.length > 0) {
+    return {
+      candidateName: ctx.candidateName,
+      targetRole: String(ai.targetRole || ctx.targetRole),
+      email: ctx.email,
+      phone: ctx.phone,
+      location: ctx.location,
+      portfolioUrl: ctx.portfolioUrl,
+      summary: String(ai.summary).trim(),
+      skills: Array.isArray(ai.skills) && ai.skills.length > 0
+        ? ai.skills.map(String).filter(Boolean).slice(0, 18)
+        : (sectorFallbackSkills[sector] || sectorFallbackSkills.GENERAL!),
+      experienceItems: ai.experienceItems.slice(0, 5).map((e: any) => ({
+        role: String(e?.role || ctx.targetRole),
+        company: String(e?.company || 'Verified Experience'),
+        period: e?.period ? String(e.period) : undefined,
+        highlights: Array.isArray(e?.highlights) && e.highlights.length > 0
+          ? e.highlights.map(String).filter(Boolean).slice(0, 5)
+          : ['Delivered measurable project outcomes aligned with organizational goals.'],
+      })),
+      projects: Array.isArray(ai.projects)
+        ? ai.projects
+            .filter((p: any) => p?.name && p?.description)
+            .slice(0, 4)
+            .map((p: any) => ({
+              name: String(p.name),
+              description: String(p.description),
+              tech: p.tech ? String(p.tech) : undefined,
+            }))
+        : undefined,
+      educationItems:
+        Array.isArray(ai.educationItems) && ai.educationItems.length > 0
+          ? ai.educationItems.slice(0, 4).map((ed: any) => ({
+              qualification: String(ed?.qualification || 'Degree / Qualification'),
+              institution: String(ed?.institution || ''),
+              year: ed?.year ? String(ed.year) : undefined,
+            }))
+          : [{ qualification: 'Verified Academic Qualification', institution: 'Accredited Institution' }],
+      certifications: Array.isArray(ai.certifications)
+        ? ai.certifications.map(String).filter(Boolean).slice(0, 6)
+        : undefined,
+      isAcademic,
+    };
+  }
+
+  // Deterministic clean fallback grounded in provided notes (sector-aware!)
+  const universalSkills = [
+    'Patient Care', 'ICU', 'Emergency Care', 'Wound Care', 'Medication Administration', 'Infection Control', 'SANC', 'NMC', 'BLS', 'ACLS', 'Triage',
+    'Elderly Care', 'Dementia Care', 'Safeguarding', 'First Aid', 'Manual Handling', 'Palliative Care', 'Home Care', 'Care Planning',
+    'Curriculum Development', 'Classroom Management', 'Cambridge IGCSE', 'IB Curriculum', 'STEM Teaching', 'Lesson Planning', 'Special Educational Needs', 'SACE', 'QTS', 'TEFL',
+    'Electrical Diagnostics', 'HVAC', 'Welding', 'Plumbing', 'OHS Compliance', 'Preventative Maintenance', 'Culinary Arts', 'Food Safety', 'HACCP',
+    'TypeScript', 'JavaScript', 'React', 'React Native', 'Node.js', 'Next.js',
+    'Python', 'PostgreSQL', 'AWS', 'Docker', 'Kubernetes', 'REST APIs',
+    'Machine Learning', 'Data Science', 'SQL', 'Git', 'Cloud Architecture',
+  ].filter((s) => new RegExp(`\\b${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(`${ctx.notes || ''} ${ctx.uploadedCvText || ''}`));
+
+  return {
+    candidateName: ctx.candidateName,
+    targetRole: ctx.targetRole,
+    email: ctx.email,
+    phone: ctx.phone,
+    location: ctx.location,
+    portfolioUrl: ctx.portfolioUrl,
+    summary:
+      ctx.notes && ctx.notes.length >= 60
+        ? ctx.notes.replace(/\s+/g, ' ').slice(0, 420)
+        : `Dedicated ${ctx.targetRole} focused on delivering high standards of service, regulatory compliance, and measurable outcomes.`,
+    skills: universalSkills.length >= 3 ? universalSkills.slice(0, 14) : (sectorFallbackSkills[sector] || sectorFallbackSkills.GENERAL!),
+    experienceItems: [
+      {
+        role: ctx.targetRole,
+        company: 'Professional Experience (Verified Profile)',
+        highlights: [
+          `Delivered consistent, high-standard execution aligned with ${ctx.targetRole} responsibilities.`,
+          'Collaborated across multidisciplinary teams to maintain safety, quality, and strong outcomes.',
+        ],
+      },
+    ],
+    educationItems: [
+      {
+        qualification: isAcademic ? 'Honours / Undergraduate Degree' : 'Verified Professional / Higher Education Qualification',
+        institution: 'Accredited Institution',
+      },
+    ],
+    isAcademic,
+  };
+}
+
+export async function buildRecruitmentCvPackage(params: {
+  customerId: string;
+  userUid: string;
+  context: CandidateCvContextInput;
+}): Promise<GeneratedDocumentResult> {
+  const cvOpts = await generateStructuredCvOptionsWithAI(params.context, params.customerId, false);
+  const cvPdf = await documentGeneratorService.generateCvPdf(cvOpts);
+
+  try {
+    const state = platformStore.getState();
+    state.supportingDocuments = state.supportingDocuments.filter(
+      (d) =>
+        !(
+          d.userUid === params.userUid &&
+          d.agentType === 'JOB_AGENT' &&
+          d.docType === 'CV'
+        ),
+    );
+    state.supportingDocuments.unshift({
+      id: `sdoc-${crypto.randomUUID().slice(0, 10)}`,
+      userUid: params.userUid,
+      agentType: 'JOB_AGENT',
+      docType: 'CV',
+      label: 'CV / Resume',
+      fileName: cvPdf.fileName,
+      storedFileName: cvPdf.fileName,
+      mimeType: 'application/pdf',
+      fileSizeBytes: cvPdf.fileSizeBytes,
+      downloadUrl: cvPdf.downloadUrl,
+      createdAt: new Date().toISOString(),
+    });
+    platformStore.save();
+  } catch (err) {
+    logger.warn({ err }, 'Failed to persist generated CV PDF to platformStore');
+  }
+
+  return cvPdf;
+}

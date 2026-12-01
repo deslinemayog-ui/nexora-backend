@@ -6,6 +6,11 @@ import { NEXORA_LOGO_BASE64, NEXORA_ICON_BASE64 } from '../assets/logo';
 import { AgentType } from '../database/types';
 import { sendMail } from './email.service';
 import { uploadToFirebaseStorage } from './firebase-storage.service';
+import {
+  buildArchitectureFlowSvg,
+  getEmbeddedMontserratFontCss,
+  inferInvestorDiagramSvg,
+} from './investor-diagrams';
 
 export interface DocumentSection {
   title: string;
@@ -31,6 +36,7 @@ export interface BusinessPlanOptions {
   targetPages?: number; // e.g. 5, 10, 15, up to 30
   customSections?: DocumentSection[];
   recipientEmail?: string;
+  skipAutoEmail?: boolean;
 }
 
 export interface CvPdfOptions {
@@ -39,6 +45,7 @@ export interface CvPdfOptions {
   email?: string;
   phone?: string;
   location?: string;
+  portfolioUrl?: string;
   summary: string;
   skills: string[];
   experienceItems: Array<{
@@ -52,6 +59,85 @@ export interface CvPdfOptions {
     institution: string;
     year?: string;
   }>;
+  projects?: Array<{
+    name: string;
+    description: string;
+    tech?: string;
+  }>;
+  certifications?: string[];
+  isAcademic?: boolean;
+}
+
+export interface ScholarshipSopOptions {
+  applicantName: string;
+  nationality?: string;
+  email?: string;
+  phone?: string;
+  studyLevel: string;
+  fieldOfStudy: string;
+  targetCountry: string;
+  academicStanding?: string;
+  currentInstitution?: string;
+  headline: string;
+  journeySteps?: Array<{ title: string; subtitle: string }>;
+  sections: Array<{
+    title: string;
+    body: string;
+    bullets?: string[];
+  }>;
+  calloutHighlight?: string;
+}
+
+export interface RelocationDossierOptions {
+  applicantName: string;
+  profession: string;
+  sectorLabel: string;
+  nationality: string;
+  destinationCountry: string;
+  relocationPurpose: string;
+  email?: string;
+  phone?: string;
+  headline: string;
+  executiveProfile: string;
+  roadmapSteps?: Array<{ title: string; subtitle: string }>;
+  pathways: Array<{
+    pathwayName: string;
+    category: string;
+    estimatedProcessing: string;
+    officialPortalUrl: string;
+    keyRequirements: string[];
+  }>;
+  checklist: Array<{
+    item: string;
+    detail: string;
+    status?: string;
+  }>;
+  sponsorshipPitchBullets: string[];
+  calloutHighlight?: string;
+}
+
+export interface PitchDeckSlide {
+  kicker: string;
+  title: string;
+  subtitle?: string;
+  bullets?: string[];
+  metrics?: Array<{ label: string; value: string; note?: string }>;
+  tableData?: { headers: string[]; rows: string[][] };
+  callout?: string;
+}
+
+export interface PitchDeckOptions {
+  companyName: string;
+  tagline: string;
+  founderName: string;
+  founderEmail?: string;
+  founderPhone?: string;
+  websiteUrl?: string;
+  location?: string;
+  industry?: string;
+  fundingStage?: string;
+  targetRaise?: string;
+  slides: PitchDeckSlide[];
 }
 
 export interface GeneratedDocumentResult {
@@ -60,6 +146,8 @@ export interface GeneratedDocumentResult {
   fileSizeBytes: number;
   estimatedPages: number;
   downloadUrl: string;
+  docKind?: 'PITCH_DECK' | 'BUSINESS_PLAN' | 'CV' | 'OTHER';
+  docLabel?: string;
   emailedTo?: string;
   smtpMessageId?: string;
   createdAt: string;
@@ -101,7 +189,12 @@ export class DocumentGeneratorService {
       });
 
       const page = await browser.newPage();
-      await page.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      await page.setContent(htmlContent, { waitUntil: 'load', timeout: 20000 }).catch(() =>
+        page.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 15000 }),
+      );
+      await page.evaluate('document.fonts.ready').catch(() => undefined);
+
+      const embeddedFontCss = getEmbeddedMontserratFontCss();
 
       // Generate the PDF with custom headers and footers featuring Nexora AI logo
       await page.pdf({
@@ -116,13 +209,15 @@ export class DocumentGeneratorService {
         },
         displayHeaderFooter: true,
         headerTemplate: `
-          <div style="width: 100%; font-family: 'Montserrat', sans-serif; font-size: 8px; color: #94a3b8; display: flex; justify-content: space-between; align-items: center; padding: 0 18mm; border-bottom: 0.5px solid #e2e8f0; padding-bottom: 4px;">
+          <style>${embeddedFontCss}</style>
+          <div style="width: 100%; font-family: 'Montserrat', -apple-system, sans-serif; font-size: 8px; color: #94a3b8; display: flex; justify-content: space-between; align-items: center; padding: 0 18mm; border-bottom: 0.5px solid #e2e8f0; padding-bottom: 4px;">
             <span>${this.escapeHtml(options.companyName)} — ${this.escapeHtml(options.documentTitle || 'Executive Business Plan')}</span>
             <span style="font-weight: 700; color: #6366f1;">CONFIDENTIAL</span>
           </div>
         `,
         footerTemplate: `
-          <div style="width: 100%; font-family: 'Montserrat', sans-serif; font-size: 8px; color: #64748b; display: flex; justify-content: space-between; align-items: center; padding: 0 18mm; border-top: 0.5px solid #e2e8f0; padding-top: 4px;">
+          <style>${embeddedFontCss}</style>
+          <div style="width: 100%; font-family: 'Montserrat', -apple-system, sans-serif; font-size: 8px; color: #64748b; display: flex; justify-content: space-between; align-items: center; padding: 0 18mm; border-top: 0.5px solid #e2e8f0; padding-top: 4px;">
             <div style="display: flex; align-items: center; gap: 6px;">
               <span style="font-weight: 800; color: #0f172a; letter-spacing: 0.5px;">Powered by Nexora AI</span>
               <span style="color: #cbd5e1;">|</span>
@@ -141,8 +236,10 @@ export class DocumentGeneratorService {
       let emailedTo: string | undefined;
       let smtpMessageId: string | undefined;
 
-      // If a recipient email is specified, automatically send via Zoho SMTP
-      const targetEmail = options.recipientEmail || process.env.TEST_RECIPIENT_EMAIL || 'info@empiredigitals.org';
+      // If a recipient email is specified and auto-email is not suppressed, send via Zoho SMTP
+      const targetEmail = options.skipAutoEmail
+        ? undefined
+        : options.recipientEmail || process.env.TEST_RECIPIENT_EMAIL || 'info@empiredigitals.org';
       if (targetEmail) {
         try {
           const emailSubject = `[Document Generated] ${options.companyName} — ${options.documentTitle || 'Comprehensive Business Plan'}`;
@@ -194,8 +291,10 @@ export class DocumentGeneratorService {
         fileName,
         filePath,
         fileSizeBytes: stats.size,
-        estimatedPages: options.targetPages || 12,
+        estimatedPages: options.targetPages || Math.max(6, (options.customSections?.length || 3) + 2),
         downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
+        docKind: 'BUSINESS_PLAN',
+        docLabel: `${options.companyName} Business Plan`,
         emailedTo,
         smtpMessageId,
         createdAt: new Date().toISOString(),
@@ -213,9 +312,10 @@ export class DocumentGeneratorService {
    */
   private buildFullDocumentHtml(options: BusinessPlanOptions): string {
     const sections = options.customSections || this.getDefaultBusinessPlanSections(options);
+    const embeddedFontCss = getEmbeddedMontserratFontCss();
 
     const sectionsHtml = sections
-      .map((sec, idx) => this.renderSectionHtml(sec, idx + 1))
+      .map((sec, idx) => this.renderSectionHtml(sec, idx + 1, idx === sections.length - 1, options))
       .join('\n');
 
     return `
@@ -226,23 +326,25 @@ export class DocumentGeneratorService {
   <title>${this.escapeHtml(options.companyName)} — Business Plan</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;500;600;700;800;900&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
   <style>
+    ${embeddedFontCss}
     @page {
       size: A4;
       margin: 20mm 16mm 22mm 16mm;
     }
     * {
       box-sizing: border-box;
+      font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
     }
     body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       color: #1e293b;
       background: #ffffff;
       line-height: 1.65;
-      font-size: 11pt;
+      font-size: 10.5pt;
       margin: 0;
       padding: 0;
     }
@@ -453,8 +555,8 @@ export class DocumentGeneratorService {
     table.data-table {
       width: 100%;
       border-collapse: collapse;
-      margin: 20px 0;
-      font-size: 9.5pt;
+      margin: 14px 0;
+      font-size: 9.2pt;
     }
     table.data-table th {
       background: #0f172a;
@@ -462,13 +564,16 @@ export class DocumentGeneratorService {
       font-family: 'Montserrat', sans-serif;
       font-weight: 700;
       text-align: left;
-      padding: 10px 14px;
+      padding: 8px 12px;
       border: 1px solid #0f172a;
     }
     table.data-table td {
-      padding: 9px 14px;
+      padding: 7px 12px;
       border: 1px solid #e2e8f0;
       color: #1e293b;
+    }
+    .diagram-box svg {
+      max-height: 196px !important;
     }
     table.data-table tr:nth-child(even) {
       background-color: #f8fafc;
@@ -538,8 +643,8 @@ export class DocumentGeneratorService {
       .map(
         (sec, i) => `
       <div class="toc-item">
-        <span class="toc-item-title">${i + 1}. ${this.escapeHtml(sec.title)}</span>
-        <span class="toc-item-num">Section ${i + 1}</span>
+        <span class="toc-item-title">${i + 1}. ${this.escapeHtml(sec.title.replace(/^\d+\.\s*/, ''))}</span>
+        <span class="toc-item-num">Page ${i + 3}</span>
       </div>
     `,
       )
@@ -554,10 +659,15 @@ export class DocumentGeneratorService {
     `.trim();
   }
 
-  private renderSectionHtml(section: DocumentSection, index: number): string {
+  private renderSectionHtml(
+    section: DocumentSection,
+    index: number,
+    isLast = false,
+    options?: BusinessPlanOptions,
+  ): string {
     const metricsHtml = section.metricsGrid
       ? `
-      <div class="metrics-container">
+      <div class="metrics-container" style="grid-template-columns: repeat(${Math.min(4, Math.max(1, section.metricsGrid.length))}, 1fr);">
         ${section.metricsGrid
           .map(
             (m) => `
@@ -572,6 +682,19 @@ export class DocumentGeneratorService {
       </div>
     `
       : '';
+
+    const diagram = inferInvestorDiagramSvg({
+      companyName: options?.companyName || 'Venture',
+      targetRaise: options?.targetRaise,
+      fundingStage: options?.subtitle?.match(/\b(Idea|MVP|Pre-Seed|Seed|Series\s*A|Growth)\b/i)?.[1] || 'Seed',
+      kickerOrSection: section.title,
+      title: `${section.title} ${section.subheading || ''}`,
+      bullets: section.bulletPoints,
+      metrics: section.metricsGrid,
+      tableData: section.tableData,
+      dark: false,
+    });
+    const diagramHtml = diagram ? `<div style="margin: 16px 0; page-break-inside: avoid;">${diagram.html}</div>` : '';
 
     const calloutHtml = section.calloutBox
       ? `
@@ -614,16 +737,17 @@ export class DocumentGeneratorService {
       : '';
 
     return `
-      <div class="section-container page-break">
+      <div class="section-container ${isLast ? '' : 'page-break'}">
         <div class="section-header">
           <div class="section-number">Section ${index}</div>
-          <h2 class="section-title">${this.escapeHtml(section.title)}</h2>
+          <h2 class="section-title">${this.escapeHtml(section.title.replace(/^\d+\.\s*/, ''))}</h2>
           ${section.subheading ? `<p class="section-subheading">${this.escapeHtml(section.subheading)}</p>` : ''}
         </div>
 
         <div>
           <p style="white-space: pre-line;">${this.escapeHtml(section.content)}</p>
           ${metricsHtml}
+          ${diagramHtml}
           ${calloutHtml}
           ${tableHtml}
           ${bulletsHtml}
@@ -812,7 +936,8 @@ export class DocumentGeneratorService {
   }
 
   /**
-   * Generates an ATS-friendly, publication-grade CV / Resume PDF using Headless Chrome.
+   * Generates an ATS-friendly, publication-grade Executive CV / Academic CV PDF using Headless Chrome
+   * with embedded Montserrat typography matching the Nexora AI web app.
    */
   public async generateCvPdf(options: CvPdfOptions): Promise<GeneratedDocumentResult> {
     await fs.mkdir(this.docsDir, { recursive: true });
@@ -820,84 +945,509 @@ export class DocumentGeneratorService {
     const safeName = (options.candidateName || 'candidate')
       .replace(/[^a-zA-Z0-9]/g, '_')
       .toLowerCase();
-    const fileName = `${safeName}_cv_${Date.now()}.pdf`;
-    const filePath = path.join(this.docsDir, fileName);
+    const prefix = options.isAcademic ? 'academic_cv' : 'cv';
+    const fileName = `${safeName}_${prefix}_${Date.now()}.pdf`;
+
+    const accent = options.isAcademic ? '#6d28d9' : '#2563eb';
+    const accentLightBg = options.isAcademic ? '#f5f3ff' : '#eff6ff';
+    const accentBorder = options.isAcademic ? '#ddd6fe' : '#bfdbfe';
+    const accentText = options.isAcademic ? '#5b21b6' : '#1d4ed8';
+    const headerGrad = options.isAcademic
+      ? 'linear-gradient(135deg, #0f172a 0%, #312e81 60%, #5b21b6 100%)'
+      : 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 65%, #1d4ed8 100%)';
+
+    const contactParts = [
+      options.location,
+      options.email,
+      options.phone,
+      options.portfolioUrl,
+    ].filter((v): v is string => Boolean(v && v.trim() && v.trim() !== 'Not provided'));
 
     const skillsHtml = options.skills
       .map(
         (s) =>
-          `<span style="display:inline-block;background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:600;margin:0 6px 6px 0;">${this.escapeHtml(s)}</span>`,
+          `<span style="display:inline-block;background:${accentLightBg};color:${accentText};border:1px solid ${accentBorder};padding:3.5px 9.5px;border-radius:999px;font-size:9.8px;font-weight:600;margin:0 5px 5px 0;">${this.escapeHtml(s)}</span>`,
       )
       .join('');
 
     const expHtml = options.experienceItems
       .map(
         (exp) => `
-        <div style="margin-bottom:14px;">
-          <div style="display:flex;justify-content:space-between;align-items:baseline;">
-            <strong style="font-size:13px;color:#0f172a;">${this.escapeHtml(exp.role)} — <span style="color:#2563eb;">${this.escapeHtml(exp.company)}</span></strong>
-            ${exp.period ? `<span style="font-size:11px;color:#64748b;font-weight:600;">${this.escapeHtml(exp.period)}</span>` : ''}
+        <div class="exp-item">
+          <div class="exp-top">
+            <div>
+              <span class="exp-role">${this.escapeHtml(exp.role)}</span>
+              <span class="exp-sep"> — </span>
+              <span class="exp-company">${this.escapeHtml(exp.company)}</span>
+            </div>
+            ${exp.period ? `<span class="exp-period">${this.escapeHtml(exp.period)}</span>` : ''}
           </div>
-          <ul style="margin:6px 0 0 18px;padding:0;font-size:11.5px;color:#334155;line-height:1.55;">
-            ${exp.highlights.map((h) => `<li style="margin-bottom:3px;">${this.escapeHtml(h)}</li>`).join('')}
+          <ul class="exp-bullets">
+            ${exp.highlights.map((h) => `<li>${this.escapeHtml(h)}</li>`).join('')}
           </ul>
         </div>`,
       )
       .join('');
 
+    const projectsHtml =
+      options.projects && options.projects.length > 0
+        ? `
+      <div class="section-title">${options.isAcademic ? 'Research & Key Academic Projects' : 'Key Projects & Achievements'}</div>
+      <div class="projects-grid">
+        ${options.projects
+          .slice(0, 4)
+          .map(
+            (proj) => `
+          <div class="project-card">
+            <div class="project-name">${this.escapeHtml(proj.name)}</div>
+            <div class="project-desc">${this.escapeHtml(proj.description)}</div>
+            ${proj.tech ? `<div class="project-tech">${this.escapeHtml(proj.tech)}</div>` : ''}
+          </div>`,
+          )
+          .join('')}
+      </div>`
+        : '';
+
     const eduHtml = options.educationItems
       .map(
         (edu) => `
-        <div style="margin-bottom:8px;font-size:12px;color:#1e293b;">
-          <strong>${this.escapeHtml(edu.qualification)}</strong>${edu.institution ? ` — ${this.escapeHtml(edu.institution)}` : ''}
-          ${edu.year ? `<span style="color:#64748b;"> (${this.escapeHtml(edu.year)})</span>` : ''}
+        <div class="edu-row">
+          <div>
+            <strong style="color:#0f172a;">${this.escapeHtml(edu.qualification)}</strong>
+            ${edu.institution ? `<span style="color:#475569;"> — ${this.escapeHtml(edu.institution)}</span>` : ''}
+          </div>
+          ${edu.year ? `<span class="edu-year">${this.escapeHtml(edu.year)}</span>` : ''}
         </div>`,
       )
       .join('');
+
+    const certsHtml =
+      options.certifications && options.certifications.length > 0
+        ? `
+      <div class="section-title">Certifications & Honours</div>
+      <ul class="exp-bullets" style="margin-top:4px;">
+        ${options.certifications.map((c) => `<li>${this.escapeHtml(c)}</li>`).join('')}
+      </ul>`
+        : '';
 
     const htmlContent = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap');
-    body { font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; padding: 0; }
-    .header { border-bottom: 2px solid #2563eb; padding-bottom: 14px; margin-bottom: 18px; }
-    .name { font-size: 24px; font-weight: 800; color: #0f172a; margin: 0; letter-spacing: -0.3px; }
-    .role { font-size: 13px; font-weight: 700; color: #2563eb; margin: 4px 0 8px 0; text-transform: uppercase; letter-spacing: 0.6px; }
-    .contact { font-size: 11px; color: #475569; }
-    .section-title { font-size: 12px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.8px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin: 18px 0 10px 0; }
-    .summary { font-size: 11.5px; color: #334155; line-height: 1.6; margin: 0; }
+    * { box-sizing: border-box; font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; padding: 0; line-height: 1.5; }
+    .hero { background: ${headerGrad}; color: #ffffff; padding: 17px 22px; border-radius: 12px; margin-bottom: 13px; }
+    .hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+    .name { font-size: 21px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -0.4px; }
+    .role { font-size: 11px; font-weight: 700; color: #7dd3fc; margin: 4px 0 0 0; text-transform: uppercase; letter-spacing: 0.9px; }
+    .contact-bar { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(148,163,184,0.28); font-size: 9.5px; color: #e2e8f0; }
+    .summary-box { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid ${accent}; border-radius: 0 10px 10px 0; padding: 9px 13px; font-size: 10px; color: #334155; line-height: 1.56; margin-bottom: 11px; }
+    .section-title { font-size: 10px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 3px; margin: 12px 0 7px 0; display: flex; align-items: center; gap: 7px; }
+    .section-title::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 2px; background: ${accent}; }
+    .exp-item { margin-bottom: 10px; page-break-inside: avoid; }
+    .exp-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+    .exp-role { font-size: 11.5px; font-weight: 800; color: #0f172a; }
+    .exp-sep { color: #94a3b8; }
+    .exp-company { font-size: 11.5px; font-weight: 700; color: ${accent}; }
+    .exp-period { font-size: 9.8px; font-weight: 700; color: #64748b; background: #f1f5f9; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+    .exp-bullets { margin: 5px 0 0 16px; padding: 0; font-size: 10.2px; color: #334155; line-height: 1.55; }
+    .exp-bullets li { margin-bottom: 3px; }
+    .projects-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 6px; }
+    .project-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 11px; page-break-inside: avoid; }
+    .project-name { font-size: 10.5px; font-weight: 800; color: #0f172a; margin-bottom: 3px; }
+    .project-desc { font-size: 9.6px; color: #475569; line-height: 1.48; }
+    .project-tech { font-size: 8.8px; font-weight: 700; color: ${accent}; margin-top: 4px; }
+    .edu-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 6px; font-size: 10.5px; page-break-inside: avoid; }
+    .edu-year { font-size: 9.8px; font-weight: 700; color: #64748b; white-space: nowrap; }
   </style>
 </head>
 <body>
-  <div class="header">
-    <h1 class="name">${this.escapeHtml(options.candidateName)}</h1>
-    <div class="role">${this.escapeHtml(options.targetRole)}</div>
-    <div class="contact">
-      ${options.location ? `${this.escapeHtml(options.location)} • ` : ''}${options.email ? `${this.escapeHtml(options.email)} • ` : ''}${options.phone ? this.escapeHtml(options.phone) : ''}
+  <div class="hero">
+    <div class="hero-top">
+      <div>
+        <h1 class="name">${this.escapeHtml(options.candidateName)}</h1>
+        <div class="role">${this.escapeHtml(options.targetRole)}</div>
+      </div>
+      <div style="font-size:8.5px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;color:#cbd5e1;opacity:0.85;">
+        ${options.isAcademic ? 'ACADEMIC CV' : 'CURRICULUM VITAE'}
+      </div>
     </div>
+    ${contactParts.length > 0 ? `<div class="contact-bar">${contactParts.map((p) => `<span>${this.escapeHtml(p)}</span>`).join('')}</div>` : ''}
   </div>
 
-  <div class="section-title">Professional Summary</div>
-  <p class="summary">${this.escapeHtml(options.summary)}</p>
+  <div class="summary-box">${this.escapeHtml(options.summary)}</div>
 
-  <div class="section-title">Core Technical Skills</div>
-  <div style="margin-top:6px;">${skillsHtml}</div>
+  <div class="section-title">${options.isAcademic ? 'Research Domains & Core Skills' : 'Core Competencies & Professional Skills'}</div>
+  <div style="margin-top:4px;">${skillsHtml}</div>
 
-  <div class="section-title">Professional Experience</div>
+  <div class="section-title">${options.isAcademic ? 'Academic, Research & Professional Experience' : 'Professional Experience'}</div>
   ${expHtml}
+
+  ${projectsHtml}
 
   <div class="section-title">Education & Qualifications</div>
   ${eduHtml}
+
+  ${certsHtml}
 </body>
 </html>`;
 
-    return this.renderHtmlToPdf(
+    const res = await this.renderHtmlToPdf(
       htmlContent,
       fileName,
-      `Curriculum Vitae — ${options.candidateName}`,
+      `${options.isAcademic ? 'Academic CV' : 'Curriculum Vitae'} — ${options.candidateName}`,
     );
+    return {
+      ...res,
+      docKind: 'CV',
+      docLabel: options.isAcademic
+        ? `${options.candidateName} — Academic CV`
+        : `${options.candidateName} — Executive CV`,
+    };
+  }
+
+  /**
+   * Generates a clean, institutional-grade Scholarship Statement of Purpose / Motivation Letter PDF
+   * in embedded Montserrat with an Academic-to-Impact SVG Journey Diagram and structured review sections.
+   */
+  public async generateScholarshipSopPdf(
+    options: ScholarshipSopOptions,
+  ): Promise<GeneratedDocumentResult> {
+    await fs.mkdir(this.docsDir, { recursive: true });
+
+    const safeName = (options.applicantName || 'scholar')
+      .replace(/[^a-zA-Z0-9]/g, '_')
+      .toLowerCase();
+    const fileName = `scholarship_sop_${safeName}_${Date.now()}.pdf`;
+
+    const journeySvg = buildArchitectureFlowSvg({
+      companyName: options.applicantName,
+      caption: `${options.applicantName} — Academic & Impact Pathway`,
+      steps:
+        options.journeySteps && options.journeySteps.length >= 4
+          ? options.journeySteps
+          : [
+              {
+                title: 'Academic Foundation',
+                subtitle: options.currentInstitution || 'Verified prior degree & analytical rigor',
+              },
+              {
+                title: options.studyLevel || "Master's Programme",
+                subtitle: `${options.fieldOfStudy} in ${options.targetCountry}`,
+              },
+              {
+                title: 'Research & Leadership',
+                subtitle: 'Applied research, innovation & community leadership',
+              },
+              {
+                title: 'Long-Term Impact',
+                subtitle: 'High-leverage contribution to home region & global field',
+              },
+            ],
+      dark: false,
+    });
+
+    const contactChips = [
+      options.nationality ? `Nationality: ${options.nationality}` : '',
+      options.email || '',
+      options.phone || '',
+    ].filter(Boolean);
+
+    const sectionsHtml = options.sections
+      .map(
+        (sec, idx) => `
+      <div class="sop-section">
+        <div class="sop-sec-head">
+          <span class="sop-sec-num">0${idx + 1}</span>
+          <h2>${this.escapeHtml(sec.title.replace(/^\d+\.\s*/, ''))}</h2>
+        </div>
+        <p style="white-space:pre-line;">${this.escapeHtml(sec.body)}</p>
+        ${
+          sec.bullets && sec.bullets.length > 0
+            ? `<ul class="sop-bullets">${sec.bullets.map((b) => `<li>${this.escapeHtml(b)}</li>`).join('')}</ul>`
+            : ''
+        }
+      </div>`,
+      )
+      .join('\n');
+
+    const dateStr = new Date().toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+
+    const htmlContent = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    * { box-sizing: border-box; font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; padding: 0; line-height: 1.62; }
+    .hero { background: linear-gradient(135deg, #0f172a 0%, #312e81 55%, #6d28d9 100%); color: #ffffff; padding: 22px 24px; border-radius: 12px; margin-bottom: 14px; }
+    .hero-badge { display: inline-block; font-size: 8.8px; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #c4b5fd; background: rgba(255,255,255,0.1); border: 1px solid rgba(196,181,253,0.35); padding: 4px 11px; border-radius: 999px; margin-bottom: 8px; }
+    .hero-title { font-size: 20px; font-weight: 800; margin: 0 0 5px 0; letter-spacing: -0.3px; color: #ffffff; }
+    .hero-sub { font-size: 11px; color: #e2e8f0; margin: 0; font-weight: 500; }
+    .hero-contact { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.18); font-size: 9.5px; color: #cbd5e1; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+    .kpi { background: #f8fafc; border: 1px solid #e2e8f0; border-top: 3px solid #6d28d9; border-radius: 8px; padding: 8px 10px; }
+    .kpi-lbl { font-size: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.7px; color: #64748b; }
+    .kpi-val { font-size: 10.5px; font-weight: 800; color: #0f172a; margin-top: 3px; }
+    .diagram-box svg { max-height: 158px !important; }
+    .sop-section { margin-top: 14px; page-break-inside: avoid; }
+    .sop-sec-head { display: flex; align-items: center; gap: 8px; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 8px; }
+    .sop-sec-num { font-size: 9.5px; font-weight: 800; color: #6d28d9; background: #f5f3ff; border: 1px solid #ddd6fe; padding: 2px 7px; border-radius: 999px; }
+    .sop-sec-head h2 { font-size: 11.5px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.6px; margin: 0; }
+    .sop-section p { font-size: 10px; color: #334155; margin: 0 0 7px 0; text-align: justify; }
+    .sop-bullets { margin: 4px 0 6px 16px; padding: 0; font-size: 9.8px; color: #334155; }
+    .sop-bullets li { margin-bottom: 3.5px; }
+    .callout { margin-top: 14px; padding: 11px 14px; border-radius: 0 10px 10px 0; border-left: 4px solid #6d28d9; background: #f5f3ff; font-size: 10px; font-weight: 600; color: #1e1b4b; page-break-inside: avoid; }
+    .sig-block { margin-top: 16px; padding-top: 12px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: flex-end; font-size: 10px; color: #475569; page-break-inside: avoid; }
+    .sig-name { font-size: 12.5px; font-weight: 800; color: #0f172a; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <div class="hero">
+    <div class="hero-badge">Statement of Purpose &amp; Scholarship Motivation Dossier</div>
+    <h1 class="hero-title">${this.escapeHtml(options.applicantName)}</h1>
+    <p class="hero-sub">${this.escapeHtml(options.headline)}</p>
+    ${contactChips.length > 0 ? `<div class="hero-contact">${contactChips.map((c) => `<span>${this.escapeHtml(c)}</span>`).join('')}</div>` : ''}
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi"><div class="kpi-lbl">Target Degree</div><div class="kpi-val">${this.escapeHtml(options.studyLevel)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Field of Study</div><div class="kpi-val">${this.escapeHtml(options.fieldOfStudy)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Destination</div><div class="kpi-val">${this.escapeHtml(options.targetCountry)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Academic Merit</div><div class="kpi-val">${this.escapeHtml(options.academicStanding || 'Honours / Strong Standing')}</div></div>
+  </div>
+
+  ${journeySvg}
+
+  ${sectionsHtml}
+
+  ${options.calloutHighlight ? `<div class="callout">${this.escapeHtml(options.calloutHighlight)}</div>` : ''}
+
+  <div class="sig-block">
+    <div>
+      <div>Respectfully submitted,</div>
+      <div class="sig-name">${this.escapeHtml(options.applicantName)}</div>
+      <div>${this.escapeHtml([options.email, options.phone].filter(Boolean).join(' • '))}</div>
+    </div>
+    <div style="text-align:right;color:#64748b;">
+      <div>Date: <strong>${this.escapeHtml(dateStr)}</strong></div>
+      <div>Prepared for Scholarship Selection Committee</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    const res = await this.renderHtmlToPdf(
+      htmlContent,
+      fileName,
+      `Statement of Purpose — ${options.applicantName}`,
+    );
+    return {
+      ...res,
+      estimatedPages: 2,
+      docKind: 'OTHER',
+      docLabel: `${options.applicantName} — Statement of Purpose (SOP)`,
+    };
+  }
+
+  /**
+   * Generates a publication-grade International Relocation & Visa Pathway Dossier PDF
+   * tailored for ANY profession (Nursing, Caregiving, Teaching, Trades, Finance, Tech)
+   * using embedded Montserrat typography + 4-stage Relocation Roadmap SVG diagram.
+   */
+  public async generateRelocationDossierPdf(
+    options: RelocationDossierOptions,
+  ): Promise<GeneratedDocumentResult> {
+    await fs.mkdir(this.docsDir, { recursive: true });
+    const safeName = (options.applicantName || 'applicant')
+      .replace(/[^a-zA-Z0-9]/g, '_')
+      .toLowerCase();
+    const safeDest = (options.destinationCountry || 'abroad')
+      .replace(/[^a-zA-Z0-9]/g, '_')
+      .toLowerCase()
+      .slice(0, 20);
+    const fileName = `${safeName}_relocation_dossier_${safeDest}_${Date.now()}.pdf`;
+
+    const primaryPathway = options.pathways[0]?.pathwayName || 'Skilled Employer Visa';
+
+    const roadmapSvg = buildArchitectureFlowSvg({
+      companyName: options.applicantName,
+      caption: 'INTERNATIONAL RELOCATION, LICENSING & SPONSORSHIP ROADMAP',
+      steps:
+        options.roadmapSteps && options.roadmapSteps.length >= 4
+          ? options.roadmapSteps
+          : [
+              { title: 'Licensing & Checks', subtitle: 'Verify credentials, language score & clearances' },
+              { title: 'Sponsor Matching', subtitle: `Licensed ${options.destinationCountry} employer offer` },
+              { title: 'Visa Filing', subtitle: 'CoS / Permit submission & biometrics approval' },
+              { title: 'Arrival & Setup', subtitle: 'Relocation onboarding, registration & start' },
+            ],
+      dark: false,
+    });
+
+    const contactChips = [
+      `Nationality: ${options.nationality}`,
+      options.email || '',
+      options.phone || '',
+    ].filter((v) => v && v !== 'Not provided');
+
+    const pathwaysHtml = options.pathways
+      .slice(0, 3)
+      .map(
+        (p, idx) => `
+      <div class="pathway-card">
+        <div class="pathway-head">
+          <div>
+            <span class="pathway-idx">ROUTE 0${idx + 1}</span>
+            <span class="pathway-name">${this.escapeHtml(p.pathwayName)}</span>
+          </div>
+          <span class="pathway-time">Est. ${this.escapeHtml(p.estimatedProcessing)}</span>
+        </div>
+        <ul class="pathway-reqs">
+          ${p.keyRequirements.slice(0, 4).map((r) => `<li>${this.escapeHtml(r)}</li>`).join('')}
+        </ul>
+        <div class="pathway-url">Official Gov Source: ${this.escapeHtml(p.officialPortalUrl)}</div>
+      </div>`,
+      )
+      .join('\n');
+
+    const checklistRowsHtml = options.checklist
+      .slice(0, 7)
+      .map(
+        (c, idx) => `
+      <tr>
+        <td style="width:28%;font-weight:700;color:#0f172a;">${idx + 1}. ${this.escapeHtml(c.item)}</td>
+        <td style="width:54%;color:#334155;">${this.escapeHtml(c.detail)}</td>
+        <td style="width:18%;text-align:right;"><span class="status-pill">${this.escapeHtml(c.status || 'Required')}</span></td>
+      </tr>`,
+      )
+      .join('\n');
+
+    const pitchBulletsHtml = options.sponsorshipPitchBullets
+      .slice(0, 5)
+      .map((b) => `<li>${this.escapeHtml(b)}</li>`)
+      .join('\n');
+
+    const dateStr = new Date().toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+
+    const htmlContent = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    * { box-sizing: border-box; font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; padding: 0; line-height: 1.56; }
+    .hero { background: linear-gradient(135deg, #0f172a 0%, #115e59 55%, #0d9488 100%); color: #ffffff; padding: 20px 24px; border-radius: 12px; margin-bottom: 13px; }
+    .hero-badge { display: inline-block; font-size: 8.5px; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #99f6e4; background: rgba(255,255,255,0.1); border: 1px solid rgba(153,246,228,0.35); padding: 3.5px 10px; border-radius: 999px; margin-bottom: 7px; }
+    .hero-title { font-size: 20px; font-weight: 800; margin: 0 0 4px 0; letter-spacing: -0.3px; color: #ffffff; }
+    .hero-sub { font-size: 10.6px; color: #e2e8f0; margin: 0; font-weight: 500; }
+    .hero-contact { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,0.2); font-size: 9.2px; color: #ccfbf1; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 11px; }
+    .kpi { background: #f8fafc; border: 1px solid #e2e8f0; border-top: 3px solid #0d9488; border-radius: 8px; padding: 7px 9px; }
+    .kpi-lbl { font-size: 7.8px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.7px; color: #64748b; }
+    .kpi-val { font-size: 10px; font-weight: 800; color: #0f172a; margin-top: 3px; line-height: 1.3; }
+    .diagram-box svg { max-height: 152px !important; }
+    .sec-head { display: flex; align-items: center; gap: 8px; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 4px; margin: 14px 0 8px 0; break-after: avoid; page-break-after: avoid; }
+    .chk-section { page-break-inside: avoid; break-inside: avoid; }
+    .sec-num { font-size: 9px; font-weight: 800; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 2px 7px; border-radius: 999px; }
+    .sec-head h2 { font-size: 11px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.6px; margin: 0; }
+    .summary-p { font-size: 9.8px; color: #334155; margin: 0 0 8px 0; text-align: justify; line-height: 1.6; }
+    .bullets { margin: 4px 0 6px 16px; padding: 0; font-size: 9.6px; color: #334155; }
+    .bullets li { margin-bottom: 3.5px; }
+    .pathway-card { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #0d9488; border-radius: 0 9px 9px 0; padding: 9px 12px; margin-bottom: 8px; page-break-inside: avoid; }
+    .pathway-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 5px; }
+    .pathway-idx { font-size: 8px; font-weight: 800; color: #0f766e; background: #ccfbf1; padding: 2px 6px; border-radius: 4px; margin-right: 6px; }
+    .pathway-name { font-size: 10.6px; font-weight: 800; color: #0f172a; }
+    .pathway-time { font-size: 8.8px; font-weight: 700; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+    .pathway-reqs { margin: 4px 0 5px 16px; padding: 0; font-size: 9.3px; color: #334155; }
+    .pathway-reqs li { margin-bottom: 2.5px; }
+    .pathway-url { font-size: 8.3px; color: #0f766e; font-weight: 600; word-break: break-all; }
+    table.chk { width: 100%; border-collapse: collapse; margin-top: 4px; font-size: 9.2px; }
+    table.chk th { background: #0f172a; color: #ffffff; text-align: left; padding: 6.5px 9px; font-size: 8.4px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; }
+    table.chk td { padding: 6.5px 9px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+    table.chk tr:nth-child(even) td { background: #f8fafc; }
+    .status-pill { display: inline-block; font-size: 8px; font-weight: 700; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+    .callout { margin-top: 12px; padding: 10px 13px; border-radius: 0 9px 9px 0; border-left: 4px solid #0d9488; background: #f0fdfa; font-size: 9.6px; font-weight: 600; color: #134e4a; page-break-inside: avoid; }
+    .sig-block { margin-top: 14px; padding-top: 10px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: flex-end; font-size: 9.5px; color: #475569; page-break-inside: avoid; }
+    .sig-name { font-size: 12px; font-weight: 800; color: #0f172a; margin-top: 3px; }
+  </style>
+</head>
+<body>
+  <div class="hero">
+    <div class="hero-badge">International Relocation &amp; Visa Sponsorship Dossier</div>
+    <h1 class="hero-title">${this.escapeHtml(options.applicantName)}</h1>
+    <p class="hero-sub">${this.escapeHtml(options.headline)}</p>
+    ${contactChips.length > 0 ? `<div class="hero-contact">${contactChips.map((c) => `<span>${this.escapeHtml(c)}</span>`).join('')}</div>` : ''}
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi"><div class="kpi-lbl">Profession</div><div class="kpi-val">${this.escapeHtml(options.profession)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Sector</div><div class="kpi-val">${this.escapeHtml(options.sectorLabel)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Destination</div><div class="kpi-val">${this.escapeHtml(options.destinationCountry)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Primary Visa</div><div class="kpi-val">${this.escapeHtml(primaryPathway.slice(0, 38))}</div></div>
+  </div>
+
+  ${roadmapSvg}
+
+  <div class="sec-head"><span class="sec-num">01</span><h2>Candidate Sponsorship Profile &amp; Relocation Readiness</h2></div>
+  <p class="summary-p" style="white-space:pre-line;">${this.escapeHtml(options.executiveProfile)}</p>
+  ${pitchBulletsHtml ? `<ul class="bullets">${pitchBulletsHtml}</ul>` : ''}
+
+  <div class="sec-head"><span class="sec-num">02</span><h2>Official Visa Pathways — ${this.escapeHtml(options.destinationCountry)}</h2></div>
+  ${pathwaysHtml}
+
+  <div class="chk-section">
+    <div class="sec-head"><span class="sec-num">03</span><h2>Licensing, Regulatory &amp; Compliance Checklist</h2></div>
+    <table class="chk">
+      <thead>
+        <tr>
+          <th>Requirement</th>
+          <th>Actionable Verification &amp; Standards</th>
+          <th style="text-align:right;">Priority</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${checklistRowsHtml}
+      </tbody>
+    </table>
+  </div>
+
+  ${options.calloutHighlight ? `<div class="callout">${this.escapeHtml(options.calloutHighlight)}</div>` : ''}
+
+  <div class="sig-block">
+    <div>
+      <div>Prepared for Licensed International Sponsors &amp; Relocation Teams</div>
+      <div class="sig-name">${this.escapeHtml(options.applicantName)}</div>
+      <div>${this.escapeHtml([options.email, options.phone].filter(Boolean).join(' • '))}</div>
+    </div>
+    <div style="text-align:right;color:#64748b;">
+      <div>Date: <strong>${this.escapeHtml(dateStr)}</strong></div>
+      <div>Purpose: ${this.escapeHtml(options.relocationPurpose)}</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    const res = await this.renderHtmlToPdf(
+      htmlContent,
+      fileName,
+      `Relocation & Visa Dossier — ${options.applicantName}`,
+    );
+    return {
+      ...res,
+      estimatedPages: 2,
+      docKind: 'OTHER',
+      docLabel: `${options.applicantName} — Relocation & Visa Pathway Dossier`,
+    };
   }
 
   /**
@@ -1065,7 +1615,15 @@ export class DocumentGeneratorService {
       });
 
       const page = await browser.newPage();
-      await page.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      const embeddedFontCss = getEmbeddedMontserratFontCss();
+      const htmlWithFont =
+        embeddedFontCss && htmlContent.includes('</head>')
+          ? htmlContent.replace('</head>', `<style>${embeddedFontCss}</style></head>`)
+          : htmlContent;
+      await page.setContent(htmlWithFont, { waitUntil: 'load', timeout: 20000 }).catch(() =>
+        page.setContent(htmlWithFont, { waitUntil: 'domcontentloaded', timeout: 15000 }),
+      );
+      await page.evaluate('document.fonts.ready').catch(() => undefined);
       await page.pdf({
         path: filePath,
         format: 'A4',
@@ -1074,7 +1632,8 @@ export class DocumentGeneratorService {
         displayHeaderFooter: true,
         headerTemplate: '<div></div>',
         footerTemplate: `
-          <div style="width:100%;font-family:'Montserrat',sans-serif;font-size:8px;color:#64748b;display:flex;justify-content:space-between;align-items:center;padding:0 16mm;">
+          <style>${embeddedFontCss}</style>
+          <div style="width:100%;font-family:'Montserrat',-apple-system,sans-serif;font-size:8px;color:#64748b;display:flex;justify-content:space-between;align-items:center;padding:0 16mm;">
             <span>${this.escapeHtml(footerTitle)}</span>
             <span>Powered by <strong>Nexora AI</strong></span>
           </div>
@@ -1295,6 +1854,546 @@ export class DocumentGeneratorService {
   </div>
 </body></html>`;
     return this.renderHtmlToPdf(html, fileName, `Nexora AI Invoice ${params.invoiceNumber}`);
+  }
+
+  /**
+   * Generates a true 16:9 widescreen executive Investor Pitch Deck PDF (10–12 slides)
+   * using Headless Chrome landscape rendering. Ideal for VC cold outreach without leaking
+   * full confidential Business Plan IP.
+   */
+  public async generatePitchDeckPdf(options: PitchDeckOptions): Promise<GeneratedDocumentResult> {
+    await fs.mkdir(this.docsDir, { recursive: true });
+    const safeCompany = (options.companyName || 'venture')
+      .replace(/[^a-zA-Z0-9]/g, '_')
+      .replace(/_+/g, '_')
+      .toLowerCase();
+    const fileName = `${safeCompany}_pitch_deck_${Date.now()}.pdf`;
+    const filePath = path.join(this.docsDir, fileName);
+
+    const slides = options.slides && options.slides.length > 0 ? options.slides : [];
+    const totalSlides = slides.length + 1; // Cover + content slides
+    const dateStr = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long' });
+
+    const contactChips = [
+      options.founderName,
+      options.founderEmail,
+      options.founderPhone,
+      options.websiteUrl,
+    ].filter(Boolean);
+
+    const contentSlidesHtml = slides
+      .map((slide, idx) => {
+        const slideNum = String(idx + 2).padStart(2, '0');
+        const totalStr = String(totalSlides).padStart(2, '0');
+        const isAskSlide = idx === slides.length - 1;
+
+        const metricsHtml =
+          Array.isArray(slide.metrics) && slide.metrics.length > 0
+            ? `<div class="metrics-row" style="grid-template-columns:repeat(${Math.min(4, slide.metrics.length)},1fr);">
+                ${slide.metrics
+                  .slice(0, 4)
+                  .map(
+                    (m) => `
+                  <div class="metric-card">
+                    <div class="metric-label">${this.escapeHtml(m.label)}</div>
+                    <div class="metric-value">${this.escapeHtml(m.value)}</div>
+                    ${m.note ? `<div class="metric-note">${this.escapeHtml(m.note)}</div>` : ''}
+                  </div>`,
+                  )
+                  .join('')}
+              </div>`
+            : '';
+
+        const bulletsHtml =
+          Array.isArray(slide.bullets) && slide.bullets.length > 0
+            ? `<ul class="slide-bullets">
+                ${slide.bullets
+                  .slice(0, 6)
+                  .map((b) => `<li><span class="dot"></span><span>${this.escapeHtml(b)}</span></li>`)
+                  .join('')}
+              </ul>`
+            : '';
+
+        const tableHtml =
+          slide.tableData && slide.tableData.headers?.length > 0 && slide.tableData.rows?.length > 0
+            ? `<table class="slide-table">
+                <thead><tr>${slide.tableData.headers.map((h) => `<th>${this.escapeHtml(h)}</th>`).join('')}</tr></thead>
+                <tbody>
+                  ${slide.tableData.rows
+                    .slice(0, 6)
+                    .map(
+                      (row) =>
+                        `<tr>${row.map((cell) => `<td>${this.escapeHtml(cell)}</td>`).join('')}</tr>`,
+                    )
+                    .join('')}
+                </tbody>
+              </table>`
+            : '';
+
+        const calloutHtml = slide.callout
+          ? `<div class="slide-callout">${this.escapeHtml(slide.callout)}</div>`
+          : '';
+
+        const diagram = inferInvestorDiagramSvg({
+          companyName: options.companyName,
+          targetRaise: options.targetRaise,
+          fundingStage: options.fundingStage || 'Seed',
+          kickerOrSection: slide.kicker || '',
+          title: `${slide.title} ${slide.subtitle || ''}`,
+          bullets: slide.bullets,
+          metrics: slide.metrics,
+          tableData: slide.tableData,
+          dark: isAskSlide,
+        });
+
+        const hasDiagram = Boolean(diagram);
+        const bodyContentHtml =
+          diagram && diagram.layout === 'side'
+            ? `<div class="slide-grid two-col" style="align-items:center;">
+                 <div class="col-diagram">${diagram.html}</div>
+                 <div class="col-side-content">
+                   ${tableHtml}
+                   ${bulletsHtml ? `<div style="margin-top:${tableHtml ? '10px' : '0'};">${bulletsHtml}</div>` : ''}
+                 </div>
+               </div>`
+            : `${diagram ? `<div class="slide-diagram-full">${diagram.html}</div>` : ''}
+               <div class="slide-grid ${tableHtml && bulletsHtml ? 'two-col' : ''}">
+                 ${bulletsHtml ? `<div class="col-bullets">${bulletsHtml}</div>` : ''}
+                 ${tableHtml ? `<div class="col-table">${tableHtml}</div>` : ''}
+               </div>`;
+
+        return `
+          <section class="slide ${isAskSlide ? 'slide-ask' : ''} ${hasDiagram ? 'has-diagram' : ''}">
+            <div class="slide-top-bar">
+              <div class="slide-brand">
+                <span class="brand-dot"></span>
+                <span>${this.escapeHtml(options.companyName)}</span>
+                <span class="sep">|</span>
+                <span class="kicker">${this.escapeHtml(slide.kicker || `Section ${slideNum}`)}</span>
+              </div>
+              <div class="slide-num">${slideNum} / ${totalStr}</div>
+            </div>
+            <div class="slide-body">
+              <h2 class="slide-title">${this.escapeHtml(slide.title)}</h2>
+              ${slide.subtitle ? `<p class="slide-subtitle">${this.escapeHtml(slide.subtitle)}</p>` : ''}
+              ${!hasDiagram || diagram?.layout === 'side' ? metricsHtml : ''}
+              ${bodyContentHtml}
+              ${calloutHtml}
+            </div>
+            <div class="slide-footer">
+              <span>${this.escapeHtml(options.companyName)} — Confidential Investor Pitch Deck (${this.escapeHtml(options.fundingStage || 'Seed')})</span>
+              <span>${this.escapeHtml(options.founderEmail || options.websiteUrl || dateStr)}</span>
+            </div>
+          </section>
+        `;
+      })
+      .join('\n');
+
+    const embeddedFontCss = getEmbeddedMontserratFontCss();
+
+    const htmlContent = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${this.escapeHtml(options.companyName)} — Investor Pitch Deck</title>
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    ${embeddedFontCss}
+    @page { size: 13.333in 7.5in; margin: 0; }
+    * {
+      box-sizing: border-box;
+      font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #0f172a;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .slide {
+      width: 13.333in;
+      height: 7.5in;
+      page-break-after: always;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: #f8fafc;
+      color: #0f172a;
+      padding: 0.48in 0.68in 0.42in;
+      overflow: hidden;
+    }
+    .slide:last-child { page-break-after: auto; }
+    .slide-cover {
+      background: linear-gradient(135deg, #060b19 0%, #0f172a 52%, #172554 100%);
+      color: #ffffff;
+      padding: 0.75in 0.85in;
+    }
+    .cover-glow {
+      position: absolute;
+      right: -1.4in;
+      top: -1.2in;
+      width: 6.2in;
+      height: 6.2in;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(56,189,248,0.22) 0%, rgba(99,102,241,0.12) 45%, transparent 72%);
+      pointer-events: none;
+    }
+    .cover-badge {
+      display: inline-block;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #7dd3fc;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 1.4px;
+      text-transform: uppercase;
+    }
+    .cover-title {
+      font-size: 52px;
+      font-weight: 800;
+      letter-spacing: -1.2px;
+      margin: 22px 0 14px;
+      line-height: 1.08;
+      max-width: 9.5in;
+    }
+    .cover-tagline {
+      font-size: 20px;
+      font-weight: 500;
+      color: #cbd5e1;
+      line-height: 1.45;
+      max-width: 8.8in;
+      margin: 0 0 34px;
+    }
+    .cover-kpis {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 2.7in));
+      gap: 18px;
+      margin-top: 10px;
+    }
+    .cover-kpi {
+      padding: 16px 20px;
+      border-radius: 14px;
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(148,163,184,0.22);
+    }
+    .cover-kpi-label {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: #94a3b8;
+    }
+    .cover-kpi-val {
+      font-size: 18px;
+      font-weight: 800;
+      color: #f8fafc;
+      margin-top: 6px;
+    }
+    .cover-bottom {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-top: 1px solid rgba(148,163,184,0.25);
+      padding-top: 18px;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+    .slide-top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1.5px solid #e2e8f0;
+      padding-bottom: 12px;
+    }
+    .slide-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      background: linear-gradient(135deg, #2563eb, #06b6d4);
+      display: inline-block;
+    }
+    .sep { color: #cbd5e1; }
+    .kicker {
+      color: #2563eb;
+      text-transform: uppercase;
+      letter-spacing: 1.1px;
+      font-size: 11px;
+      font-weight: 800;
+    }
+    .slide-num {
+      font-size: 12px;
+      font-weight: 800;
+      color: #64748b;
+      letter-spacing: 0.8px;
+    }
+    .slide-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 14px 0;
+    }
+    .slide-title {
+      font-size: 30px;
+      font-weight: 800;
+      letter-spacing: -0.6px;
+      color: #0f172a;
+      margin: 0 0 8px;
+      line-height: 1.15;
+    }
+    .slide-subtitle {
+      font-size: 14.5px;
+      color: #475569;
+      margin: 0 0 18px;
+      line-height: 1.45;
+      max-width: 10.6in;
+    }
+    .metrics-row {
+      display: grid;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .metric-card {
+      background: #ffffff;
+      border: 1px solid #dbeafe;
+      border-top: 3.5px solid #2563eb;
+      border-radius: 12px;
+      padding: 14px 16px;
+      box-shadow: 0 2px 8px rgba(15,23,42,0.04);
+    }
+    .metric-label {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.9px;
+      text-transform: uppercase;
+      color: #64748b;
+    }
+    .metric-value {
+      font-size: 24px;
+      font-weight: 800;
+      color: #0f172a;
+      margin-top: 5px;
+    }
+    .metric-note {
+      font-size: 11px;
+      color: #0284c7;
+      font-weight: 600;
+      margin-top: 4px;
+    }
+    .slide-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+    .slide-grid.two-col {
+      grid-template-columns: 1fr 1.15fr;
+    }
+    .slide-bullets {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .slide-bullets li {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      font-size: 14px;
+      line-height: 1.48;
+      color: #1e293b;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px 14px;
+    }
+    .slide-bullets .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #2563eb;
+      margin-top: 7px;
+      flex-shrink: 0;
+    }
+    .slide-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #ffffff;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid #cbd5e1;
+      font-size: 12.5px;
+    }
+    .slide-table thead th {
+      background: #0f172a;
+      color: #ffffff;
+      text-align: left;
+      padding: 10px 12px;
+      font-weight: 700;
+      font-size: 11px;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+    }
+    .slide-table tbody td {
+      padding: 9px 12px;
+      border-top: 1px solid #e2e8f0;
+      color: #1e293b;
+      vertical-align: top;
+    }
+    .slide-table tbody tr:nth-child(even) { background: #f8fafc; }
+    .slide-callout {
+      margin-top: 16px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: linear-gradient(90deg, rgba(37,99,235,0.09), rgba(6,182,212,0.08));
+      border-left: 4px solid #2563eb;
+      font-size: 13px;
+      font-weight: 600;
+      color: #0f172a;
+    }
+    .slide-ask {
+      background: linear-gradient(135deg, #0b1224 0%, #172554 100%);
+      color: #ffffff;
+    }
+    .slide-ask .slide-top-bar { border-bottom-color: rgba(148,163,184,0.25); }
+    .slide-ask .slide-brand, .slide-ask .slide-title { color: #ffffff; }
+    .slide-ask .kicker { color: #7dd3fc; }
+    .slide-ask .slide-subtitle, .slide-ask .slide-num { color: #cbd5e1; }
+    .slide-ask .metric-card {
+      background: rgba(255,255,255,0.07);
+      border-color: rgba(125,211,252,0.3);
+      border-top-color: #38bdf8;
+    }
+    .slide-ask .metric-label { color: #94a3b8; }
+    .slide-ask .metric-value { color: #ffffff; }
+    .slide-ask .metric-note { color: #6ee7b7; }
+    .slide-ask .slide-bullets li {
+      background: rgba(255,255,255,0.06);
+      border-color: rgba(148,163,184,0.22);
+      color: #f1f5f9;
+    }
+    .slide-ask .slide-bullets .dot { background: #38bdf8; }
+    .slide-ask .slide-table { background: rgba(15,23,42,0.75); border-color: rgba(148,163,184,0.25); }
+    .slide-ask .slide-table tbody td { color: #e2e8f0; border-top-color: rgba(148,163,184,0.18); }
+    .slide-ask .slide-table tbody tr:nth-child(even) { background: rgba(255,255,255,0.04); }
+    .slide-ask .slide-callout {
+      background: rgba(16,185,129,0.14);
+      border-left-color: #34d399;
+      color: #ecfdf5;
+    }
+    .slide-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-top: 1px solid #e2e8f0;
+      padding-top: 10px;
+      font-size: 10.5px;
+      color: #64748b;
+    }
+    .slide-ask .slide-footer { border-top-color: rgba(148,163,184,0.22); color: #94a3b8; }
+    .slide.has-diagram .slide-body { padding: 8px 0; }
+    .slide.has-diagram .slide-title { font-size: 26px; margin-bottom: 5px; }
+    .slide.has-diagram .slide-subtitle { font-size: 13px; margin-bottom: 10px; }
+    .slide.has-diagram .metrics-row { margin-bottom: 10px; }
+    .slide.has-diagram .metric-card { padding: 10px 14px; }
+    .slide.has-diagram .metric-value { font-size: 20px; }
+    .slide.has-diagram .slide-bullets { gap: 7px; }
+    .slide.has-diagram .slide-bullets li { font-size: 12.5px; padding: 7px 12px; line-height: 1.4; }
+    .slide.has-diagram .slide-callout { margin-top: 10px; padding: 9px 14px; font-size: 12px; }
+    .slide-diagram-full { margin-bottom: 10px; }
+    .slide-grid.two-col .col-diagram { width: 100%; }
+  </style>
+</head>
+<body>
+  <section class="slide slide-cover">
+    <div class="cover-glow"></div>
+    <div>
+      <span class="cover-badge">${this.escapeHtml(options.fundingStage || 'Seed')} Investor Pitch Deck • ${this.escapeHtml(dateStr)}</span>
+      <h1 class="cover-title">${this.escapeHtml(options.companyName)}</h1>
+      <p class="cover-tagline">${this.escapeHtml(options.tagline)}</p>
+      <div class="cover-kpis">
+        <div class="cover-kpi">
+          <div class="cover-kpi-label">Industry / Sector</div>
+          <div class="cover-kpi-val">${this.escapeHtml(options.industry || 'Technology')}</div>
+        </div>
+        <div class="cover-kpi">
+          <div class="cover-kpi-label">Target Raise</div>
+          <div class="cover-kpi-val">${this.escapeHtml(options.targetRaise || 'Pre-Seed / Seed')}</div>
+        </div>
+        <div class="cover-kpi">
+          <div class="cover-kpi-label">Geography / Market</div>
+          <div class="cover-kpi-val">${this.escapeHtml(options.location || 'Global')}</div>
+        </div>
+      </div>
+    </div>
+    <div class="cover-bottom">
+      <span>${this.escapeHtml(contactChips.join('  •  '))}</span>
+      <span>01 / ${String(totalSlides).padStart(2, '0')} • Confidential Teaser Deck</span>
+    </div>
+  </section>
+  ${contentSlidesHtml}
+</body>
+</html>`;
+
+    let browser: Browser | null = null;
+    try {
+      const executablePath = process.env.CHROME_EXECUTABLE_PATH || DEFAULT_MAC_CHROME_PATH;
+      browser = await chromium.launch({
+        executablePath,
+        headless: true,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+      });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await page.setContent(htmlContent, { waitUntil: 'load', timeout: 20000 }).catch(() =>
+        page.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 15000 }),
+      );
+      await page.evaluate('document.fonts.ready').catch(() => undefined);
+      await page.pdf({
+        path: filePath,
+        width: '13.333in',
+        height: '7.5in',
+        printBackground: true,
+        margin: { top: '0', bottom: '0', left: '0', right: '0' },
+        preferCSSPageSize: true,
+      });
+
+      const stats = await fs.stat(filePath);
+      const pdfBuf = await fs.readFile(filePath).catch(() => null);
+      const firebaseUrl = pdfBuf
+        ? await uploadToFirebaseStorage(`documents/${fileName}`, pdfBuf, 'application/pdf')
+        : null;
+
+      logger.info({ fileName, slides: totalSlides, sizeBytes: stats.size }, 'Generated 16:9 Investor Pitch Deck PDF');
+      return {
+        fileName,
+        filePath,
+        fileSizeBytes: stats.size,
+        estimatedPages: totalSlides,
+        downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
+        docKind: 'PITCH_DECK',
+        docLabel: `${options.companyName} Pitch Deck (${totalSlides} Slides)`,
+        createdAt: new Date().toISOString(),
+      };
+    } finally {
+      if (browser) {
+        await browser.close().catch(() => {});
+      }
+    }
   }
 
   private escapeHtml(str: string): string {

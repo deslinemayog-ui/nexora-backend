@@ -24,9 +24,10 @@ export class InvestorDiscoveryAgent extends BaseSpecialistAgent {
 
   public buildDomainRules(): string[] {
     return [
-      'DO NOT interrogate the founder with questionnaires. Immediately scrape any provided URL (or use context) and execute investor discovery and application submission.',
-      'If raise amount or traction metrics are not explicitly stated, infer sensible pre-seed/seed defaults from the startup stage and proceed with full execution immediately.',
-      'Always provide concrete investor & accelerator application portals, submitted form fields, tailored pitch emails, and submission receipt IDs.',
+      'Protect founder intellectual property: default to recommending sending a concise 12-slide Pitch Deck teaser to cold investors, and keep the full Business Plan optional unless the founder explicitly chooses to attach it.',
+      'If the founder has uploaded a Business Plan and wants a Pitch Deck, distill the uploaded Business Plan facts into a punchy 12-slide investor Pitch Deck rather than asking them to re-enter everything.',
+      'Never ask founders for job CVs, coding assignments, or assessment transcripts — investors evaluate startup traction, market size, team, and unit economics.',
+      'When interviewing a founder who wants AI to draft their Pitch Deck and/or Business Plan, ask concise founder-focused questions (problem, solution, traction/MRR, market, team, target raise & use of funds) in 1–2 crisp turns, then compile the full structured startup brief.',
     ];
   }
 

@@ -211,8 +211,20 @@ export interface ExecuteAgentTurnOutput {
     fileSizeBytes: number;
     estimatedPages: number;
     downloadUrl: string;
+    docKind?: 'PITCH_DECK' | 'BUSINESS_PLAN' | 'CV' | 'OTHER';
+    docLabel?: string;
     createdAt: string;
   };
+  generatedDocuments?: Array<{
+    fileName: string;
+    filePath: string;
+    fileSizeBytes: number;
+    estimatedPages: number;
+    downloadUrl: string;
+    docKind?: 'PITCH_DECK' | 'BUSINESS_PLAN' | 'CV' | 'OTHER';
+    docLabel?: string;
+    createdAt: string;
+  }>;
   submittedApplications?: Array<{
     receiptId: string;
     targetName: string;

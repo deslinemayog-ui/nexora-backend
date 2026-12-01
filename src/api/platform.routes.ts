@@ -1140,9 +1140,18 @@ export function registerPlatformRoutes(
       createdAt: new Date().toISOString(),
     };
     const state = platformStore.getState();
-    if (body.docType === 'CV' && body.agentType === 'JOB_AGENT') {
+    if (
+      (body.docType === 'CV' && body.agentType === 'JOB_AGENT') ||
+      ((body.docType === 'PITCH_DECK' || body.docType === 'BUSINESS_PLAN') &&
+        body.agentType === 'INVESTOR_AGENT')
+    ) {
       state.supportingDocuments = state.supportingDocuments.filter(
-        (d) => !(d.userUid === body.userUid && d.agentType === 'JOB_AGENT' && d.docType === 'CV'),
+        (d) =>
+          !(
+            d.userUid === body.userUid &&
+            d.agentType === body.agentType &&
+            d.docType === body.docType
+          ),
       );
     }
     state.supportingDocuments.unshift(record);

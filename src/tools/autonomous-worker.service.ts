@@ -43,6 +43,24 @@ import {
   documentGeneratorService,
   type GeneratedDocumentResult,
 } from './document-generator.service';
+import {
+  buildInvestorDocumentPackage,
+  parseStartupContextFromMessages,
+} from './investor-documents.service';
+import {
+  buildScholarshipDocumentPackage,
+  parseScholarshipContextFromMessages,
+} from './scholarship-and-cv-documents.service';
+import {
+  buildRelocationDocumentPackage,
+  parseRelocationContextFromMessages,
+} from './relocation-documents.service';
+
+export interface InvestorAttachPolicy {
+  includePitchDeck: boolean;
+  includeBusinessPlan: boolean;
+  includeOtherInvestorDocs?: boolean;
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -119,6 +137,7 @@ export class AutonomousWorkerService {
   private readonly sessionConversationIds = new Map<string, string>();
   private readonly sessionUserUids = new Map<string, string>();
   private readonly sessionSubmissionModes = new Map<string, 'EMAIL_ONLY' | 'FORM_ONLY' | 'BOTH'>();
+  private readonly sessionInvestorAttachPolicies = new Map<string, InvestorAttachPolicy>();
   private readonly sessionRealContacts = new Map<string, { email?: string; phone?: string }>();
   private readonly sessionExclusions = new Map<string, { emails: Set<string>; companies: Set<string> }>();
   private readonly sessionVerificationCallbacks = new Map<
@@ -135,6 +154,31 @@ export class AutonomousWorkerService {
     mode?: 'EMAIL_ONLY' | 'FORM_ONLY' | 'BOTH',
   ): void {
     if (customerId && mode) this.sessionSubmissionModes.set(customerId, mode);
+  }
+
+  public registerSessionInvestorAttachPolicy(
+    customerId: string,
+    policy?: InvestorAttachPolicy,
+  ): void {
+    if (customerId && policy) {
+      this.sessionInvestorAttachPolicies.set(customerId, {
+        includePitchDeck: policy.includePitchDeck !== false,
+        includeBusinessPlan: Boolean(policy.includeBusinessPlan),
+        includeOtherInvestorDocs: Boolean(policy.includeOtherInvestorDocs),
+      });
+    }
+  }
+
+  public getSessionInvestorAttachPolicy(customerId?: string): InvestorAttachPolicy {
+    if (customerId && this.sessionInvestorAttachPolicies.has(customerId)) {
+      return this.sessionInvestorAttachPolicies.get(customerId)!;
+    }
+    // IP-safe default: send Pitch Deck only; keep Business Plan private unless founder explicitly opts in
+    return {
+      includePitchDeck: true,
+      includeBusinessPlan: false,
+      includeOtherInvestorDocs: false,
+    };
   }
 
   public registerSessionRealContact(
@@ -521,9 +565,9 @@ export class AutonomousWorkerService {
         joined.match(/(?:^|\n)\s*(?:Target\s+(?:Job\s+)?Role|Profession|Job\s+Title)\s*:\s*([^\n|]+)/i) ||
         joined.match(/(?:looking for|interested in|into|work as a|i am a)\s+([a-zA-Z][a-zA-Z\s/&-]{2,40})/i);
       const roleMatch = joined.match(
-        /\b(?:senior\s+software\s+developer|senior\s+software\s+engineer|software\s+developer|software\s+engineer|react\s+developer|full[- ]stack\s+developer|mobile\s+developer|cleaner|cleaning|construction|accountant|nurse|driver|electrician|plumber|security|admin|sales|marketing)\b/i,
+        /\b(?:registered\s+nurse|icu\s+nurse|theatre\s+nurse|clinical\s+nurse|midwife|nurse|senior\s+care\s+worker|care\s+worker|caregiver|healthcare\s+assistant|support\s+worker|carer|secondary\s+[a-z]+\s+teacher|primary\s+teacher|math(?:s|ematics)?\s+teacher|science\s+teacher|english\s+teacher|stem\s+teacher|sen\s+teacher|teacher|lecturer|educator|tutor|pharmacist|physiotherapist|doctor|dentist|paramedic|radiographer|senior\s+software\s+developer|senior\s+software\s+engineer|software\s+developer|software\s+engineer|react\s+developer|full[- ]stack\s+developer|mobile\s+developer|automotive\s+mechanic|diesel\s+mechanic|mechanic|welder|carpenter|head\s+chef|chef|cook|hospitality|housekeeper|cleaner|cleaning|construction|accountant|truck\s+driver|driver|electrician|plumber|security\s+guard|security|social\s+worker|admin|sales|marketing)\b/i,
       );
-      const extractedRole = (formRoleMatch?.[1] || roleMatch?.[0] || 'Software Developer').trim();
+      const extractedRole = (formRoleMatch?.[1] || roleMatch?.[0] || 'Skilled Professional').trim();
       const skills = [
         'React Native',
         'React',
@@ -567,7 +611,20 @@ export class AutonomousWorkerService {
 
       const cvYearsMatch = joined.match(/\b(\d{1,2})\+?\s+years?(?:\s+of)?\s+experience\b/i);
       let candidateYearsExperience = cvYearsMatch?.[1] ? Number(cvYearsMatch[1]) : undefined;
-      const cvBlockForSearch = joined.match(/\[Uploaded CV[^\]]*\]:\s*([\s\S]+)/i)?.[1];
+      let cvBlockForSearch = joined.match(/\[Uploaded CV[^\]]*\]:\s*([\s\S]+)/i)?.[1];
+      if (!cvBlockForSearch && params.existingDocument?.filePath) {
+        try {
+          const pdfBuf = await fs.readFile(params.existingDocument.filePath).catch(() => null);
+          if (pdfBuf && pdfBuf.length > 0) {
+            const parsedPdf = await pdfParse(pdfBuf);
+            if (parsedPdf.text?.trim().length >= 80) {
+              cvBlockForSearch = parsedPdf.text.trim();
+            }
+          }
+        } catch {
+          // non-fatal
+        }
+      }
       const additionalNotesForSearch = joined.match(
         /(?:Additional\s+Notes(?:\s*\/\s*Context)?|Cover\s+Letter|Applicant\s+Notes)\s*:\s*([^\n]+(?:\n(?!\[|[A-Z][a-zA-Z\s/]{2,30}:)[^\n]+)*)/i,
       )?.[1]?.trim();
@@ -694,81 +751,75 @@ export class AutonomousWorkerService {
       }
     } else if (params.agentType === AgentType.VISA_AGENT) {
       const joined = allTexts.join('\n');
-      const visaRoleMatch =
-        joined.match(/applying for a job\s*\(\s*([^)]+?)\s+in\s+[^)]+\)/i) ||
-        joined.match(/(?:^|\n)\s*(?:Target\s+(?:Job\s+)?Role|Profession|Job\s+Title)\s*:\s*([^\n|]+)/i);
-      const skills = [
-        'React Native',
-        'React',
-        'TypeScript',
-        'JavaScript',
-        'Node.js',
-        'Next.js',
-        'Expo',
-        'iOS',
-        'Android',
-        'Mobile',
-        'Flutter',
-        'Swift',
-        'Kotlin',
-        'Vue',
-        'Angular',
-        'Python',
-        'Django',
-        'Java',
-        'Spring',
-        'C#',
-        '.NET',
-        'Ruby',
-        'Rails',
-        'PHP',
-        'Laravel',
-        'Golang',
-        'Rust',
-        'AWS',
-        'Firebase',
-        'PostgreSQL',
-        'MongoDB',
-        'Docker',
-        'Kubernetes',
-        'GraphQL',
-        'REST',
+      const parsedReloc = parseRelocationContextFromMessages(joined, {
+        applicantName: params.customerName || undefined,
+        email: params.customerEmail || undefined,
+        destinationCountry: params.targetCountry || undefined,
+      });
+
+      const universalVisaSkills = [
+        // Healthcare & Nursing
+        'ICU', 'Emergency Care', 'Wound Care', 'Medication Administration', 'SANC', 'NMC', 'OSCE', 'IELTS', 'OET', 'BLS', 'ACLS', 'Triage', 'Midwifery', 'Clinical Care',
+        // Caregiving & Support
+        'Elderly Care', 'Dementia Care', 'Personal Care', 'Safeguarding', 'Manual Handling', 'First Aid', 'Care Planning', 'Palliative Care', 'Home Care',
+        // Teaching & Education
+        'Curriculum Development', 'Classroom Management', 'Cambridge IGCSE', 'IB Curriculum', 'STEM', 'Mathematics', 'Physics', 'Chemistry', 'English', 'SACE', 'QTS', 'TEFL', 'SEN',
+        // Trades & Hospitality
+        'Electrical Diagnostics', 'HVAC', 'Welding', 'Plumbing', 'Red Seal', 'OHS', 'Culinary', 'HACCP', 'Hospitality', 'Heavy Vehicle',
+        // Technology
+        'React Native', 'React', 'TypeScript', 'JavaScript', 'Node.js', 'Next.js', 'Python', 'Java', 'C#', '.NET', 'AWS', 'PostgreSQL', 'Docker', 'Kubernetes',
       ].filter((s) => {
         const escaped = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(joined);
       });
+
       const requestedVisa = Math.max(params.maxSubmissions ?? 5, 1);
       const relocationData = await visaRelocationService.discoverRelocationTargets({
-        role: visaRoleMatch?.[1]?.trim() || 'Skilled Professional',
-        skills: skills.length > 0 ? skills : undefined,
-        destinationCountry: params.targetCountry || 'Germany',
+        role: parsedReloc.profession,
+        skills: universalVisaSkills.length > 0 ? universalVisaSkills : undefined,
+        destinationCountry: parsedReloc.destinationCountry || params.targetCountry || 'United Kingdom',
+        nationality: parsedReloc.nationality,
+        applicantSummary: parsedReloc.notes?.slice(0, 600),
         limit: Math.max(8, requestedVisa),
       });
       if (relocationData.targets.length > 0) {
         rawTargets = relocationData.targets;
       }
     } else if (params.agentType === AgentType.EDUCATION_AGENT) {
-      const joined = allTexts.join(' ');
+      const joined = allTexts.join('\n');
       const requestedEdu = Math.max(params.maxSubmissions ?? 5, 1);
-      const studyLevelMatch = joined.match(/\b(phd|doctorate|master'?s?|msc|mba|bachelor'?s?|undergraduate)\b/i);
+      const parsedEdu = parseScholarshipContextFromMessages(joined, {
+        applicantName: params.customerName || undefined,
+        email: params.customerEmail || undefined,
+        targetCountry: params.targetCountry || undefined,
+      });
       const scholarshipTargets = await scholarshipDiscoveryService.discoverScholarships({
-        fieldOfStudy: joined.match(/\b(computer science|software|ai|artificial intelligence|engineering|data science|business|medicine|finance)\b/i)?.[0],
-        studyLevel: studyLevelMatch?.[0] || "Master's",
-        targetCountry: params.targetCountry,
-        limit: Math.max(8, requestedEdu),
+        fieldOfStudy: parsedEdu.fieldOfStudy,
+        studyLevel: parsedEdu.studyLevel,
+        targetCountry: parsedEdu.targetCountry || params.targetCountry,
+        nationality: parsedEdu.nationality,
+        applicantSummary: parsedEdu.notes?.slice(0, 500),
+        limit: Math.max(10, requestedEdu),
       });
       if (scholarshipTargets.length > 0) {
         rawTargets = scholarshipTargets;
       }
     } else if (params.agentType === AgentType.INVESTOR_AGENT) {
-      const joined = allTexts.join(' ');
+      const joined = allTexts.join('\n');
       const requestedInv = Math.max(params.maxSubmissions ?? 5, 1);
-      const stageMatch = joined.match(/\b(pre-seed|seed|series a|idea|mvp|growth)\b/i);
+      const parsedStartup = parseStartupContextFromMessages(joined, {
+        founderName: params.customerName || undefined,
+        founderEmail: params.customerEmail || undefined,
+        targetRegion: params.targetCountry || undefined,
+      });
       const investorTargets = await investorDiscoveryService.discoverInvestors({
-        industry: joined.match(/\b(fintech|ai|saas|healthtech|agritech|climate|commerce|software)\b/i)?.[0] || 'AI & Software',
-        fundingStage: stageMatch?.[0] || 'Seed',
-        targetCountry: params.targetCountry,
-        limit: Math.max(8, requestedInv),
+        industry: parsedStartup.industry || 'AI & Software',
+        fundingStage: parsedStartup.fundingStage || 'Seed',
+        targetCountry: parsedStartup.targetRegion || params.targetCountry,
+        companyName: parsedStartup.companyName,
+        targetRaise: parsedStartup.targetRaise,
+        startupSummary: parsedStartup.notes?.slice(0, 600),
+        limit: Math.max(10, requestedInv),
       });
       if (investorTargets.length > 0) {
         rawTargets = investorTargets;
@@ -1201,15 +1252,175 @@ export class AutonomousWorkerService {
       }
     } else if (needsDocument && !userProvidedExistingDoc) {
       try {
-        generatedDocument = await documentGeneratorService.generateBusinessPlanPdf({
-          companyName: params.customerName || 'Client Venture',
-          founderName: params.customerName || 'Client Founder',
-          founderEmail: resolvedCustomerEmail || 'Not provided',
-          founderPhone: resolvedCustomerPhone || 'Not provided',
-          websiteUrl: scrapedCustomerSites[0]?.url,
-          targetRaise: 'Seed / Growth Capital',
-          targetPages: 12,
-        });
+        if (params.agentType === AgentType.INVESTOR_AGENT) {
+          const invPolicy = this.getSessionInvestorAttachPolicy(params.customerId);
+          const invSupporting = platformStore
+            .getState()
+            .supportingDocuments.filter(
+              (d) =>
+                (d.userUid === resolvedUidForDocs || d.userUid === params.customerId) &&
+                d.agentType === 'INVESTOR_AGENT',
+            );
+          const existingDeck = invSupporting.find((d) => d.docType === 'PITCH_DECK');
+          const existingBp = invSupporting.find((d) => d.docType === 'BUSINESS_PLAN');
+
+          if (existingDeck && invPolicy.includePitchDeck) {
+            const deckPath = path.resolve(
+              process.cwd(),
+              'node_modules',
+              '.cache',
+              'nexora-documents',
+              existingDeck.storedFileName,
+            );
+            const existsLocal = await fs.stat(deckPath).then(() => true).catch(() => false);
+            if (!existsLocal) {
+              const remote = await downloadFromFirebaseStorage(`documents/${existingDeck.storedFileName}`).catch(() => null);
+              if (remote?.buffer) {
+                await fs.mkdir(path.dirname(deckPath), { recursive: true });
+                await fs.writeFile(deckPath, remote.buffer).catch(() => undefined);
+              }
+            }
+            generatedDocument = {
+              fileName: existingDeck.fileName,
+              filePath: deckPath,
+              fileSizeBytes: existingDeck.fileSizeBytes || 0,
+              estimatedPages: 12,
+              downloadUrl: existingDeck.downloadUrl,
+              docKind: 'PITCH_DECK',
+              docLabel: 'Pitch Deck',
+              createdAt: existingDeck.createdAt,
+            };
+          } else {
+            const startupCtx = parseStartupContextFromMessages(joinedAllText, {
+              founderName: params.customerName || 'Founder',
+              founderEmail: resolvedCustomerEmail || undefined,
+              founderPhone: resolvedCustomerPhone || undefined,
+              targetRegion: params.targetCountry,
+              websiteUrl: scrapedCustomerSites[0]?.url,
+            });
+            if (scrapedCustomerSites[0]?.textSnippet) {
+              startupCtx.scrapedWebsiteSummary = scrapedCustomerSites[0].textSnippet.slice(0, 1800);
+            }
+            const pkg = await buildInvestorDocumentPackage({
+              customerId: params.customerId,
+              userUid: resolvedUidForDocs,
+              context: startupCtx,
+              generatePitchDeck: invPolicy.includePitchDeck !== false,
+              generateBusinessPlan: invPolicy.includeBusinessPlan && !existingBp,
+              existingBusinessPlanDoc: existingBp
+                ? { storedFileName: existingBp.storedFileName, fileName: existingBp.fileName }
+                : undefined,
+            });
+            generatedDocument = pkg.pitchDeck || pkg.businessPlan;
+          }
+        } else if (params.agentType === AgentType.EDUCATION_AGENT) {
+          const eduDocs = platformStore
+            .getState()
+            .supportingDocuments.filter(
+              (d) =>
+                (d.userUid === resolvedUidForDocs || d.userUid === params.customerId) &&
+                d.agentType === 'EDUCATION_AGENT',
+            );
+          const existingSop = eduDocs.find(
+            (d) => d.docType === 'MOTIVATION_LETTER' || d.docType === 'RECOMMENDATION' || d.docType === 'SOP',
+          );
+          if (existingSop) {
+            const sopPath = path.resolve(
+              process.cwd(),
+              'node_modules',
+              '.cache',
+              'nexora-documents',
+              existingSop.storedFileName,
+            );
+            generatedDocument = {
+              fileName: existingSop.fileName,
+              filePath: sopPath,
+              fileSizeBytes: existingSop.fileSizeBytes || 0,
+              estimatedPages: 2,
+              downloadUrl: existingSop.downloadUrl,
+              docKind: 'OTHER',
+              docLabel: existingSop.label || 'Statement of Purpose',
+              createdAt: existingSop.createdAt,
+            };
+          } else {
+            const parsedEduCtx = parseScholarshipContextFromMessages(joinedAllText, {
+              applicantName: params.customerName || 'Scholarship Applicant',
+              email: resolvedCustomerEmail || undefined,
+              phone: resolvedCustomerPhone || undefined,
+              targetCountry: params.targetCountry || undefined,
+            });
+            const eduPkg = await buildScholarshipDocumentPackage({
+              customerId: params.customerId,
+              userUid: resolvedUidForDocs,
+              context: parsedEduCtx,
+              generateSop: true,
+              generateAcademicCv: false,
+            });
+            generatedDocument = eduPkg.sop || eduPkg.academicCv;
+          }
+        } else if (params.agentType === AgentType.VISA_AGENT) {
+          const visaDocs = platformStore
+            .getState()
+            .supportingDocuments.filter(
+              (d) =>
+                (d.userUid === resolvedUidForDocs || d.userUid === params.customerId) &&
+                d.agentType === 'VISA_AGENT',
+            );
+          const existingDossier = visaDocs.find((d) => d.docType === 'RELOCATION_DOSSIER');
+          if (existingDossier) {
+            const dossierPath = path.resolve(
+              process.cwd(),
+              'node_modules',
+              '.cache',
+              'nexora-documents',
+              existingDossier.storedFileName,
+            );
+            generatedDocument = {
+              fileName: existingDossier.fileName,
+              filePath: dossierPath,
+              fileSizeBytes: existingDossier.fileSizeBytes || 0,
+              estimatedPages: 2,
+              downloadUrl: existingDossier.downloadUrl,
+              docKind: 'OTHER',
+              docLabel: existingDossier.label || 'Relocation & Visa Pathway Dossier',
+              createdAt: existingDossier.createdAt,
+            };
+          } else {
+            const parsedRelocCtx = parseRelocationContextFromMessages(joinedAllText, {
+              applicantName: params.customerName || 'Relocation Applicant',
+              email: resolvedCustomerEmail || undefined,
+              phone: resolvedCustomerPhone || undefined,
+              destinationCountry: params.targetCountry || undefined,
+            });
+            const relocPkg = await buildRelocationDocumentPackage({
+              customerId: params.customerId,
+              userUid: resolvedUidForDocs,
+              context: parsedRelocCtx,
+              generateDossier: true,
+              generateRelocationCv: false,
+            });
+            generatedDocument = relocPkg.dossier || relocPkg.relocationCv;
+          }
+        } else {
+          const parsedCtx = parseStartupContextFromMessages(joinedAllText, {
+            founderName: params.customerName || 'Client Founder',
+            founderEmail: resolvedCustomerEmail || undefined,
+            founderPhone: resolvedCustomerPhone || undefined,
+            targetRegion: params.targetCountry,
+            websiteUrl: scrapedCustomerSites[0]?.url,
+          });
+          generatedDocument = await documentGeneratorService.generateBusinessPlanPdf({
+            companyName: parsedCtx.companyName,
+            founderName: parsedCtx.founderName,
+            founderEmail: resolvedCustomerEmail || 'Not provided',
+            founderPhone: resolvedCustomerPhone || 'Not provided',
+            websiteUrl: parsedCtx.websiteUrl || scrapedCustomerSites[0]?.url,
+            industry: parsedCtx.industry,
+            location: parsedCtx.targetRegion,
+            targetRaise: parsedCtx.targetRaise || 'Seed / Growth Capital',
+            targetPages: 10,
+          });
+        }
       } catch (docErr) {
         logger.warn({ err: docErr }, 'Autonomous PDF document generation skipped');
       }
@@ -1549,8 +1760,25 @@ export class AutonomousWorkerService {
 
     const receipts: SubmittedApplicationReceipt[] = [];
     const primarySite = params.scrapedCustomerSites[0];
+    const parsedInvestorCtx =
+      params.agentType === AgentType.INVESTOR_AGENT
+        ? parseStartupContextFromMessages(params.allContextText, {
+            founderName: params.customerName || undefined,
+            founderEmail: params.customerEmail || undefined,
+          })
+        : null;
 
-    const startupOrProjectName = primarySite?.title?.slice(0, 60) || 'Client Venture';
+    const cleanSiteTitle =
+      primarySite?.title && !/^https?:\/\//i.test(primarySite.title.trim())
+        ? primarySite.title.slice(0, 60)
+        : undefined;
+    const startupOrProjectName =
+      (parsedInvestorCtx?.companyName && parsedInvestorCtx.companyName !== 'Client Venture'
+        ? parsedInvestorCtx.companyName
+        : undefined) ||
+      cleanSiteTitle ||
+      'Client Venture';
+    const resolvedInvestorStage = parsedInvestorCtx?.fundingStage || 'Seed / Growth Stage';
 
     const formNameMatch = params.allContextText.match(
       /(?:^|\n)\s*(?:Candidate\s+Name|Full\s+Name|Applicant\s+Name|Founder\s+Name|Name)\s*:\s*([^\n|]+)/i,
@@ -1568,11 +1796,13 @@ export class AutonomousWorkerService {
     const isLinkedInOrSocialTitle = /linkedin|github|twitter|x\.com/i.test(startupOrProjectName);
     const applicantUserLabel = isGenericCustomerName
       ? startupOrProjectName
-      : params.agentType === AgentType.INVESTOR_AGENT && primarySite && !isLinkedInOrSocialTitle
+      : params.agentType === AgentType.INVESTOR_AGENT &&
+          startupOrProjectName !== 'Client Venture' &&
+          !isLinkedInOrSocialTitle
         ? `${effectiveApplicantName} (${startupOrProjectName})`
         : effectiveApplicantName;
 
-    const websiteUrl = primarySite?.url || 'https://nexora.ai';
+    const websiteUrl = parsedInvestorCtx?.websiteUrl || primarySite?.url || 'https://nexora.ai';
 
     const buildCleanProfileSummary = (): string => {
       const stripChatNoise = (s: string): string =>
@@ -1645,9 +1875,9 @@ export class AutonomousWorkerService {
 
       // 4. Synthesize a crisp professional summary from Target Role, experience years & CV skills
       const roleMatch = params.allContextText.match(
-        /(?:Target\s+(?:Job\s+)?Role|Profession|Job\s+Title)\s*:\s*([^\n|]+)/i,
+        /(?:Profession(?:\s*\/\s*(?:Target\s+)?Occupation)?|Target\s+(?:Job\s+)?Role|Occupation|Job\s+Title)\s*:\s*([^\n|]+)/i,
       );
-      const targetRole = roleMatch?.[1]?.trim() || 'Software & Technology Professional';
+      const targetRole = roleMatch?.[1]?.trim() || 'Skilled Professional';
       const yearsMatch = (cvText || params.allContextText).match(/\b(\d{1,2}\+?)\s+years?(?:\s+of)?\s+(?:professional\s+|industry\s+|hands-on\s+)?experience\b/i);
       const detectedSkills = [
         'React Native',
@@ -1988,7 +2218,7 @@ export class AutonomousWorkerService {
               sent_on_behalf_of: applicantUserLabel,
               company_name: startupOrProjectName,
               website_url: websiteUrl,
-              stage: 'Seed / Growth Stage',
+              stage: resolvedInvestorStage,
               traction_summary: effectiveProfileSummary,
               founder_contact: `${applicantUserLabel} (${contactDisplay})`,
             }
@@ -2009,7 +2239,9 @@ export class AutonomousWorkerService {
             ? `Job Application: ${target.name} — ${effectiveApplicantName}`
             : params.agentType === AgentType.EDUCATION_AGENT
               ? `Scholarship Application: ${target.name} — ${effectiveApplicantName}`
-              : `Application: ${target.name} — ${effectiveApplicantName}`);
+              : params.agentType === AgentType.VISA_AGENT
+                ? `International Relocation & Visa Sponsorship Application: ${target.name} — ${effectiveApplicantName}`
+                : `Application: ${target.name} — ${effectiveApplicantName}`);
 
       const emailBody =
         tailored?.body ||
@@ -2034,14 +2266,25 @@ export class AutonomousWorkerService {
                 '',
                 `Submitted on behalf of ${params.customerName || applicantUserLabel} via Nexora AI Autonomous Workforce.`,
               ].join('\n')
-            : [
-                `Dear ${target.name} Team,`,
-                '',
-                `Nexora AI is submitting this application package on behalf of ${applicantUserLabel}.`,
-                `Summary: ${effectiveProfileSummary}`,
-                '',
-                `Submitted on behalf of ${applicantUserLabel} via Nexora AI Autonomous Workforce.`,
-              ].join('\n'));
+            : params.agentType === AgentType.VISA_AGENT
+              ? [
+                  `Dear International Recruitment & Relocation Team at ${target.name},`,
+                  '',
+                  `Please find attached the International Relocation & Visa Pathway Dossier and supporting credentials for ${effectiveApplicantName} regarding visa-sponsored opportunities with ${target.name}.`,
+                  '',
+                  `Summary: ${effectiveProfileSummary}`,
+                  `Applicant Contact: ${contactDisplay}`,
+                  '',
+                  `Submitted on behalf of ${effectiveApplicantName} via Nexora AI Autonomous Workforce.`,
+                ].join('\n')
+              : [
+                  `Dear ${target.name} Team,`,
+                  '',
+                  `Nexora AI is submitting this application package on behalf of ${applicantUserLabel}.`,
+                  `Summary: ${effectiveProfileSummary}`,
+                  '',
+                  `Submitted on behalf of ${applicantUserLabel} via Nexora AI Autonomous Workforce.`,
+                ].join('\n'));
 
       const submissionMode = this.sessionSubmissionModes.get(params.customerId) || 'EMAIL_ONLY';
       const allowEmail = submissionMode === 'EMAIL_ONLY' || submissionMode === 'BOTH';
@@ -2242,78 +2485,209 @@ export class AutonomousWorkerService {
         const attachments: Array<{ filename: string; path?: string; content?: Buffer }> = [];
         const rawDocumentLinks: Array<{ docType: string; label: string; fileName: string; url?: string }> = [];
 
-        // Attach any user-uploaded reference documents registered in this conversation/session
-        if (customerId) {
-          const userDocs = this.sessionAttachments.get(customerId) ?? [];
-          for (const doc of userDocs) {
-            if (!attachments.some((a) => a.filename === doc.filename)) {
-              attachments.push({ filename: doc.filename, path: doc.path });
+        if (agentType === AgentType.INVESTOR_AGENT) {
+          // STRICT IP-SAFE INVESTOR ATTACHMENT POLICY:
+          // - NEVER attach CVs, Passports, IDs, Permits, or Assessment Transcripts to investor pitches!
+          // - Attach Pitch Deck when includePitchDeck !== false (default ON)
+          // - Attach Business Plan ONLY when founder explicitly opted into includeBusinessPlan === true!
+          const invPolicy = this.getSessionInvestorAttachPolicy(customerId);
+          const isBusinessPlanName = (name: string) =>
+            /business[_\s-]*plan/i.test(name);
+          const isPitchDeckName = (name: string) =>
+            /pitch[_\s-]*deck|investor[_\s-]*deck|teaser/i.test(name);
+
+          if (customerId) {
+            const resolvedUidForEmail = this.sessionUserUids.get(customerId) || customerId;
+            const invSupporting = platformStore
+              .getState()
+              .supportingDocuments.filter(
+                (d) =>
+                  (d.userUid === resolvedUidForEmail || d.userUid === customerId) &&
+                  d.agentType === 'INVESTOR_AGENT',
+              );
+
+            const pickAllowedDocs = invSupporting.filter((d) => {
+              if (d.docType === 'PITCH_DECK') return invPolicy.includePitchDeck !== false;
+              if (d.docType === 'BUSINESS_PLAN') return invPolicy.includeBusinessPlan === true;
+              return invPolicy.includeOtherInvestorDocs === true;
+            });
+
+            for (const sdoc of pickAllowedDocs) {
+              rawDocumentLinks.push({
+                docType: sdoc.docType,
+                label: sdoc.label,
+                fileName: sdoc.fileName,
+                url: sdoc.downloadUrl,
+              });
+              if (!attachments.some((a) => a.filename === sdoc.fileName)) {
+                const cachePath = path.resolve(
+                  process.cwd(),
+                  'node_modules',
+                  '.cache',
+                  'nexora-documents',
+                  sdoc.storedFileName,
+                );
+                const localBuf = await fs.readFile(cachePath).catch(() => null);
+                if (localBuf) {
+                  attachments.push({ filename: sdoc.fileName, content: localBuf });
+                } else {
+                  const remote = await downloadFromFirebaseStorage(`documents/${sdoc.storedFileName}`).catch(() => null);
+                  if (remote?.buffer) {
+                    attachments.push({ filename: sdoc.fileName, content: remote.buffer });
+                  }
+                }
+              }
+            }
+
+            // Include sessionAttachments ONLY if permitted by the founder's IP policy
+            const userDocs = this.sessionAttachments.get(customerId) ?? [];
+            for (const doc of userDocs) {
+              if (/transcript|cv|resume|passport/i.test(doc.filename)) continue;
+              if (isBusinessPlanName(doc.filename) && !invPolicy.includeBusinessPlan) continue;
+              if (isPitchDeckName(doc.filename) && !invPolicy.includePitchDeck) continue;
+              if (!isPitchDeckName(doc.filename) && !isBusinessPlanName(doc.filename) && !invPolicy.includeOtherInvestorDocs) {
+                continue;
+              }
+              if (!attachments.some((a) => a.filename === doc.filename)) {
+                attachments.push({ filename: doc.filename, path: doc.path });
+              }
             }
           }
 
-          // Attach Supporting Documents (CV, Passport, Permits, Certificates, IDs, Transcripts) from Firebase/store
-          const resolvedUidForEmail = this.sessionUserUids.get(customerId) || customerId;
-          const supportingDocs = platformStore
-            .getState()
-            .supportingDocuments.filter(
-              (d) =>
-                (d.userUid === resolvedUidForEmail || d.userUid === customerId) &&
-                (d.agentType === agentType ||
-                  /PASSPORT|ID|PERMIT|CERTIFICATE|CV|TRANSCRIPT/i.test(d.docType)),
-            );
-          for (const sdoc of supportingDocs) {
-            rawDocumentLinks.push({
-              docType: sdoc.docType,
-              label: sdoc.label,
-              fileName: sdoc.fileName,
-              url: sdoc.downloadUrl,
-            });
-            if (!attachments.some((a) => a.filename === sdoc.fileName)) {
-              const cachePath = path.resolve(
-                process.cwd(),
-                'node_modules',
-                '.cache',
-                'nexora-documents',
-                sdoc.storedFileName,
+          if (generatedDocument?.filePath && generatedDocument.fileName) {
+            const isBp =
+              generatedDocument.docKind === 'BUSINESS_PLAN' || isBusinessPlanName(generatedDocument.fileName);
+            const isDeck =
+              generatedDocument.docKind === 'PITCH_DECK' || isPitchDeckName(generatedDocument.fileName);
+            const allowedPrimary =
+              (isBp && invPolicy.includeBusinessPlan) ||
+              (isDeck && invPolicy.includePitchDeck !== false) ||
+              (!isBp && !isDeck && invPolicy.includePitchDeck !== false);
+
+            if (allowedPrimary) {
+              if (!attachments.some((a) => a.filename === generatedDocument.fileName)) {
+                attachments.push({
+                  filename: generatedDocument.fileName,
+                  path: generatedDocument.filePath,
+                });
+              }
+              const alreadyListed = rawDocumentLinks.some(
+                (d) =>
+                  (generatedDocument.downloadUrl && d.url === generatedDocument.downloadUrl) ||
+                  d.fileName.trim().toLowerCase() === generatedDocument.fileName.trim().toLowerCase(),
               );
-              const localBuf = await fs.readFile(cachePath).catch(() => null);
-              if (localBuf) {
-                attachments.push({ filename: sdoc.fileName, content: localBuf });
-              } else {
-                const remote = await downloadFromFirebaseStorage(`documents/${sdoc.storedFileName}`);
-                if (remote?.buffer) {
-                  attachments.push({ filename: sdoc.fileName, content: remote.buffer });
+              if (!alreadyListed) {
+                rawDocumentLinks.push({
+                  docType: isBp ? 'BUSINESS_PLAN' : 'PITCH_DECK',
+                  label: isBp ? 'Business Plan' : 'Investor Pitch Deck',
+                  fileName: generatedDocument.fileName,
+                  url: generatedDocument.downloadUrl,
+                });
+              }
+            }
+          }
+        } else {
+          // Non-investor agents (JOB / VISA / EDUCATION): preserve existing behavior
+          if (customerId) {
+            const userDocs = this.sessionAttachments.get(customerId) ?? [];
+            for (const doc of userDocs) {
+              if (!attachments.some((a) => a.filename === doc.filename)) {
+                attachments.push({ filename: doc.filename, path: doc.path });
+              }
+            }
+
+            const resolvedUidForEmail = this.sessionUserUids.get(customerId) || customerId;
+            const supportingDocs = platformStore
+              .getState()
+              .supportingDocuments.filter((d) => {
+                if (d.userUid !== resolvedUidForEmail && d.userUid !== customerId) return false;
+                // Strictly prevent Investor Pitch Decks & Business Plans from leaking into Job/Visa/Scholarship emails
+                if (d.agentType === 'INVESTOR_AGENT' || /PITCH_DECK|BUSINESS_PLAN/i.test(d.docType)) {
+                  return false;
+                }
+                if (agentType === AgentType.JOB_AGENT) {
+                  // Only send Employment docs + Assessment Transcripts on job applications (never passports, permits, or SOPs)
+                  return (
+                    d.agentType === 'JOB_AGENT' ||
+                    /^(?:CV|QUALIFICATION_CERTIFICATE|ASSESSMENT_TRANSCRIPT)$/i.test(d.docType)
+                  );
+                }
+                if (agentType === AgentType.EDUCATION_AGENT) {
+                  // Send Scholarship docs (SOP, Academic CV, Academic Transcript, Degree Certificate) + CV
+                  return (
+                    d.agentType === 'EDUCATION_AGENT' ||
+                    /^(?:CV|ACADEMIC_TRANSCRIPT|DEGREE_CERTIFICATE|RECOMMENDATION|MOTIVATION_LETTER|SOP)$/i.test(
+                      d.docType,
+                    )
+                  );
+                }
+                if (agentType === AgentType.VISA_AGENT) {
+                  // Send Relocation docs (Relocation Dossier, CV, Passport, Visa/Offer, Certificates) — NEVER Scholarship SOPs or Assessment Transcripts
+                  return (
+                    d.agentType === 'VISA_AGENT' ||
+                    /^(?:RELOCATION_DOSSIER|CV|PASSPORT|VISA|ID|PERMIT|QUALIFICATION_CERTIFICATE|CERTIFICATE)$/i.test(
+                      d.docType,
+                    )
+                  );
+                }
+                return (
+                  String(d.agentType) === String(agentType) ||
+                  /PASSPORT|ID|PERMIT|CERTIFICATE|CV|TRANSCRIPT/i.test(d.docType)
+                );
+              });
+            for (const sdoc of supportingDocs) {
+              rawDocumentLinks.push({
+                docType: sdoc.docType,
+                label: sdoc.label,
+                fileName: sdoc.fileName,
+                url: sdoc.downloadUrl,
+              });
+              if (!attachments.some((a) => a.filename === sdoc.fileName)) {
+                const cachePath = path.resolve(
+                  process.cwd(),
+                  'node_modules',
+                  '.cache',
+                  'nexora-documents',
+                  sdoc.storedFileName,
+                );
+                const localBuf = await fs.readFile(cachePath).catch(() => null);
+                if (localBuf) {
+                  attachments.push({ filename: sdoc.fileName, content: localBuf });
+                } else {
+                  const remote = await downloadFromFirebaseStorage(`documents/${sdoc.storedFileName}`);
+                  if (remote?.buffer) {
+                    attachments.push({ filename: sdoc.fileName, content: remote.buffer });
+                  }
                 }
               }
             }
           }
-        }
 
-        // For Job Applications, attach the candidate's CV PDF — do NOT duplicate if already in supportingDocs!
-        if (generatedDocument?.filePath && generatedDocument.fileName) {
-          if (!attachments.some((a) => a.filename === generatedDocument.fileName)) {
-            attachments.push({
-              filename: generatedDocument.fileName,
-              path: generatedDocument.filePath,
-            });
-          }
-          const alreadyListed = rawDocumentLinks.some(
-            (d) =>
-              (generatedDocument.downloadUrl && d.url === generatedDocument.downloadUrl) ||
-              d.fileName.trim().toLowerCase() === generatedDocument.fileName.trim().toLowerCase(),
-          );
-          if (!alreadyListed) {
-            rawDocumentLinks.push({
-              docType:
-                agentType === AgentType.VISA_AGENT
-                  ? 'RELOCATION_DOSSIER'
-                  : agentType === AgentType.JOB_AGENT
-                    ? 'CV'
-                    : 'PRIMARY_DOCUMENT',
-              label: agentType === AgentType.JOB_AGENT ? 'CV / Resume' : generatedDocument.fileName,
-              fileName: generatedDocument.fileName,
-              url: generatedDocument.downloadUrl,
-            });
+          if (generatedDocument?.filePath && generatedDocument.fileName) {
+            if (!attachments.some((a) => a.filename === generatedDocument.fileName)) {
+              attachments.push({
+                filename: generatedDocument.fileName,
+                path: generatedDocument.filePath,
+              });
+            }
+            const alreadyListed = rawDocumentLinks.some(
+              (d) =>
+                (generatedDocument.downloadUrl && d.url === generatedDocument.downloadUrl) ||
+                d.fileName.trim().toLowerCase() === generatedDocument.fileName.trim().toLowerCase(),
+            );
+            if (!alreadyListed) {
+              rawDocumentLinks.push({
+                docType:
+                  agentType === AgentType.VISA_AGENT
+                    ? 'RELOCATION_DOSSIER'
+                    : agentType === AgentType.JOB_AGENT
+                      ? 'CV'
+                      : 'PRIMARY_DOCUMENT',
+                label: agentType === AgentType.JOB_AGENT ? 'CV / Resume' : generatedDocument.fileName,
+                fileName: generatedDocument.fileName,
+                url: generatedDocument.downloadUrl,
+              });
+            }
           }
         }
 

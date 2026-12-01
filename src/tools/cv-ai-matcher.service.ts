@@ -358,13 +358,29 @@ export async function generateTailoredPitchesBatchWithAI(params: {
             ? 'skilled migration / work visa sponsorship application'
             : 'direct job application';
 
+    const salutationExample =
+      params.agentType === AgentType.INVESTOR_AGENT
+        ? 'Dear Investment Team at ...,'
+        : params.agentType === AgentType.EDUCATION_AGENT
+          ? 'Dear Admissions Committee at ...,'
+          : params.agentType === AgentType.VISA_AGENT
+            ? 'Dear Relocation & Mobility Team at ...,'
+            : 'Dear Hiring Team at ...,';
+
+    const agentSpecificRule =
+      params.agentType === AgentType.INVESTOR_AGENT
+        ? '- CRITICAL FOR INVESTORS: Address each VC/accelerator as "Dear Investment Team at <Firm>," or "Dear <Firm> Partners," — NEVER say "Hiring Team". Connect the startup’s traction, sector, stage, and target raise to that investor’s thesis, note that the concise Pitch Deck is attached, and offer to share the full Business Plan & data room on a follow-up call.'
+        : params.agentType === AgentType.VISA_AGENT
+          ? '- CRITICAL FOR RELOCATION & VISA SPONSORSHIP: Address each hospital, care group, school, agency, or relocation sponsor as "Dear International Recruitment Team at <Organization>," or "Dear Relocation & Sponsorship Team at <Organization>,". Connect the applicant’s exact profession (e.g. Registered Nurse, Caregiver, Teacher, Skilled Trade, Engineer), qualifications/licensing readiness (e.g. SANC/NMC, Care Certificate, SACE/QTS, Trade Test, IELTS), and nationality to that organization’s sponsorship route, noting that their Relocation & Visa Pathway Dossier and CV are attached.'
+          : '- For EACH target, reference the specific company/role AND connect 1-2 REAL achievements, past employers, or verified skills from the applicant’s CV that directly fit that target.';
+
     const prompt = `Write a sharp, human, hyper-personalized ${toneHint} for EACH target below on behalf of ${params.applicantName}.
 
-Applicant Real CV / Profile (USE ONLY REAL FACTS, PROJECTS, EMPLOYERS, AND SKILLS FROM HERE — NEVER FABRICATE ANYTHING):
+Applicant / Founder Real Profile (USE ONLY REAL FACTS, TRACTION, METRICS, AND DETAILS FROM HERE — NEVER FABRICATE ANYTHING):
 """
 ${params.cvOrProfileText.slice(0, 4200)}
 """
-Applicant Contact: ${params.applicantContact}
+Contact: ${params.applicantContact}
 
 Targets to personalize (${batch.length}):
 ${JSON.stringify(
@@ -379,17 +395,17 @@ ${JSON.stringify(
 )}
 
 Rules:
-- For EACH target, reference the specific company/role AND connect 1-2 REAL achievements, past employers, or verified skills from the applicant's CV that directly fit that target.
+${agentSpecificRule}
 - Keep each "body" concise (3-4 crisp sentences, natural human tone, no fluff, no markdown bold **, sign off with ${params.applicantName}).
-- Keep each "subject" crisp and specific (under 85 chars) including the role/opportunity and ${params.applicantName}.
-- Keep each "profileSummary" to 1-2 sentences tailored to that specific company.
+- Keep each "subject" crisp and specific (under 85 chars) tailored to that target.
+- Keep each "profileSummary" to 1-2 sentences tailored to that specific organization.
 - Return JSON ONLY:
 {
   "pitches": [
     {
       "key": "target-key",
       "subject": "Specific high-open-rate subject",
-      "body": "Dear Hiring Team at ...,\\n\\nParagraph 1...\\n\\nBest regards,\\n${params.applicantName}",
+      "body": "${salutationExample}\\n\\nParagraph 1...\\n\\nBest regards,\\n${params.applicantName}",
       "profileSummary": "1-2 sentence tailored highlight"
     }
   ]
@@ -404,9 +420,35 @@ Rules:
         typeof item.body === 'string' &&
         item.body.trim().length >= 40
       ) {
+        const matchedTarget = batch.find((t) => t.key === item.key);
+        let cleanBody =
+          params.agentType === AgentType.INVESTOR_AGENT
+            ? item.body.trim().replace(/^Dear\s+Hiring\s+Team\s+at\b/i, 'Dear Investment Team at')
+            : params.agentType === AgentType.EDUCATION_AGENT
+              ? item.body
+                  .trim()
+                  .replace(/^Dear\s+Hiring\s+Team\s+at\b/i, 'Dear Admissions & Scholarship Committee at')
+              : params.agentType === AgentType.VISA_AGENT
+                ? item.body
+                    .trim()
+                    .replace(/^Dear\s+Hiring\s+Team\s+at\b/i, 'Dear International Recruitment & Relocation Team at')
+                : item.body.trim();
+        if (
+          params.agentType === AgentType.EDUCATION_AGENT &&
+          matchedTarget &&
+          !/^(?:Dear|To\s+the)\b/i.test(cleanBody)
+        ) {
+          cleanBody = `Dear Admissions & Scholarship Committee at ${matchedTarget.name},\n\n${cleanBody}`;
+        } else if (
+          params.agentType === AgentType.VISA_AGENT &&
+          matchedTarget &&
+          !/^(?:Dear|To\s+the)\b/i.test(cleanBody)
+        ) {
+          cleanBody = `Dear International Recruitment & Relocation Team at ${matchedTarget.name},\n\n${cleanBody}`;
+        }
         result.set(item.key, {
           subject: typeof item.subject === 'string' && item.subject.trim() ? item.subject.trim() : '',
-          body: item.body.trim(),
+          body: cleanBody,
           profileSummary:
             typeof item.profileSummary === 'string' && item.profileSummary.trim()
               ? item.profileSummary.trim()

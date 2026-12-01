@@ -7,6 +7,21 @@ import { OpenClawService } from '../openclaw/openclaw.service';
 import { ExecuteAgentTurnOutput } from '../openclaw/openclaw.types';
 import { autonomousWorkerService } from '../tools/autonomous-worker.service';
 import { documentGeneratorService, type GeneratedDocumentResult } from '../tools/document-generator.service';
+import {
+  buildInvestorDocumentPackage,
+  parseStartupContextFromMessages,
+} from '../tools/investor-documents.service';
+import {
+  buildRecruitmentCvPackage,
+  buildScholarshipDocumentPackage,
+  parseCandidateContextFromMessages,
+  parseScholarshipContextFromMessages,
+} from '../tools/scholarship-and-cv-documents.service';
+import {
+  buildRelocationDocumentPackage,
+  parseRelocationContextFromMessages,
+} from '../tools/relocation-documents.service';
+import { fetchHtmlQuick, stripHtml } from '../tools/job-search-api.service';
 import { platformStore } from '../modules/platform/platform.store';
 import { logger } from '../utils/logger';
 
@@ -229,7 +244,7 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
       !/\b(?:no|not|don'?t|wait|cancel|stop|later|change|edit|modify)\b/i.test(trimmedLower);
     const isExplicitApproval =
       (isShortYes ||
-        /\b(?:approved\.?\s*please\s+generate|approve\s*(?:&|and)\s*submit|looks\s+good,?\s*(?:search\s+and\s+)?apply|confirm\s*(?:&|and)\s*submit|submit\s+the\s+applications\s+now|yes,?\s*(?:submit|apply|send)|go\s+ahead\s+and\s+(?:apply|submit|send))\b/i.test(
+        /\b(?:approved\.?\s*please\s+(?:generate|submit)|approve\s*(?:&|and)\s*submit|looks\s+good,?\s*(?:search\s+and\s+)?apply|confirm\s*(?:&|and)\s*submit|submit\s+(?:the\s+applications|my\s+investor\s+pitches)\s+now|yes,?\s*(?:submit|apply|send)|go\s+ahead\s+and\s+(?:apply|submit|send))\b/i.test(
           lower,
         )) &&
       !lower.includes("doesn't have a cv") &&
@@ -304,6 +319,335 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
 
     if (env.NODE_ENV === 'test' || this.needsReviewBeforeSubmit(context.userMessage, context)) {
       const thinkStart = Date.now();
+
+      // ==================================================================================
+      // INVESTOR_AGENT Dedicated Dual-Document Workflow (12-Slide Pitch Deck + Business Plan)
+      // - If founder uploaded a Business Plan & wants a Pitch Deck, distills their real
+      //   Business Plan content into a 12-slide investor teaser Pitch Deck PDF!
+      // - If founder requested BOTH, generates BOTH real PDFs in parallel!
+      // - Always keeps Business Plan private by default unless founder explicitly opts in.
+      // ==================================================================================
+      if (env.NODE_ENV !== 'test' && this.agentType === AgentType.INVESTOR_AGENT) {
+        const resolvedUidForInv =
+          autonomousWorkerService.getSessionUserUid(context.customerId) || context.customerId;
+        const invSupportingDocs = platformStore
+          .getState()
+          .supportingDocuments.filter(
+            (d) =>
+              (d.userUid === resolvedUidForInv || d.userUid === context.customerId) &&
+              d.agentType === 'INVESTOR_AGENT',
+          );
+        const existingBpDoc = invSupportingDocs.find((d) => d.docType === 'BUSINESS_PLAN');
+        const existingDeckDoc = invSupportingDocs.find((d) => d.docType === 'PITCH_DECK');
+
+        const msgText = context.userMessage || '';
+        const wantsInterviewFirst = /\[INTERVIEW_FIRST\]/i.test(msgText);
+        const wantsPitchDeck =
+          /\[DRAFT_PITCH_DECK\]/i.test(msgText) ||
+          /pitch\s+deck\s*:\*\*[^\n]*ai\s+to\s+draft/i.test(msgText) ||
+          /\b(?:create|draft|generate|build|make|update|revise|distill)\b[^\n]{0,55}\bpitch\s+deck\b/i.test(msgText) ||
+          /\bfrom\s+(?:my\s+|the\s+)?business\s+plan\b/i.test(msgText);
+        const wantsBusinessPlan =
+          /\[DRAFT_BUSINESS_PLAN\]/i.test(msgText) ||
+          /business\s+plan\s*:\*\*[^\n]*ai\s+to\s+draft/i.test(msgText) ||
+          /\b(?:create|draft|generate|build|make|update|revise)\b[^\n]{0,55}\bbusiness\s+plan\b/i.test(msgText);
+        const wantsBothDocs =
+          /\b(?:both|pitch\s+deck\s+and\s+business\s+plan|business\s+plan\s+and\s+pitch\s+deck)\b/i.test(msgText) &&
+          /\b(?:create|draft|generate|build|make|update|revise|drafted)\b/i.test(msgText);
+
+        const shouldGeneratePitchDeck = wantsPitchDeck || wantsBothDocs;
+        const shouldGenerateBusinessPlan = wantsBusinessPlan || wantsBothDocs;
+
+        // Fast direct generation when founder submitted the Investor form or explicitly requested Deck / Plan
+        if (!wantsInterviewFirst && (shouldGeneratePitchDeck || shouldGenerateBusinessPlan)) {
+          try {
+            const combinedHistoryText = [
+              ...(context.conversationContext || []).map((m) => m.content),
+              msgText,
+            ].join('\n');
+            const startupCtx = parseStartupContextFromMessages(combinedHistoryText, {
+              founderName: context.profile.fullName || undefined,
+              founderEmail: context.profile.email || undefined,
+              targetRegion: context.profile.targetCountries[0] || undefined,
+            });
+            if (startupCtx.websiteUrl) {
+              const scraped = await fetchHtmlQuick(startupCtx.websiteUrl, 4000).catch(() => null);
+              if (scraped?.html) {
+                startupCtx.scrapedWebsiteSummary = stripHtml(scraped.html).slice(0, 2200);
+              }
+            }
+
+            const pkg = await buildInvestorDocumentPackage({
+              customerId: context.customerId,
+              userUid: resolvedUidForInv,
+              context: startupCtx,
+              generatePitchDeck: shouldGeneratePitchDeck,
+              generateBusinessPlan: shouldGenerateBusinessPlan,
+              existingBusinessPlanDoc: existingBpDoc
+                ? { storedFileName: existingBpDoc.storedFileName, fileName: existingBpDoc.fileName }
+                : undefined,
+              existingPitchDeckDoc: existingDeckDoc
+                ? { storedFileName: existingDeckDoc.storedFileName, fileName: existingDeckDoc.fileName }
+                : undefined,
+            });
+
+            const generatedList: GeneratedDocumentResult[] = [];
+            if (pkg.pitchDeck) generatedList.push(pkg.pitchDeck);
+            if (pkg.businessPlan) generatedList.push(pkg.businessPlan);
+
+            const primaryDoc = pkg.pitchDeck || pkg.businessPlan;
+            if (primaryDoc) {
+              latestReviewedPdfBySession.set(context.sessionKey, primaryDoc);
+
+              const summaryLines: string[] = [];
+              if (pkg.pitchDeck && pkg.businessPlan) {
+                summaryLines.push(
+                  `I have created **both** investor documents for **${startupCtx.companyName}**:`,
+                  `- **12-Slide Widescreen Pitch Deck:** \`${pkg.pitchDeck.fileName}\``,
+                  `- **Comprehensive Business Plan:** \`${pkg.businessPlan.fileName}\``,
+                );
+              } else if (pkg.pitchDeck) {
+                summaryLines.push(
+                  pkg.usedUploadedBusinessPlanAsSource && existingBpDoc
+                    ? `I read your uploaded Business Plan (**${existingBpDoc.fileName}**) and distilled it into a tailored **12-Slide Investor Pitch Deck** (**${pkg.pitchDeck.fileName}**).`
+                    : `I have created your **12-Slide Investor Pitch Deck** (**${pkg.pitchDeck.fileName}**) for **${startupCtx.companyName}**.`,
+                );
+              } else if (pkg.businessPlan) {
+                summaryLines.push(
+                  pkg.usedUploadedPitchDeckAsSource && existingDeckDoc
+                    ? `I expanded your uploaded Pitch Deck (**${existingDeckDoc.fileName}**) into a comprehensive **Investor Business Plan** (**${pkg.businessPlan.fileName}**).`
+                    : `I have created your **Comprehensive Business Plan** (**${pkg.businessPlan.fileName}**) for **${startupCtx.companyName}**.`,
+                );
+              }
+
+              summaryLines.push(
+                '',
+                `Both documents are saved to your **Supporting Documents (Investments)** vault. Review any PDF below — tell me if you want edits, or click **Approve & Submit** when ready.`,
+                '',
+                `🔒 **IP Protection:** On submission, Nexora sends **only your Pitch Deck by default** (most VCs prefer a concise deck first and request the full Business Plan after an intro call). You can optionally check **"Also attach Business Plan"** in the submit dialog if you want to send both.`,
+              );
+
+              return {
+                runId: `investor-docs-${Date.now()}`,
+                sessionKey: context.sessionKey,
+                responseText: summaryLines.join('\n'),
+                tokensUsed: 0,
+                toolCallsCount: generatedList.length,
+                durationMs: Date.now() - thinkStart,
+                status: 'COMPLETED',
+                generatedDocument: primaryDoc,
+                generatedDocuments: generatedList,
+              };
+            }
+          } catch (invDocErr) {
+            logger.warn({ err: invDocErr }, 'Direct investor dual-document generation fell back to LLM turn');
+          }
+        }
+      }
+
+      // ==================================================================================
+      // EDUCATION_AGENT Dedicated Autonomous Scholarship Package Workflow (SOP + Academic CV)
+      // ==================================================================================
+      if (this.agentType === AgentType.EDUCATION_AGENT && env.NODE_ENV !== 'test') {
+        const msgLower = context.userMessage.toLowerCase();
+        const wantsInterviewFirst = /\[interview_first\]|interview me\b/i.test(msgLower);
+        const wantsSop =
+          msgLower.includes('[draft_sop]') ||
+          /\b(?:draft|create|generate|write|build)\b[^\n]{0,45}\b(?:motivation\s*letter|statement\s*of\s*purpose|sop|scholarship\s*dossier|scholarship\s*documents?)\b/i.test(
+            msgLower,
+          );
+        const wantsAcademicCv =
+          msgLower.includes('[draft_academic_cv]') ||
+          /\b(?:draft|create|generate|write|build)\b[^\n]{0,45}\b(?:academic\s*cv|cv|resume)\b/i.test(
+            msgLower,
+          );
+        const doNotDraft = msgLower.includes('[do_not_draft_new_document]');
+
+        if (!wantsInterviewFirst && !doNotDraft && (wantsSop || wantsAcademicCv)) {
+          try {
+            const resolvedUidEdu =
+              autonomousWorkerService.getSessionUserUid(context.customerId) || context.customerId;
+            const combinedEduText = [
+              ...(context.conversationContext || []).map((m) => m.content),
+              context.userMessage,
+            ].join('\n');
+            const scholarCtx = parseScholarshipContextFromMessages(combinedEduText, {
+              applicantName: context.profile.fullName || undefined,
+              email: context.profile.email || undefined,
+              targetCountry: context.profile.targetCountries[0] || undefined,
+            });
+            const pkg = await buildScholarshipDocumentPackage({
+              customerId: context.customerId,
+              userUid: resolvedUidEdu,
+              context: scholarCtx,
+              generateSop: wantsSop || !wantsAcademicCv,
+              generateAcademicCv: wantsAcademicCv,
+            });
+
+            const genList: GeneratedDocumentResult[] = [];
+            if (pkg.sop) genList.push(pkg.sop);
+            if (pkg.academicCv) genList.push(pkg.academicCv);
+            const primaryEdu = pkg.sop || pkg.academicCv;
+            if (primaryEdu) {
+              latestReviewedPdfBySession.set(context.sessionKey, primaryEdu);
+              const lines = [
+                genList.length === 2
+                  ? `I have prepared **both** scholarship documents for **${scholarCtx.applicantName}** (${scholarCtx.studyLevel} in ${scholarCtx.fieldOfStudy} — ${scholarCtx.targetCountry}):`
+                  : `I have prepared your **${primaryEdu.docLabel || 'Scholarship Document'}** for **${scholarCtx.applicantName}**:`,
+                ...(pkg.sop ? [`- **Statement of Purpose / Motivation Letter:** \`${pkg.sop.fileName}\``] : []),
+                ...(pkg.academicCv ? [`- **Academic CV:** \`${pkg.academicCv.fileName}\``] : []),
+                ...(pkg.usedUploadedTranscript
+                  ? ['', '📄 Extracted verified academic details directly from your uploaded Academic Transcript.']
+                  : []),
+                '',
+                `Both documents are saved to your **Supporting Documents (Scholarships)** vault. Open and review the PDF(s) below — tell me if you'd like any edits, or click **Approve & Submit** to apply autonomously to matched scholarships.`,
+              ];
+              return {
+                runId: `scholarship-docs-${Date.now()}`,
+                sessionKey: context.sessionKey,
+                responseText: lines.join('\n'),
+                tokensUsed: 0,
+                toolCallsCount: genList.length,
+                durationMs: Date.now() - thinkStart,
+                status: 'COMPLETED',
+                generatedDocument: primaryEdu,
+                generatedDocuments: genList,
+              };
+            }
+          } catch (eduErr) {
+            logger.warn({ err: eduErr }, 'Direct scholarship package generation fell back to LLM turn');
+          }
+        }
+      }
+
+      // ==================================================================================
+      // VISA_AGENT Dedicated Autonomous Relocation Dossier + International CV Workflow
+      // ==================================================================================
+      if (this.agentType === AgentType.VISA_AGENT && env.NODE_ENV !== 'test') {
+        const msgLower = context.userMessage.toLowerCase();
+        const wantsInterviewFirst = /\[interview_first\]|interview me\b/i.test(msgLower);
+        const doNotDraft = msgLower.includes('[do_not_draft_new_document]');
+        const wantsDossier =
+          msgLower.includes('[draft_relocation_dossier]') ||
+          /\b(?:evaluate\s+eligible\s+visa\s+pathways|relocation\s+(?:dossier|strategy|plan|package)|visa\s+pathway\s+dossier|relocate\s+abroad\s+to)\b/i.test(
+            msgLower,
+          );
+        const wantsCvDraft =
+          msgLower.includes('[draft_cv]') ||
+          /cv\s*\/\s*resume\s*:\*\*[^\n]*ai\s+to\s+draft/i.test(msgLower) ||
+          /\b(?:draft|create|generate|write|build)\b[^\n]{0,40}\b(?:my\s+)?(?:cv|resume)\b/i.test(msgLower);
+
+        if (!wantsInterviewFirst && !doNotDraft && (wantsDossier || wantsCvDraft)) {
+          try {
+            const resolvedUidVisa =
+              autonomousWorkerService.getSessionUserUid(context.customerId) || context.customerId;
+            const combinedVisaText = [
+              ...(context.conversationContext || []).map((m) => m.content),
+              context.userMessage,
+            ].join('\n');
+            const relocCtx = parseRelocationContextFromMessages(combinedVisaText, {
+              applicantName: context.profile.fullName || undefined,
+              email: context.profile.email || undefined,
+              destinationCountry: context.profile.targetCountries[0] || undefined,
+            });
+            const pkg = await buildRelocationDocumentPackage({
+              customerId: context.customerId,
+              userUid: resolvedUidVisa,
+              context: relocCtx,
+              generateDossier: wantsDossier || !wantsCvDraft,
+              generateRelocationCv: wantsCvDraft,
+            });
+
+            const genList: GeneratedDocumentResult[] = [];
+            if (pkg.dossier) genList.push(pkg.dossier);
+            if (pkg.relocationCv) genList.push(pkg.relocationCv);
+            const primaryVisaDoc = pkg.dossier || pkg.relocationCv;
+            if (primaryVisaDoc) {
+              latestReviewedPdfBySession.set(context.sessionKey, primaryVisaDoc);
+              const lines = [
+                genList.length === 2
+                  ? `I have prepared **both** international relocation documents for **${relocCtx.applicantName}** (**${relocCtx.profession}** → **${relocCtx.destinationCountry}**):`
+                  : `I have prepared your **${primaryVisaDoc.docLabel || 'Relocation & Visa Pathway Dossier'}** for **${relocCtx.applicantName}** (**${relocCtx.profession}** → **${relocCtx.destinationCountry}**):`,
+                ...(pkg.dossier ? [`- **Relocation & Visa Pathway Dossier:** \`${pkg.dossier.fileName}\``] : []),
+                ...(pkg.relocationCv ? [`- **International Relocation CV (${relocCtx.profession}):** \`${pkg.relocationCv.fileName}\``] : []),
+                ...(pkg.usedUploadedCv
+                  ? ['', '📄 Incorporated verified career details directly from your uploaded CV.']
+                  : []),
+                '',
+                `Saved to your **Supporting Documents (Relocation & Visas)** vault. Review the PDF(s) below — tell me if you want edits, or click **Approve & Submit** to autonomously apply to verified ${relocCtx.profession} international sponsors in ${relocCtx.destinationCountry}.`,
+              ];
+              return {
+                runId: `visa-docs-${Date.now()}`,
+                sessionKey: context.sessionKey,
+                responseText: lines.join('\n'),
+                tokensUsed: 0,
+                toolCallsCount: genList.length,
+                durationMs: Date.now() - thinkStart,
+                status: 'COMPLETED',
+                generatedDocument: primaryVisaDoc,
+                generatedDocuments: genList,
+              };
+            }
+          } catch (visaErr) {
+            logger.warn({ err: visaErr }, 'Direct relocation package generation fell back to LLM turn');
+          }
+        }
+      }
+
+      // ==================================================================================
+      // JOB_AGENT Dedicated Autonomous Executive CV Synthesis Workflow
+      // ==================================================================================
+      if (this.agentType === AgentType.JOB_AGENT && env.NODE_ENV !== 'test') {
+        const msgLower = context.userMessage.toLowerCase();
+        const wantsInterviewFirst = /\[interview_first\]|interview me\b/i.test(msgLower);
+        const wantsCvDraft =
+          msgLower.includes('[draft_cv]') ||
+          /\b(?:draft|create|generate|write|build|compile)\b[^\n]{0,40}\b(?:my\s+)?(?:cv|resume)\b/i.test(
+            msgLower,
+          );
+        const doNotDraft = msgLower.includes('[do_not_draft_new_document]');
+        const hasSubstantialBackground = (context.userMessage || '').trim().length >= 160;
+
+        if (!wantsInterviewFirst && !doNotDraft && wantsCvDraft && hasSubstantialBackground) {
+          try {
+            const resolvedUidJob =
+              autonomousWorkerService.getSessionUserUid(context.customerId) || context.customerId;
+            const combinedJobText = [
+              ...(context.conversationContext || []).map((m) => m.content),
+              context.userMessage,
+            ].join('\n');
+            const candCtx = parseCandidateContextFromMessages(combinedJobText, {
+              candidateName: context.profile.fullName || undefined,
+              email: context.profile.email || undefined,
+              location: context.profile.targetCountries[0] || undefined,
+            });
+            const cvPdf = await buildRecruitmentCvPackage({
+              customerId: context.customerId,
+              userUid: resolvedUidJob,
+              context: candCtx,
+            });
+            latestReviewedPdfBySession.set(context.sessionKey, cvPdf);
+            return {
+              runId: `job-cv-${Date.now()}`,
+              sessionKey: context.sessionKey,
+              responseText: [
+                `I have created your ATS-optimized **Executive CV PDF** (**${cvPdf.fileName}**) for **${candCtx.candidateName}** (${candCtx.targetRole}).`,
+                '',
+                `It is saved to your **Supporting Documents (Employment)** vault. Open and review the PDF below — let me know if you want any changes, or click **Approve & Submit Applications** to autonomously match and apply to verified hiring companies.`,
+              ].join('\n'),
+              tokensUsed: 0,
+              toolCallsCount: 1,
+              durationMs: Date.now() - thinkStart,
+              status: 'COMPLETED',
+              generatedDocument: cvPdf,
+              generatedDocuments: [cvPdf],
+            };
+          } catch (jobErr) {
+            logger.warn({ err: jobErr }, 'Direct executive CV generation fell back to LLM turn');
+          }
+        }
+      }
+
       const systemInstructions = this.buildSystemInstructions(context);
       const turnOutput = await openclawService.executeAgentTurn({
         customerId: context.customerId,
@@ -362,7 +706,7 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         [AgentType.JOB_AGENT]: ['CV'],
         [AgentType.VISA_AGENT]: ['CV', 'RELOCATION_DOSSIER'],
         [AgentType.INVESTOR_AGENT]: ['PITCH_DECK', 'BUSINESS_PLAN'],
-        [AgentType.EDUCATION_AGENT]: ['MOTIVATION_LETTER', 'SOP', 'CV'],
+        [AgentType.EDUCATION_AGENT]: ['MOTIVATION_LETTER', 'SOP', 'RECOMMENDATION', 'CV'],
       };
       const allowedPrimaryTypes = primaryDocTypesByAgent[this.agentType] || [];
       const uploadedPrimaryDocRecord =
@@ -387,6 +731,44 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         );
 
       if (userHasUploadedPrimaryDoc && !explicitlyRequestedNewDoc && uploadedPrimaryDocRecord) {
+        if (this.agentType === AgentType.INVESTOR_AGENT) {
+          const allInvDocs = platformStore
+            .getState()
+            .supportingDocuments.filter(
+              (d) =>
+                (d.userUid === resolvedUidForDoc || d.userUid === context.customerId) &&
+                d.agentType === 'INVESTOR_AGENT',
+            );
+          const pitchDoc = allInvDocs.find((d) => d.docType === 'PITCH_DECK');
+          const bpDoc = allInvDocs.find((d) => d.docType === 'BUSINESS_PLAN');
+          const preferred = pitchDoc || bpDoc || uploadedPrimaryDocRecord;
+          const existingPrimaryDoc: GeneratedDocumentResult = {
+            fileName: preferred.fileName,
+            filePath: path.resolve(
+              process.cwd(),
+              'node_modules',
+              '.cache',
+              'nexora-documents',
+              preferred.storedFileName,
+            ),
+            fileSizeBytes: preferred.fileSizeBytes || 0,
+            estimatedPages: 1,
+            downloadUrl: preferred.downloadUrl,
+            docKind: preferred.docType === 'PITCH_DECK' ? 'PITCH_DECK' : 'BUSINESS_PLAN',
+            docLabel: preferred.docType === 'PITCH_DECK' ? 'Uploaded Pitch Deck' : 'Uploaded Business Plan',
+            createdAt: preferred.createdAt,
+          };
+          latestReviewedPdfBySession.set(context.sessionKey, existingPrimaryDoc);
+          const bpOnlyNotice =
+            !pitchDoc && bpDoc
+              ? `\n\n💡 **Tip to protect your IP:** You currently have a Business Plan (**${bpDoc.fileName}**) uploaded without a separate Pitch Deck. Reply **"Create a Pitch Deck from my Business Plan"** and I will distill it into a crisp 12-slide investor teaser deck so you don't expose your full plan to cold VCs.`
+              : `\n\n🔒 **IP Protection:** When you click **Approve & Submit**, you can choose whether to send **Pitch Deck only (Recommended)** or also include your Business Plan.`;
+          return {
+            ...normalizedTurnOutput,
+            responseText: `I have your uploaded **${preferred.label}** (**${preferred.fileName}**) ready on file — no duplicate document needs to be generated. Review it below or click **Approve & Submit** to start investor outreach.${bpOnlyNotice}`,
+            generatedDocument: existingPrimaryDoc,
+          };
+        }
         const existingPrimaryDoc: GeneratedDocumentResult = {
           fileName: uploadedPrimaryDocRecord.fileName,
           filePath: path.resolve(
@@ -417,6 +799,57 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
       ) {
         try {
           latestDraftedDocBySession.set(context.sessionKey, normalizedTurnOutput.responseText);
+
+          // For INVESTOR_AGENT after an in-chat founder interview, compile BOTH real structured Pitch Deck + Business Plan PDFs!
+          if (this.agentType === AgentType.INVESTOR_AGENT) {
+            const combinedText = [
+              ...(context.conversationContext || []).map((m) => m.content),
+              context.userMessage,
+              normalizedTurnOutput.responseText,
+            ].join('\n');
+            const startupCtx = parseStartupContextFromMessages(combinedText, {
+              founderName: context.profile.fullName || undefined,
+              founderEmail: context.profile.email || undefined,
+              targetRegion: context.profile.targetCountries[0] || undefined,
+            });
+            const allInvDocs = platformStore
+              .getState()
+              .supportingDocuments.filter(
+                (d) =>
+                  (d.userUid === resolvedUidForDoc || d.userUid === context.customerId) &&
+                  d.agentType === 'INVESTOR_AGENT',
+              );
+            const existingBp = allInvDocs.find((d) => d.docType === 'BUSINESS_PLAN');
+            const pkg = await buildInvestorDocumentPackage({
+              customerId: context.customerId,
+              userUid: resolvedUidForDoc,
+              context: startupCtx,
+              generatePitchDeck: true,
+              generateBusinessPlan: !existingBp,
+              existingBusinessPlanDoc: existingBp
+                ? { storedFileName: existingBp.storedFileName, fileName: existingBp.fileName }
+                : undefined,
+            });
+            const generatedList: GeneratedDocumentResult[] = [];
+            if (pkg.pitchDeck) generatedList.push(pkg.pitchDeck);
+            if (pkg.businessPlan) generatedList.push(pkg.businessPlan);
+            const primaryDoc = pkg.pitchDeck || pkg.businessPlan;
+            if (primaryDoc) {
+              latestReviewedPdfBySession.set(context.sessionKey, primaryDoc);
+              return {
+                ...normalizedTurnOutput,
+                responseText: [
+                  `I have compiled your investor document package for **${startupCtx.companyName}**:`,
+                  ...(pkg.pitchDeck ? [`- **12-Slide Pitch Deck:** \`${pkg.pitchDeck.fileName}\``] : []),
+                  ...(pkg.businessPlan ? [`- **Comprehensive Business Plan:** \`${pkg.businessPlan.fileName}\``] : []),
+                  '',
+                  `Open and review the PDF(s) below. When ready, click **Approve & Submit** — you can choose whether to send **Pitch Deck only (Recommended)** or also attach your Business Plan.`,
+                ].join('\n'),
+                generatedDocument: primaryDoc,
+                generatedDocuments: generatedList,
+              };
+            }
+          }
 
           const generatedPdf = await documentGeneratorService.generateDeliverablePdfFromMarkdown(
             this.agentType,
@@ -485,10 +918,25 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         [AgentType.EDUCATION_AGENT]: 'matched scholarship & university admissions portals',
       };
       const actionNoun = actionNounByAgent[this.agentType] || 'matching targets';
+      let investorAttachmentNote = '';
+      if (this.agentType === AgentType.INVESTOR_AGENT) {
+        const policy = autonomousWorkerService.getSessionInvestorAttachPolicy(context.customerId);
+        if (policy.includePitchDeck && policy.includeBusinessPlan) {
+          investorAttachmentNote =
+            '📎 **Attachments Sent:** Pitch Deck + Full Business Plan (as requested).';
+        } else if (policy.includeBusinessPlan && !policy.includePitchDeck) {
+          investorAttachmentNote =
+            '📎 **Attachments Sent:** Full Business Plan only (per your selection).';
+        } else {
+          investorAttachmentNote =
+            '🔒 **IP-Safe Delivery:** Sent **Pitch Deck only** — your full Business Plan was kept private for follow-up NDA/diligence calls.';
+        }
+      }
       const lines =
         submitted.length > 0
           ? [
               `✅ **Done! I have submitted your reviewed document (\`${docName}\`) to ${submitted.length} ${actionNoun}:**`,
+              ...(investorAttachmentNote ? ['', investorAttachmentNote] : []),
               '',
               ...submitted.map(
                 (s, idx) =>

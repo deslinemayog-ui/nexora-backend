@@ -491,6 +491,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       )
       .optional(),
     attachedDocumentFileNames: z.array(z.string().min(1)).optional(),
+    investorAttachDocs: z
+      .object({
+        includePitchDeck: z.boolean().default(true),
+        includeBusinessPlan: z.boolean().default(false),
+        includeOtherInvestorDocs: z.boolean().default(false),
+      })
+      .optional(),
   });
 
     const handleWebChatMessage = async (request: any) => {
@@ -643,6 +650,19 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         preResolved.customer.id,
         chosenSubmissionMode,
       );
+      if (body.investorAttachDocs) {
+        autonomousWorkerService.registerSessionInvestorAttachPolicy(
+          preResolved.customer.id,
+          body.investorAttachDocs,
+        );
+      } else if (preferredAgent === 'INVESTOR_AGENT') {
+        // IP-safe default: send Pitch Deck only unless founder explicitly opts into attaching full Business Plan
+        autonomousWorkerService.registerSessionInvestorAttachPolicy(preResolved.customer.id, {
+          includePitchDeck: true,
+          includeBusinessPlan: false,
+          includeOtherInvestorDocs: false,
+        });
+      }
       autonomousWorkerService.registerSessionRealContact(preResolved.customer.id, {
         email: body.userEmail,
         phone: body.phoneNumber ? `+${digits}` : undefined,
@@ -735,6 +755,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
             thinkingSummary: result.thinkingSummary,
             thinkingDurationMs: result.thinkingDurationMs,
             generatedDocument: result.generatedDocument,
+            generatedDocuments: result.generatedDocuments,
             submittedApplications: result.submittedApplications,
             wallet,
             orchestration: result,
@@ -751,7 +772,10 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         bulkSubmissionJobs.set(jobId, {
           jobId,
           status: 'RUNNING',
-          phase: 'Analyzing CV & discovering verified targets...',
+          phase:
+            preferredAgent === 'INVESTOR_AGENT'
+              ? 'Matching verified VCs & preparing investor pitch outreach...'
+              : 'Analyzing profile & discovering verified targets...',
           sentCount: 0,
           totalTarget: effectiveMaxSubmissions,
           startedAt: new Date().toISOString(),

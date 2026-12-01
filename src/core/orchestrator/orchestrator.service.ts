@@ -43,8 +43,20 @@ export interface OrchestrationResult {
     fileSizeBytes: number;
     estimatedPages: number;
     downloadUrl: string;
+    docKind?: 'PITCH_DECK' | 'BUSINESS_PLAN' | 'CV' | 'OTHER';
+    docLabel?: string;
     createdAt: string;
   };
+  generatedDocuments?: Array<{
+    fileName: string;
+    filePath: string;
+    fileSizeBytes: number;
+    estimatedPages: number;
+    downloadUrl: string;
+    docKind?: 'PITCH_DECK' | 'BUSINESS_PLAN' | 'CV' | 'OTHER';
+    docLabel?: string;
+    createdAt: string;
+  }>;
   submittedApplications?: Array<{
     receiptId: string;
     targetName: string;
@@ -336,10 +348,32 @@ export class OrchestratorService {
       const detected = await this.detector.detectWithAI(effectiveText, this.openclawService, {
         hasPendingApproval: pendingApprovals.length > 0,
         activeProjectAgent:
-          activeProjectBundle?.project.assignedSpecialist ?? options?.preferredAgent,
+          options?.preferredAgent ?? activeProjectBundle?.project.assignedSpecialist,
         hasUploadedCv,
         customerId: customer.id,
       });
+
+      // When the caller explicitly pinned a specialist agent tab (e.g. Find Investors),
+      // never let incidental words inside a startup/company description hijack routing to another agent!
+      if (
+        options?.preferredAgent &&
+        detected.category !== 'APPROVAL_RESPONSE' &&
+        detected.category !== 'PROJECT_STATUS_INQUIRY'
+      ) {
+        detected.specialistAgent = options.preferredAgent;
+        const pinnedCategoryByAgent: Partial<Record<AgentType, typeof detected.category>> = {
+          [AgentType.JOB_AGENT]: 'JOB_SEARCH_AND_APPLICATION',
+          [AgentType.VISA_AGENT]: 'IMMIGRATION_AND_VISA',
+          [AgentType.INVESTOR_AGENT]: 'INVESTOR_DISCOVERY',
+          [AgentType.BUSINESS_AGENT]: 'BUSINESS_DEVELOPMENT',
+          [AgentType.EDUCATION_AGENT]: 'EDUCATION_AND_SCHOLARSHIP',
+          [AgentType.RESEARCH_AGENT]: 'GENERAL_RESEARCH',
+        };
+        const pinnedCategory = pinnedCategoryByAgent[options.preferredAgent];
+        if (pinnedCategory) {
+          detected.category = pinnedCategory;
+        }
+      }
 
       // Record inbound message in database
       const inboundRecord = await this.conversationService.recordInboundMessage({
@@ -482,7 +516,9 @@ export class OrchestratorService {
 
       // Step 6: Select Specialist Agent
       const routedAgentType =
-        activeProjectBundle?.project.assignedSpecialist ?? detected.specialistAgent;
+        options?.preferredAgent ??
+        activeProjectBundle?.project.assignedSpecialist ??
+        detected.specialistAgent;
       const specialistAgent = this.registry.getAgent(routedAgentType);
 
       // Refresh profile & memory context
@@ -599,6 +635,7 @@ export class OrchestratorService {
         thinkingSummary: executionOutput.thinkingSummary,
         thinkingDurationMs: executionOutput.thinkingDurationMs,
         generatedDocument: executionOutput.generatedDocument,
+        generatedDocuments: executionOutput.generatedDocuments,
         submittedApplications: executionOutput.submittedApplications,
       };
     } finally {

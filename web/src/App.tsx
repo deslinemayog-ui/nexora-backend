@@ -91,7 +91,17 @@ interface MessageRecord {
     downloadUrl: string;
     fileSizeBytes: number;
     estimatedPages?: number;
+    docKind?: 'PITCH_DECK' | 'BUSINESS_PLAN' | 'CV' | 'OTHER';
+    docLabel?: string;
   };
+  generatedPdfs?: Array<{
+    fileName: string;
+    downloadUrl: string;
+    fileSizeBytes: number;
+    estimatedPages?: number;
+    docKind?: 'PITCH_DECK' | 'BUSINESS_PLAN' | 'CV' | 'OTHER';
+    docLabel?: string;
+  }>;
 }
 
 interface FollowUpTask {
@@ -240,6 +250,15 @@ export const App: React.FC = () => {
   const [savedTranscripts, setSavedTranscripts] = useState<any[]>([]);
   const [portalInterviewsCount, setPortalInterviewsCount] = useState(0);
   const [selectedAttachFileNames, setSelectedAttachFileNames] = useState<string[]>([]);
+  const [investorAttachDocs, setInvestorAttachDocs] = useState<{
+    includePitchDeck: boolean;
+    includeBusinessPlan: boolean;
+    includeOtherInvestorDocs: boolean;
+  }>({
+    includePitchDeck: true,
+    includeBusinessPlan: false,
+    includeOtherInvestorDocs: false,
+  });
 
   // Conversations & Tasks State (strictly scoped to active user or guest)
   const currentStorageUidRef = useRef<string | null>(null);
@@ -258,7 +277,15 @@ export const App: React.FC = () => {
     danger?: boolean;
     showSubmissionCountPicker?: boolean;
     agentType?: string;
-    onConfirm: (selectedCount?: number, selectedMode?: 'EMAIL_ONLY' | 'FORM_ONLY' | 'BOTH') => void;
+    onConfirm: (
+      selectedCount?: number,
+      selectedMode?: 'EMAIL_ONLY' | 'FORM_ONLY' | 'BOTH',
+      investorAttachOverride?: {
+        includePitchDeck: boolean;
+        includeBusinessPlan: boolean;
+        includeOtherInvestorDocs: boolean;
+      },
+    ) => void;
   } | null>(null);
   const [submissionMode, setSubmissionMode] = useState<'EMAIL_ONLY' | 'FORM_ONLY' | 'BOTH'>('EMAIL_ONLY');
   const [pendingVerificationModal, setPendingVerificationModal] = useState<{
@@ -317,9 +344,11 @@ export const App: React.FC = () => {
     relocationPurpose: 'Skilled Work / Visa Sponsorship',
     companyName: '',
     industry: '',
-    fundingStage: 'Pre-Seed / Seed',
+    fundingStage: 'Pre-Seed',
     targetRaise: '$250,000',
+    targetRegion: 'South Africa / Global',
     websiteUrl: '',
+    traction: '',
     studyLevel: "Master's Degree",
     fieldOfStudy: '',
     draftingNotes: '',
@@ -1328,12 +1357,19 @@ export const App: React.FC = () => {
       relocationPurpose: 'Skilled Work / Visa Sponsorship',
       companyName: '',
       industry: '',
-      fundingStage: 'Pre-Seed / Seed',
+      fundingStage: 'Pre-Seed',
       targetRaise: '$250,000',
+      targetRegion: 'South Africa / Global',
       websiteUrl: '',
+      traction: '',
       studyLevel: "Master's Degree",
       fieldOfStudy: '',
       draftingNotes: '',
+    });
+    setInvestorAttachDocs({
+      includePitchDeck: true,
+      includeBusinessPlan: false,
+      includeOtherInvestorDocs: false,
     });
   };
 
@@ -1372,6 +1408,40 @@ export const App: React.FC = () => {
     if (!file) return;
     if (docKey === 'cv') {
       handleFileDrop(file);
+    }
+
+    const uploadMapping: Record<
+      string,
+      { agentType: SupportingDocItem['agentType']; docType: string; label: string }
+    > = {
+      cv: { agentType: 'JOB_AGENT', docType: 'CV', label: 'CV / Resume' },
+      pitchDeck: { agentType: 'INVESTOR_AGENT', docType: 'PITCH_DECK', label: 'Pitch Deck' },
+      businessPlan: {
+        agentType: 'INVESTOR_AGENT',
+        docType: 'BUSINESS_PLAN',
+        label: 'Business Plan / Financials',
+      },
+      passport: { agentType: 'VISA_AGENT', docType: 'PASSPORT', label: 'Passport' },
+      relocationDossier: {
+        agentType: 'VISA_AGENT',
+        docType: 'RELOCATION_DOSSIER',
+        label: 'Relocation & Visa Pathway Dossier',
+      },
+      visa: { agentType: 'VISA_AGENT', docType: 'VISA', label: 'Existing Visa / Offer Letter' },
+      transcripts: {
+        agentType: 'EDUCATION_AGENT',
+        docType: 'ACADEMIC_TRANSCRIPT',
+        label: 'Academic Transcript',
+      },
+      motivationLetter: {
+        agentType: 'EDUCATION_AGENT',
+        docType: 'RECOMMENDATION',
+        label: 'Motivation Letter / SOP',
+      },
+    };
+
+    const mapping = uploadMapping[docKey];
+    if (mapping) {
       const userId = currentUser?.uid || 'guest-user';
       const reader = new FileReader();
       reader.onload = () => {
@@ -1382,9 +1452,9 @@ export const App: React.FC = () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             userUid: userId,
-            agentType: 'JOB_AGENT',
-            docType: 'CV',
-            label: 'CV / Resume',
+            agentType: mapping.agentType,
+            docType: mapping.docType,
+            label: mapping.label,
             fileName: file.name,
             mimeType: file.type || 'application/pdf',
             contentBase64: b64,
@@ -1395,14 +1465,26 @@ export const App: React.FC = () => {
             if (j?.ok && j.data) {
               setSupportingDocs((prev) => [
                 j.data,
-                ...prev.filter((d) => !(d.agentType === 'JOB_AGENT' && d.docType === 'CV')),
+                ...prev.filter(
+                  (d) => !(d.agentType === mapping.agentType && d.docType === mapping.docType),
+                ),
               ]);
+              setPrereqDocs((prev) => ({
+                ...prev,
+                [docKey]: {
+                  fileName: j.data.fileName || file.name,
+                  fileSize: j.data.fileSizeBytes || file.size,
+                  downloadUrl: j.data.downloadUrl,
+                  draftRequested: false,
+                },
+              }));
             }
           })
           .catch(() => undefined);
       };
       reader.readAsDataURL(file);
     }
+
     setPrereqDocs((prev) => ({
       ...prev,
       [docKey]: { fileName: file.name, fileSize: file.size, draftRequested: false },
@@ -1535,18 +1617,44 @@ export const App: React.FC = () => {
         const sDocs: SupportingDocItem[] = sJson.data || [];
         setSupportingDocs(sDocs);
         const sCv = sDocs.find((d) => d.agentType === 'JOB_AGENT' && d.docType === 'CV');
+        const sPitch = sDocs.find((d) => d.agentType === 'INVESTOR_AGENT' && d.docType === 'PITCH_DECK');
+        const sPlan = sDocs.find((d) => d.agentType === 'INVESTOR_AGENT' && d.docType === 'BUSINESS_PLAN');
         if (sCv && !prereqDocs.cv?.fileName) {
           setUploadedCvFile({ name: sCv.fileName, size: sCv.fileSizeBytes || 0 });
-          setPrereqDocs((prev) => ({
-            ...prev,
-            cv: {
-              fileName: sCv.fileName,
-              fileSize: sCv.fileSizeBytes,
-              downloadUrl: sCv.downloadUrl,
-              draftRequested: false,
-            },
-          }));
         }
+        setPrereqDocs((prev) => ({
+          ...prev,
+          ...(sCv && !prev.cv?.fileName && !prev.cv?.draftRequested
+            ? {
+                cv: {
+                  fileName: sCv.fileName,
+                  fileSize: sCv.fileSizeBytes,
+                  downloadUrl: sCv.downloadUrl,
+                  draftRequested: false,
+                },
+              }
+            : {}),
+          ...(sPitch && !prev.pitchDeck?.fileName && !prev.pitchDeck?.draftRequested
+            ? {
+                pitchDeck: {
+                  fileName: sPitch.fileName,
+                  fileSize: sPitch.fileSizeBytes,
+                  downloadUrl: sPitch.downloadUrl,
+                  draftRequested: false,
+                },
+              }
+            : {}),
+          ...(sPlan && !prev.businessPlan?.fileName && !prev.businessPlan?.draftRequested
+            ? {
+                businessPlan: {
+                  fileName: sPlan.fileName,
+                  fileSize: sPlan.fileSizeBytes,
+                  downloadUrl: sPlan.downloadUrl,
+                  draftRequested: false,
+                },
+              }
+            : {}),
+        }));
       }
       if (tJson?.ok) setSavedTranscripts(tJson.data || []);
     });
@@ -1635,6 +1743,160 @@ export const App: React.FC = () => {
             : activePrereqTask === 'employment'
               ? 'JOB_AGENT'
               : activeConversation?.agentType || 'JOB_AGENT';
+
+    // Dedicated IP-Safe Investor Attachment Controls — NEVER show Assessment Transcripts or Assignments for Investor pitches!
+    if (activeAgent === 'INVESTOR_AGENT') {
+      const savedPitchDeck = supportingDocs.find(
+        (d) => d.agentType === 'INVESTOR_AGENT' && d.docType === 'PITCH_DECK',
+      );
+      const savedBusinessPlan = supportingDocs.find(
+        (d) => d.agentType === 'INVESTOR_AGENT' && d.docType === 'BUSINESS_PLAN',
+      );
+      const otherInvestorDocs = supportingDocs.filter(
+        (d) =>
+          d.agentType === 'INVESTOR_AGENT' &&
+          d.docType !== 'PITCH_DECK' &&
+          d.docType !== 'BUSINESS_PLAN',
+      );
+      const pitchDeckLabelName = prereqDocs.pitchDeck?.fileName || savedPitchDeck?.fileName;
+      const businessPlanLabelName =
+        prereqDocs.businessPlan?.fileName || savedBusinessPlan?.fileName;
+
+      return (
+        <div
+          style={{
+            padding: compact ? '10px 12px' : '12px',
+            borderRadius: '10px',
+            background: '#171717',
+            border: '1px solid #2e2e2e',
+            marginBottom: compact ? '12px' : undefined,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <span className="text-xs font-bold text-white">
+              🔒 Investor Outreach Attachments (IP Protection)
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowSupportingDocsModal(true)}
+              className="text-[11px] text-cyan-400 underline"
+              style={{ background: 'transparent', border: 'none', cursor: 'pointer' }}
+            >
+              + Manage Docs
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-400" style={{ lineHeight: 1.45, marginBottom: '10px' }}>
+            Most VCs only review a concise <strong>Pitch Deck</strong> on first contact. Keep your full Business Plan private until an investor requests due diligence.
+          </p>
+          <div className="flex flex-col gap-2">
+            <label
+              className="flex items-start gap-2 text-xs text-emerald-300"
+              style={{ cursor: 'pointer' }}
+            >
+              <input
+                type="checkbox"
+                checked={investorAttachDocs.includePitchDeck}
+                onChange={(e) =>
+                  setInvestorAttachDocs((prev) => ({
+                    ...prev,
+                    includePitchDeck: e.target.checked,
+                  }))
+                }
+                style={{ marginTop: '2px' }}
+              />
+              <span style={{ lineHeight: 1.35 }}>
+                <strong>Attach Pitch Deck</strong>{' '}
+                <span className="text-[10.5px] text-emerald-400/90">(Recommended — IP-Safe Teaser)</span>
+                {pitchDeckLabelName && (
+                  <span className="block text-[10.5px] text-slate-400">
+                    📎 {pitchDeckLabelName}
+                  </span>
+                )}
+              </span>
+            </label>
+
+            <label
+              className="flex items-start gap-2 text-xs text-slate-200"
+              style={{ cursor: 'pointer' }}
+            >
+              <input
+                type="checkbox"
+                checked={investorAttachDocs.includeBusinessPlan}
+                onChange={(e) =>
+                  setInvestorAttachDocs((prev) => ({
+                    ...prev,
+                    includeBusinessPlan: e.target.checked,
+                  }))
+                }
+                style={{ marginTop: '2px' }}
+              />
+              <span style={{ lineHeight: 1.35 }}>
+                <strong>Also attach Full Business Plan</strong>{' '}
+                <span className="text-[10.5px] text-amber-300">(Optional — exposes full strategy &amp; financials)</span>
+                {businessPlanLabelName && (
+                  <span className="block text-[10.5px] text-slate-400">
+                    📎 {businessPlanLabelName}
+                  </span>
+                )}
+              </span>
+            </label>
+
+            {otherInvestorDocs.length > 0 && (
+              <label
+                className="flex items-start gap-2 text-xs text-slate-300"
+                style={{ cursor: 'pointer' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={investorAttachDocs.includeOtherInvestorDocs}
+                  onChange={(e) =>
+                    setInvestorAttachDocs((prev) => ({
+                      ...prev,
+                      includeOtherInvestorDocs: e.target.checked,
+                    }))
+                  }
+                  style={{ marginTop: '2px' }}
+                />
+                <span style={{ lineHeight: 1.35 }}>
+                  Attach Company Registration / Other Investor Docs ({otherInvestorDocs.length})
+                </span>
+              </label>
+            )}
+          </div>
+
+          <div
+            style={{
+              marginTop: '9px',
+              padding: '7px 10px',
+              borderRadius: '8px',
+              fontSize: '11px',
+              lineHeight: 1.4,
+              background: !investorAttachDocs.includePitchDeck && !investorAttachDocs.includeBusinessPlan
+                ? 'rgba(239, 68, 68, 0.14)'
+                : investorAttachDocs.includeBusinessPlan
+                  ? 'rgba(245, 158, 11, 0.12)'
+                  : 'rgba(16, 185, 129, 0.12)',
+              border: !investorAttachDocs.includePitchDeck && !investorAttachDocs.includeBusinessPlan
+                ? '1px solid rgba(239, 68, 68, 0.35)'
+                : investorAttachDocs.includeBusinessPlan
+                  ? '1px solid rgba(245, 158, 11, 0.35)'
+                  : '1px solid rgba(16, 185, 129, 0.35)',
+              color: !investorAttachDocs.includePitchDeck && !investorAttachDocs.includeBusinessPlan
+                ? '#fca5a5'
+                : investorAttachDocs.includeBusinessPlan
+                  ? '#fde68a'
+                  : '#a7f3d0',
+            }}
+          >
+            {!investorAttachDocs.includePitchDeck && !investorAttachDocs.includeBusinessPlan
+              ? '⚠️ Select at least one document (Pitch Deck recommended) before submitting to investors.'
+              : investorAttachDocs.includeBusinessPlan
+                ? '📎 Full Package Selected: Both your Pitch Deck and Full Business Plan will be sent to matched investors.'
+                : '🔒 IP-Safe Mode Active: Only your Pitch Deck will be emailed to investors — your full Business Plan stays private.'}
+          </div>
+        </div>
+      );
+    }
 
     const activeCvName = prereqDocs.cv?.fileName || uploadedCvFile?.name || previewPdfDoc?.fileName;
     const sortedSupporting = [...supportingDocs]
@@ -1908,7 +2170,11 @@ export const App: React.FC = () => {
       const hasCv = Boolean((prereqDocs.cv?.fileName || uploadedCvFile?.name) && !prereqDocs.cv?.draftRequested);
       const needsCvDraft = prereqDocs.cv?.draftRequested || (!prereqDocs.cv?.fileName && !uploadedCvFile);
       const cvName = prereqDocs.cv?.fileName || uploadedCvFile?.name;
+      const empMarkers: string[] = [];
+      if (interviewInChat) empMarkers.push('[INTERVIEW_FIRST]');
+      if (needsCvDraft && !interviewInChat) empMarkers.push('[DRAFT_CV]');
       prompt = [
+        empMarkers.join(' '),
         `${dossier.fullName} wants help applying for a job (${candidateRole || 'Target Role'} in ${candidateLocation || 'Remote / International'}).`,
         `Contact: Email ${dossier.email}, Phone ${dossier.phone}.`,
         cvName && !prereqDocs.cv?.draftRequested
@@ -1918,63 +2184,108 @@ export const App: React.FC = () => {
         prereqFields.draftingNotes ? `Candidate Background & Info:\n${prereqFields.draftingNotes}` : '',
         hasCv
           ? existingDocInstruction('Resume / CV', cvName)
-          : needsCvDraft
+          : interviewInChat
             ? `I do not have a CV ready yet. Please interview me step-by-step about what I do, my work experience, skills, and education so we can build a professional CV PDF for my review before submitting.`
-            : `Please review my uploaded CV and prepare matching applications for my approval.`,
+            : needsCvDraft
+              ? `Please draft a clean, ATS-optimized Executive CV PDF from my background details for my review before submitting applications.`
+              : `Please review my uploaded CV and prepare matching applications for my approval.`,
       ]
         .filter(Boolean)
         .join('\n');
     } else if (activePrereqTask === 'relocate') {
-      const hasRelocDoc = Boolean(
-        (prereqDocs.passport?.fileName || prereqDocs.cv?.fileName || uploadedCvFile?.name) &&
-        !prereqDocs.passport?.draftRequested &&
-        !prereqDocs.cv?.draftRequested,
-      );
-      const relocDocName = prereqDocs.passport?.fileName || prereqDocs.cv?.fileName || uploadedCvFile?.name;
+      const wantDossier =
+        Boolean(prereqDocs.relocationDossier?.draftRequested) || !prereqDocs.relocationDossier?.fileName;
+      const wantRelocCv = Boolean(prereqDocs.cv?.draftRequested);
+      const relocMarkers: string[] = [];
+      if (interviewInChat) relocMarkers.push('[INTERVIEW_FIRST]');
+      if (wantDossier && !interviewInChat) relocMarkers.push('[DRAFT_RELOCATION_DOSSIER]');
+      if (wantRelocCv && !interviewInChat) relocMarkers.push('[DRAFT_CV]');
+      const cvName = prereqDocs.cv?.fileName || uploadedCvFile?.name;
       prompt = [
-        `${dossier.fullName} wants to relocate abroad to **${candidateLocation || 'Destination Country'}** (Nationality: ${prereqFields.nationality || 'Not specified'}, Purpose: ${prereqFields.relocationPurpose}).`,
+        relocMarkers.join(' '),
+        `${dossier.fullName} wants to relocate abroad to **${candidateLocation || 'United Kingdom'}** as a **${candidateRole || 'Skilled Professional'}** (Nationality: ${prereqFields.nationality || 'Not specified'}, Purpose: ${prereqFields.relocationPurpose}).`,
+        `- **Profession / Target Occupation:** ${candidateRole || 'Skilled Professional'}`,
         `Contact: Email ${dossier.email}, Phone ${dossier.phone}.`,
+        formatDocStatus('Relocation & Visa Pathway Dossier', 'relocationDossier'),
         formatDocStatus('Passport', 'passport'),
-        formatDocStatus('CV / Resume', 'cv'),
+        cvName && !prereqDocs.cv?.draftRequested
+          ? `- **CV / Resume:** 📎 \`${cvName}\` (Uploaded)`
+          : formatDocStatus('CV / Resume', 'cv'),
         formatDocStatus('Existing Visa / Offer Letter', 'visa'),
         prereqFields.draftingNotes ? `Additional Relocation / Qualification Info:\n${prereqFields.draftingNotes}` : '',
-        hasRelocDoc
-          ? existingDocInstruction('Relocation Documents', relocDocName)
-          : `Please evaluate eligible visa pathways, list any missing document checklists, draft any requested documents for review, and wait for my approval before submitting anything.`,
+        interviewInChat
+          ? `Please interview me step-by-step about my profession, qualifications, licensing status, and target country so we can build a tailored Relocation & Visa Pathway Dossier PDF before applying to international sponsors.`
+          : `Please evaluate eligible visa pathways for my occupation, compile my tailored Relocation & Visa Pathway Dossier PDF${wantRelocCv ? ' and International CV PDF' : ''} for review, and wait for my approval before applying to matched international sponsors.`,
       ]
         .filter(Boolean)
         .join('\n');
     } else if (activePrereqTask === 'investors') {
-      const hasInvestorDoc = Boolean(
-        (prereqDocs.businessPlan?.fileName || prereqDocs.pitchDeck?.fileName) &&
-        !prereqDocs.businessPlan?.draftRequested &&
-        !prereqDocs.pitchDeck?.draftRequested,
+      const wantPitchDeck = Boolean(prereqDocs.pitchDeck?.draftRequested);
+      const wantBusinessPlan = Boolean(prereqDocs.businessPlan?.draftRequested);
+      const hasUploadedBP = Boolean(
+        prereqDocs.businessPlan?.fileName && !prereqDocs.businessPlan?.draftRequested,
       );
-      const investorDocName = prereqDocs.pitchDeck?.fileName || prereqDocs.businessPlan?.fileName;
-      const needsPlanDraft = prereqDocs.businessPlan?.draftRequested || prereqDocs.pitchDeck?.draftRequested;
+      const hasUploadedDeck = Boolean(
+        prereqDocs.pitchDeck?.fileName && !prereqDocs.pitchDeck?.draftRequested,
+      );
+      const needsAnyDraft = wantPitchDeck || wantBusinessPlan;
+      const markers: string[] = [];
+      if (interviewInChat) markers.push('[INTERVIEW_FIRST]');
+      if (wantPitchDeck) markers.push('[DRAFT_PITCH_DECK]');
+      if (wantBusinessPlan) markers.push('[DRAFT_BUSINESS_PLAN]');
+      if (!needsAnyDraft && !interviewInChat && (hasUploadedDeck || hasUploadedBP)) {
+        markers.push('[DO_NOT_DRAFT_NEW_DOCUMENT]');
+      }
+
+      const attachPreferenceLine = investorAttachDocs.includeBusinessPlan
+        ? 'Outreach Attachment Preference: Attach Pitch Deck + Full Business Plan.'
+        : 'Outreach Attachment Preference: IP-Safe Mode — send Pitch Deck only (keep full Business Plan private).';
+
+      const investorDirective = interviewInChat
+        ? `Please interview me step-by-step about my startup (problem, solution, market, traction, revenue model, team, and use of funds), then generate my ${wantPitchDeck && wantBusinessPlan ? '12-slide Pitch Deck PDF AND Comprehensive Business Plan PDF' : wantPitchDeck ? '12-slide Pitch Deck PDF' : wantBusinessPlan ? 'Comprehensive Business Plan PDF' : '12-slide Pitch Deck PDF & Business Plan PDF'} for my review before contacting any investors.`
+        : hasUploadedBP && wantPitchDeck
+          ? `I uploaded my existing Business Plan (\`${prereqDocs.businessPlan?.fileName}\`). Please read its contents and distill it into an investor-ready 12-slide Pitch Deck PDF${wantBusinessPlan ? ' (plus an updated Business Plan PDF)' : ''} for my review — keeping sensitive IP out of the teaser deck.`
+          : needsAnyDraft
+            ? `Please generate my ${wantPitchDeck && wantBusinessPlan ? '12-slide Widescreen Pitch Deck PDF AND Comprehensive Investor Business Plan PDF' : wantPitchDeck ? '12-slide Widescreen Pitch Deck PDF' : 'Comprehensive Investor Business Plan PDF'} for my review before emailing any investors.`
+            : hasUploadedDeck
+              ? existingDocInstruction('Pitch Deck', prereqDocs.pitchDeck?.fileName)
+              : hasUploadedBP
+                ? `I uploaded my existing Business Plan (\`${prereqDocs.businessPlan?.fileName}\`). Please acknowledge it and let me know if I should distill a 12-slide Pitch Deck from it (recommended to protect my full IP) or submit as-is.`
+                : `[DRAFT_PITCH_DECK]\n[DRAFT_BUSINESS_PLAN]\nPlease generate both an investor-ready 12-slide Pitch Deck PDF and a Comprehensive Business Plan PDF from my startup details for my review before submitting to investors.`;
+
       prompt = [
-        `${dossier.fullName} is seeking investors for **${prereqFields.companyName || 'Startup Venture'}** (Industry: ${prereqFields.industry || 'Tech'}, Stage: ${prereqFields.fundingStage}, Target Raise: ${prereqFields.targetRaise}).`,
+        markers.join(' '),
+        `${dossier.fullName} is seeking investors for **${prereqFields.companyName || 'Startup Venture'}** (Industry: ${prereqFields.industry || 'Tech'}, Stage: ${prereqFields.fundingStage || 'Pre-Seed'}, Target Raise: ${prereqFields.targetRaise || '$250,000'}).`,
+        `Target Investor Region: ${prereqFields.targetRegion || 'South Africa / Global'}`,
         `Contact: Email ${dossier.email}, Phone ${dossier.phone}${prereqFields.websiteUrl ? `, Website: ${prereqFields.websiteUrl}` : ''}.`,
-        formatDocStatus('Business Plan', 'businessPlan'),
+        prereqFields.traction ? `Current Traction / Metrics: ${prereqFields.traction}` : '',
         formatDocStatus('Pitch Deck', 'pitchDeck'),
+        formatDocStatus('Business Plan', 'businessPlan'),
+        attachPreferenceLine,
         prereqFields.draftingNotes ? `Startup & Business Plan Details:\n${prereqFields.draftingNotes}` : '',
-        hasInvestorDoc
-          ? existingDocInstruction('Business Plan / Pitch Deck', investorDocName)
-          : needsPlanDraft
-            ? `I do not have a business plan / pitch deck ready yet. Please interview me to gather any missing startup details, then draft the Business Plan & Pitch for my review before emailing investors.`
-            : `Please prepare investor matching and introductory pitch drafts for my review before sending.`,
+        investorDirective,
       ]
         .filter(Boolean)
         .join('\n');
     } else {
+      const wantSop = Boolean(prereqDocs.motivationLetter?.draftRequested);
+      const wantAcademicCv = Boolean(prereqDocs.cv?.draftRequested);
       const hasScholarDoc = Boolean(
         (prereqDocs.transcripts?.fileName || prereqDocs.motivationLetter?.fileName || prereqDocs.cv?.fileName || uploadedCvFile?.name) &&
-        !prereqDocs.motivationLetter?.draftRequested &&
-        !prereqDocs.cv?.draftRequested,
+        !wantSop &&
+        !wantAcademicCv,
       );
       const scholarDocName =
         prereqDocs.motivationLetter?.fileName || prereqDocs.transcripts?.fileName || prereqDocs.cv?.fileName || uploadedCvFile?.name;
+      const eduMarkers: string[] = [];
+      if (interviewInChat) eduMarkers.push('[INTERVIEW_FIRST]');
+      if (wantSop) eduMarkers.push('[DRAFT_SOP]');
+      if (wantAcademicCv) eduMarkers.push('[DRAFT_ACADEMIC_CV]');
+      if (!wantSop && !wantAcademicCv && !hasScholarDoc && !interviewInChat) {
+        eduMarkers.push('[DRAFT_SOP]', '[DRAFT_ACADEMIC_CV]');
+      }
       prompt = [
+        eduMarkers.join(' '),
         `${dossier.fullName} is applying for scholarships (Nationality: ${prereqFields.nationality || 'Not specified'}, Study Level: ${prereqFields.studyLevel}, Field: ${prereqFields.fieldOfStudy || 'Tech / Business'}, Target Country: ${candidateLocation || 'International'}).`,
         `Contact: Email ${dossier.email}, Phone ${dossier.phone}.`,
         formatDocStatus('Academic Transcripts / Certificates', 'transcripts'),
@@ -1983,7 +2294,9 @@ export const App: React.FC = () => {
         prereqFields.draftingNotes ? `Academic Background, Achievements & Goals:\n${prereqFields.draftingNotes}` : '',
         hasScholarDoc
           ? existingDocInstruction('Academic / Scholarship Documents', scholarDocName)
-          : `Please interview me for any missing academic/goal details so you can draft my Motivation Letter / Academic CV and shortlist eligible scholarships for my review before submitting.`,
+          : interviewInChat
+            ? `Please interview me for any missing academic/goal details so you can draft my Motivation Letter / Academic CV and shortlist eligible scholarships for my review before submitting.`
+            : `Please generate my Statement of Purpose / Motivation Letter PDF${wantAcademicCv || !hasScholarDoc ? ' and Academic CV PDF' : ''} from my academic profile for my review before applying to matched scholarships.`,
       ]
         .filter(Boolean)
         .join('\n');
@@ -2155,6 +2468,11 @@ export const App: React.FC = () => {
     agentOverride?: string,
     maxSubmissionsOverride?: number,
     submissionModeOverride?: 'EMAIL_ONLY' | 'FORM_ONLY' | 'BOTH',
+    investorAttachOverride?: {
+      includePitchDeck: boolean;
+      includeBusinessPlan: boolean;
+      includeOtherInvestorDocs: boolean;
+    },
   ) => {
     const activeAttachments = textToSend ? [] : chatAttachments;
     const rawContent = textToSend || inputText;
@@ -2240,6 +2558,22 @@ export const App: React.FC = () => {
 
       const effectiveAgent = agentOverride || activeConversation?.agentType;
       const matchedCatalogAgent = agentCatalog.find((a) => a.agentType === effectiveAgent);
+      const effectiveInvestorPolicy = investorAttachOverride ?? investorAttachDocs;
+
+      // Never pass Assessment Transcripts or non-investor supporting docs when pitching investors
+      const transcriptFileNames = new Set(
+        savedTranscripts.map((t) => t.pdfFileName).filter(Boolean),
+      );
+      const filteredAttachFileNames =
+        effectiveAgent === 'INVESTOR_AGENT'
+          ? selectedAttachFileNames.filter((name) => {
+              if (transcriptFileNames.has(name)) return false;
+              const matchDoc = supportingDocs.find(
+                (d) => d.storedFileName === name || d.fileName === name,
+              );
+              return Boolean(matchDoc && matchDoc.agentType === 'INVESTOR_AGENT');
+            })
+          : selectedAttachFileNames;
 
       const res = await apiFetch('/api/v1/webchat/message', {
         method: 'POST',
@@ -2267,7 +2601,9 @@ export const App: React.FC = () => {
               }))
               : undefined,
           attachedDocumentFileNames:
-            selectedAttachFileNames.length > 0 ? selectedAttachFileNames : undefined,
+            filteredAttachFileNames.length > 0 ? filteredAttachFileNames : undefined,
+          investorAttachDocs:
+            effectiveAgent === 'INVESTOR_AGENT' ? effectiveInvestorPolicy : undefined,
         }),
       });
 
@@ -2370,6 +2706,17 @@ export const App: React.FC = () => {
 
         const generatedDoc =
           json.data?.generatedDocument || json.data?.orchestration?.generatedDocument;
+        const generatedDocsRaw: Array<{
+          fileName: string;
+          downloadUrl: string;
+          fileSizeBytes: number;
+          estimatedPages?: number;
+          docKind?: 'PITCH_DECK' | 'BUSINESS_PLAN' | 'CV' | 'OTHER';
+          docLabel?: string;
+        }> =
+          json.data?.generatedDocuments ||
+          json.data?.orchestration?.generatedDocuments ||
+          (generatedDoc ? [generatedDoc] : []);
         if (json.data?.wallet?.remainingBalanceDollars) {
           setWalletBalanceDollars(json.data.wallet.remainingBalanceDollars);
         } else if (json.data?.wallet?.balanceDollars) {
@@ -2471,6 +2818,14 @@ export const App: React.FC = () => {
             assistantText,
           );
 
+        const suggestsDistillPitchDeck =
+          routedAgent === 'INVESTOR_AGENT' &&
+          !isSubmissionCompleted &&
+          !hasGeneratedReviewPdf &&
+          /(?:create|build|distill|generate)[^\n]{0,60}pitch\s*deck[^\n]{0,60}business\s*plan/i.test(
+            assistantText,
+          );
+
         const actionsForMsg: Array<{ label: string; action: string; primary?: boolean }> | undefined =
           hasCompiledCv
             ? isCandidateModalComplete
@@ -2481,16 +2836,47 @@ export const App: React.FC = () => {
               : [
                 { label: '📋 Complete Candidate Info Modal to Submit', action: 'open_dossier', primary: true },
               ]
-            : hasReviewableDeliverable
-              ? [{ label: '✅ Approve & Submit', action: 'approve_submit', primary: true }]
-              : asksForPrerequisites && matchedPrereqKey
-                ? [{ label: prereqLabelByKey[matchedPrereqKey] || '📋 Open Prerequisites Form', action: `open_prereq:${matchedPrereqKey}`, primary: true }]
-                : undefined;
+            : suggestsDistillPitchDeck
+              ? [
+                {
+                  label: '✨ Create 12-Slide Pitch Deck from Business Plan',
+                  action: 'distill_pitch_deck',
+                  primary: true,
+                },
+                { label: '✅ Approve & Submit to Investors', action: 'approve_submit' },
+              ]
+              : hasReviewableDeliverable
+                ? [
+                  {
+                    label:
+                      routedAgent === 'INVESTOR_AGENT'
+                        ? '✅ Approve & Submit to Investors'
+                        : '✅ Approve & Submit',
+                    action: 'approve_submit',
+                    primary: true,
+                  },
+                ]
+                : asksForPrerequisites && matchedPrereqKey
+                  ? [{ label: prereqLabelByKey[matchedPrereqKey] || '📋 Open Prerequisites Form', action: `open_prereq:${matchedPrereqKey}`, primary: true }]
+                  : undefined;
 
         const thinkingRaw =
           json.data?.thinkingSummary || json.data?.orchestration?.thinkingSummary;
         const thinkingMs =
           json.data?.thinkingDurationMs || json.data?.orchestration?.thinkingDurationMs;
+
+        const normalizedGeneratedPdfs = !isSubmissionCompleted
+          ? generatedDocsRaw
+              .filter((d) => Boolean(d?.fileName && d?.downloadUrl))
+              .map((d) => ({
+                fileName: d.fileName,
+                downloadUrl: d.downloadUrl,
+                fileSizeBytes: d.fileSizeBytes,
+                estimatedPages: d.estimatedPages,
+                docKind: d.docKind,
+                docLabel: d.docLabel,
+              }))
+          : [];
 
         const assistantMessage: MessageRecord = {
           id: `msg-${Date.now() + 1}`,
@@ -2510,44 +2896,77 @@ export const App: React.FC = () => {
                 downloadUrl: generatedDoc.downloadUrl,
                 fileSizeBytes: generatedDoc.fileSizeBytes,
                 estimatedPages: generatedDoc.estimatedPages,
+                docKind: generatedDoc.docKind,
+                docLabel: generatedDoc.docLabel,
               }
               : undefined,
+          generatedPdfs:
+            normalizedGeneratedPdfs.length > 0 ? normalizedGeneratedPdfs : undefined,
         };
 
         setMessages((prev) => [...prev, assistantMessage]);
 
-        if (generatedDoc) {
-          setConversations((prev) =>
-            prev.map((c) =>
-              c.id === currentConvId
-                ? {
-                  ...c,
-                  generatedPdf: {
-                    fileName: generatedDoc.fileName,
-                    downloadUrl: generatedDoc.downloadUrl,
-                    fileSizeBytes: generatedDoc.fileSizeBytes,
-                    pages: generatedDoc.estimatedPages || 1,
-                  },
-                }
-                : c,
-            ),
-          );
-          if (
-            generatedDoc.fileName?.toLowerCase().includes('cv') ||
-            generatedDoc.fileName?.toLowerCase().includes('resume')
-          ) {
-            setUploadedCvFile({
-              name: generatedDoc.fileName,
-              size: generatedDoc.fileSizeBytes || 0,
-            });
-            setPrereqDocs((prev) => ({
-              ...prev,
-              cv: {
-                fileName: generatedDoc.fileName,
-                fileSize: generatedDoc.fileSizeBytes,
-                draftRequested: false,
-              },
-            }));
+        if (generatedDoc || normalizedGeneratedPdfs.length > 0) {
+          const primaryDoc = generatedDoc || normalizedGeneratedPdfs[0];
+          if (primaryDoc) {
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === currentConvId
+                  ? {
+                    ...c,
+                    generatedPdf: {
+                      fileName: primaryDoc.fileName,
+                      downloadUrl: primaryDoc.downloadUrl,
+                      fileSizeBytes: primaryDoc.fileSizeBytes,
+                      pages: primaryDoc.estimatedPages || 1,
+                    },
+                  }
+                  : c,
+              ),
+            );
+          }
+
+          const allDocs = normalizedGeneratedPdfs.length > 0 ? normalizedGeneratedPdfs : primaryDoc ? [primaryDoc] : [];
+          for (const d of allDocs) {
+            const lowerName = (d.fileName || '').toLowerCase();
+            if (lowerName.includes('cv') || lowerName.includes('resume')) {
+              setUploadedCvFile({
+                name: d.fileName,
+                size: d.fileSizeBytes || 0,
+              });
+              setPrereqDocs((prev) => ({
+                ...prev,
+                cv: {
+                  fileName: d.fileName,
+                  fileSize: d.fileSizeBytes,
+                  downloadUrl: d.downloadUrl,
+                  draftRequested: false,
+                },
+              }));
+            } else if (d.docKind === 'PITCH_DECK' || lowerName.includes('pitch_deck')) {
+              setPrereqDocs((prev) => ({
+                ...prev,
+                pitchDeck: {
+                  fileName: d.fileName,
+                  fileSize: d.fileSizeBytes,
+                  downloadUrl: d.downloadUrl,
+                  draftRequested: false,
+                },
+              }));
+            } else if (d.docKind === 'BUSINESS_PLAN' || lowerName.includes('business_plan')) {
+              setPrereqDocs((prev) => ({
+                ...prev,
+                businessPlan: {
+                  fileName: d.fileName,
+                  fileSize: d.fileSizeBytes,
+                  downloadUrl: d.downloadUrl,
+                  draftRequested: false,
+                },
+              }));
+            }
+          }
+          if (allDocs.some((d) => d.docKind === 'PITCH_DECK' || d.docKind === 'BUSINESS_PLAN')) {
+            setAssignmentsRefreshKey((k) => k + 1);
           }
         }
 
@@ -3942,46 +4361,89 @@ export const App: React.FC = () => {
                         }}
                       />
 
-                      {/* Generated PDF Review Card (e.g. Compiled CV PDF) */}
-                      {msg.generatedPdf && (
-                        <div className="pdf-review-card">
-                          <div className="pdf-review-card-info">
-                            <FileText className="w-5 h-5 text-cyan-400 shrink-0" />
-                            <div style={{ minWidth: 0, flex: 1 }}>
-                              <div className="pdf-review-card-name" title={msg.generatedPdf.fileName}>
-                                {msg.generatedPdf.fileName}
-                              </div>
-                              <div style={{ fontSize: '11px', color: '#94a3b8' }}>
-                                PDF • {(msg.generatedPdf.fileSizeBytes / 1024).toFixed(1)} KB • Ready to review
-                              </div>
-                            </div>
+                      {/* Generated PDF Review Cards (supports single CV PDF OR dual Pitch Deck + Business Plan PDFs) */}
+                      {(() => {
+                        const pdfList =
+                          msg.generatedPdfs && msg.generatedPdfs.length > 0
+                            ? msg.generatedPdfs
+                            : msg.generatedPdf
+                              ? [msg.generatedPdf]
+                              : [];
+                        if (pdfList.length === 0) return null;
+                        return (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
+                            {pdfList.map((pdfItem, pdfIdx) => {
+                              const isPitchDeck =
+                                pdfItem.docKind === 'PITCH_DECK' ||
+                                pdfItem.fileName.toLowerCase().includes('pitch_deck');
+                              const isBusinessPlan =
+                                pdfItem.docKind === 'BUSINESS_PLAN' ||
+                                pdfItem.fileName.toLowerCase().includes('business_plan');
+                              const badgeLabel =
+                                pdfItem.docLabel ||
+                                (isPitchDeck
+                                  ? '📊 12-Slide Pitch Deck (16:9 • IP-Safe Teaser)'
+                                  : isBusinessPlan
+                                    ? '📘 Comprehensive Business Plan (Private by Default)'
+                                    : null);
+                              return (
+                                <div key={`${pdfItem.fileName}-${pdfIdx}`} className="pdf-review-card">
+                                  <div className="pdf-review-card-info">
+                                    <FileText
+                                      className={`w-5 h-5 shrink-0 ${isPitchDeck ? 'text-emerald-400' : isBusinessPlan ? 'text-amber-400' : 'text-cyan-400'}`}
+                                    />
+                                    <div style={{ minWidth: 0, flex: 1 }}>
+                                      {badgeLabel && (
+                                        <div
+                                          style={{
+                                            fontSize: '10.5px',
+                                            fontWeight: 700,
+                                            color: isPitchDeck ? '#34d399' : isBusinessPlan ? '#fbbf24' : '#38bdf8',
+                                            marginBottom: '2px',
+                                          }}
+                                        >
+                                          {badgeLabel}
+                                        </div>
+                                      )}
+                                      <div className="pdf-review-card-name" title={pdfItem.fileName}>
+                                        {pdfItem.fileName}
+                                      </div>
+                                      <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                                        PDF • {(pdfItem.fileSizeBytes / 1024).toFixed(1)} KB
+                                        {pdfItem.estimatedPages ? ` • ${pdfItem.estimatedPages} pages` : ''} • Ready to review
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div className="pdf-review-card-actions">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPdfEditPrompt('');
+                                        setPreviewPdfDoc(pdfItem);
+                                      }}
+                                      className="chat-action-btn primary"
+                                      style={{ whiteSpace: 'nowrap' }}
+                                    >
+                                      <Eye className="w-4 h-4" />
+                                      <span>Review & Edit PDF</span>
+                                    </button>
+                                    <a
+                                      href={resolveApiUrl(pdfItem.downloadUrl)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="chat-action-btn"
+                                      style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
+                                      title="Open in new tab"
+                                    >
+                                      <Download className="w-4 h-4" />
+                                    </a>
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
-                          <div className="pdf-review-card-actions">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPdfEditPrompt('');
-                                setPreviewPdfDoc(msg.generatedPdf!);
-                              }}
-                              className="chat-action-btn primary"
-                              style={{ whiteSpace: 'nowrap' }}
-                            >
-                              <Eye className="w-4 h-4" />
-                              <span>Review & Edit PDF</span>
-                            </button>
-                            <a
-                              href={resolveApiUrl(msg.generatedPdf.downloadUrl)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="chat-action-btn"
-                              style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
-                              title="Open in new tab"
-                            >
-                              <Download className="w-4 h-4" />
-                            </a>
-                          </div>
-                        </div>
-                      )}
+                        );
+                      })()}
 
                       {/* Interactive Action Buttons inside Turn (e.g. CV Intake / Approve & Submit) */}
                       {msg.actions && msg.actions.length > 0 && (
@@ -3999,26 +4461,46 @@ export const App: React.FC = () => {
                                     | 'investors'
                                     | 'scholarships';
                                   setActivePrereqTask(key);
+                                } else if (act.action === 'distill_pitch_deck') {
+                                  handleSendMessage(
+                                    `[DRAFT_PITCH_DECK]\nPlease read my uploaded Business Plan and create an investor-ready 12-slide Pitch Deck PDF from it for my review (keeping detailed IP private).`,
+                                    activeConvId || undefined,
+                                    'INVESTOR_AGENT',
+                                  );
                                 } else if (act.action === 'approve_submit') {
+                                  const targetAgent =
+                                    msg.routedAgentType || activeConversation?.agentType || 'JOB_AGENT';
+                                  const isInv = targetAgent === 'INVESTOR_AGENT';
+                                  const pitchPdf =
+                                    msg.generatedPdfs?.find(
+                                      (d) =>
+                                        d.docKind === 'PITCH_DECK' ||
+                                        d.fileName.toLowerCase().includes('pitch_deck'),
+                                    ) || msg.generatedPdf;
                                   const pdfName =
-                                    msg.generatedPdf?.fileName ||
+                                    pitchPdf?.fileName ||
                                     activeConversation?.generatedPdf?.fileName ||
-                                    'Compiled Document PDF';
+                                    (isInv ? 'Investor Pitch Deck PDF' : 'Compiled Document PDF');
                                   setConfirmModal({
-                                    title: 'Confirm & Submit Applications',
-                                    message: `You are about to submit "${pdfName}" on behalf of ${candidateName || 'your profile'} (${candidateRole || activeConversation?.title || 'Task'}). Once confirmed, Nexora AI will dispatch your document and applications to verified endpoints.`,
-                                    confirmLabel: 'Confirm & Submit',
+                                    title: isInv
+                                      ? 'Confirm & Submit Investor Pitch'
+                                      : 'Confirm & Submit Applications',
+                                    message: isInv
+                                      ? `Choose which documents to send to matched investors for ${prereqFields.companyName || candidateName || 'your venture'}. By default, only your Pitch Deck is sent so your full Business Plan stays private.`
+                                      : `You are about to submit "${pdfName}" on behalf of ${candidateName || 'your profile'} (${candidateRole || activeConversation?.title || 'Task'}). Once confirmed, Nexora AI will dispatch your document and applications to verified endpoints.`,
+                                    confirmLabel: isInv ? 'Submit to Investors' : 'Confirm & Submit',
                                     danger: false,
                                     showSubmissionCountPicker: true,
-                                    agentType: activeConversation?.agentType || 'JOB_AGENT',
-                                    onConfirm: (selectedCount, selectedMode) => {
+                                    agentType: targetAgent,
+                                    onConfirm: (selectedCount, selectedMode, invAttach) => {
                                       setConfirmModal(null);
                                       handleSendMessage(
-                                        `[Approved PDF: ${pdfName}]\nApproved. Please submit the applications now.`,
+                                        `[Approved PDF: ${pdfName}]\nApproved. Please submit ${isInv ? 'my investor pitches' : 'the applications'} now.`,
                                         activeConvId || undefined,
-                                        activeConversation?.agentType || 'JOB_AGENT',
+                                        targetAgent,
                                         selectedCount,
                                         selectedMode,
+                                        invAttach,
                                       );
                                     },
                                   });
@@ -4628,22 +5110,23 @@ export const App: React.FC = () => {
           },
           relocate: {
             title: 'Relocate Abroad — Prerequisites',
-            subtitle: 'Share your travel, visa, and career prerequisites. Missing documents can be drafted or added to your checklist.',
+            subtitle: 'Works for ANY profession — Nursing, Caregiving, Teaching, Skilled Trades, Healthcare, Hospitality, Finance & Tech. Nexora builds your Visa Pathway Dossier and matches licensed sponsors.',
             docs: [
-              { key: 'passport', label: 'Passport Copy', canDraft: false },
+              { key: 'relocationDossier', label: 'Relocation & Visa Pathway Dossier (AI-Drafted PDF)', canDraft: true },
               { key: 'cv', label: 'CV / Resume', canDraft: true },
-              { key: 'visa', label: 'Existing Visa / Job Offer (Optional)', canDraft: false },
+              { key: 'passport', label: 'Passport Copy (Optional)', canDraft: false },
+              { key: 'visa', label: 'Existing Visa / Licensing / Offer Letter (Optional)', canDraft: false },
             ],
-            draftPlaceholder: 'Share your qualifications, work experience, family details, and target visa pathway...',
+            draftPlaceholder: 'Share your profession (e.g. Registered Nurse, Caregiver, Math Teacher, Electrician), years of experience, licensing (SANC/NMC/SACE/Red Seal), English test (IELTS/OET), and relocation goals...',
           },
           investors: {
             title: 'Find Investors — Prerequisites',
-            subtitle: 'Provide your startup details and Business Plan / Pitch Deck, or let Nexora AI draft them for you.',
+            subtitle: 'Upload your Pitch Deck or Business Plan, or let Nexora AI generate a 12-slide widescreen Pitch Deck & full Business Plan for you.',
             docs: [
-              { key: 'businessPlan', label: 'Business Plan (PDF)', canDraft: true },
-              { key: 'pitchDeck', label: 'Pitch Deck (PDF / PPT)', canDraft: true },
+              { key: 'pitchDeck', label: 'Pitch Deck (12-Slide 16:9 PDF — Sent to Investors)', canDraft: true },
+              { key: 'businessPlan', label: 'Business Plan / Financials (PDF / DOCX — Kept Private by Default)', canDraft: true },
             ],
-            draftPlaceholder: 'Describe your startup, problem solved, product/traction, revenue, and how funds will be used...',
+            draftPlaceholder: 'Describe your startup, problem solved, product/traction, revenue model, competitive edge, team, and how funds will be used...',
           },
           scholarships: {
             title: 'Find Scholarships — Prerequisites',
@@ -4754,7 +5237,7 @@ export const App: React.FC = () => {
                         required
                         value={candidateRole}
                         onChange={(e) => setCandidateRole(e.target.value)}
-                        placeholder="e.g. Senior Software Developer"
+                        placeholder="e.g. Registered Nurse, Caregiver, Teacher, Electrician, Software Engineer"
                         className="auth-input"
                       />
                     </div>
@@ -4764,7 +5247,7 @@ export const App: React.FC = () => {
                         type="url"
                         value={candidatePortfolio}
                         onChange={(e) => setCandidatePortfolio(e.target.value)}
-                        placeholder="https://github.com/..."
+                        placeholder="https://linkedin.com/in/..."
                         className="auth-input"
                       />
                     </div>
@@ -4772,53 +5255,124 @@ export const App: React.FC = () => {
                 )}
 
                 {activePrereqTask === 'relocate' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <div className="flex flex-col gap-3">
                     <div>
-                      <label className="text-xs font-semibold text-slate-300 block mb-1">Current Nationality *</label>
+                      <label className="text-xs font-semibold text-slate-300 block mb-1">Profession / Target Occupation *</label>
                       <input
                         type="text"
                         required
-                        value={prereqFields.nationality}
-                        onChange={(e) => setPrereqFields({ ...prereqFields, nationality: e.target.value })}
-                        placeholder="e.g. South African / Zimbabwean"
+                        value={candidateRole}
+                        onChange={(e) => setCandidateRole(e.target.value)}
+                        placeholder="e.g. Registered Nurse, Caregiver, High School Math Teacher, Electrician, Software Engineer"
                         className="auth-input"
                       />
                     </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-300 block mb-1">Relocation Purpose</label>
-                      <input
-                        type="text"
-                        value={prereqFields.relocationPurpose}
-                        onChange={(e) => setPrereqFields({ ...prereqFields, relocationPurpose: e.target.value })}
-                        className="auth-input"
-                      />
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">Current Nationality *</label>
+                        <input
+                          type="text"
+                          required
+                          value={prereqFields.nationality}
+                          onChange={(e) => setPrereqFields({ ...prereqFields, nationality: e.target.value })}
+                          placeholder="e.g. South African / Zimbabwean"
+                          className="auth-input"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">Relocation Purpose</label>
+                        <input
+                          type="text"
+                          value={prereqFields.relocationPurpose}
+                          onChange={(e) => setPrereqFields({ ...prereqFields, relocationPurpose: e.target.value })}
+                          placeholder="e.g. Work / Skilled Visa Sponsorship"
+                          className="auth-input"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}
 
                 {activePrereqTask === 'investors' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-300 block mb-1">Industry / Sector *</label>
-                      <input
-                        type="text"
-                        required
-                        value={prereqFields.industry}
-                        onChange={(e) => setPrereqFields({ ...prereqFields, industry: e.target.value })}
-                        placeholder="e.g. FinTech / AI / SaaS"
-                        className="auth-input"
-                      />
+                  <div className="flex flex-col gap-3">
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">Industry / Sector *</label>
+                        <input
+                          type="text"
+                          required
+                          value={prereqFields.industry}
+                          onChange={(e) => setPrereqFields({ ...prereqFields, industry: e.target.value })}
+                          placeholder="e.g. FinTech / AI / SaaS"
+                          className="auth-input"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">Target Raise *</label>
+                        <input
+                          type="text"
+                          required
+                          value={prereqFields.targetRaise}
+                          onChange={(e) => setPrereqFields({ ...prereqFields, targetRaise: e.target.value })}
+                          placeholder="e.g. $250,000 / R5,000,000"
+                          className="auth-input"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-300 block mb-1">Target Raise *</label>
-                      <input
-                        type="text"
-                        required
-                        value={prereqFields.targetRaise}
-                        onChange={(e) => setPrereqFields({ ...prereqFields, targetRaise: e.target.value })}
-                        placeholder="e.g. $250,000 Pre-Seed"
-                        className="auth-input"
-                      />
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">Funding Stage *</label>
+                        <select
+                          value={prereqFields.fundingStage}
+                          onChange={(e) => setPrereqFields({ ...prereqFields, fundingStage: e.target.value })}
+                          className="auth-input"
+                        >
+                          <option value="Idea / MVP">Idea / MVP</option>
+                          <option value="Pre-Seed">Pre-Seed</option>
+                          <option value="Seed">Seed</option>
+                          <option value="Series A">Series A</option>
+                          <option value="Growth">Growth</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">Target Investor Region</label>
+                        <select
+                          value={prereqFields.targetRegion}
+                          onChange={(e) => setPrereqFields({ ...prereqFields, targetRegion: e.target.value })}
+                          className="auth-input"
+                        >
+                          <option value="South Africa">South Africa</option>
+                          <option value="Africa">Pan-Africa</option>
+                          <option value="South Africa / Global">South Africa &amp; Global</option>
+                          <option value="USA / Silicon Valley">USA / Silicon Valley</option>
+                          <option value="UK / Europe">UK / Europe</option>
+                          <option value="Global">Global (All Regions)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">Startup Website / Demo (Optional)</label>
+                        <input
+                          type="url"
+                          value={prereqFields.websiteUrl}
+                          onChange={(e) => setPrereqFields({ ...prereqFields, websiteUrl: e.target.value })}
+                          placeholder="https://yourstartup.com"
+                          className="auth-input"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-semibold text-slate-300 block mb-1">Current Traction / Revenue (Optional)</label>
+                        <input
+                          type="text"
+                          value={prereqFields.traction}
+                          onChange={(e) => setPrereqFields({ ...prereqFields, traction: e.target.value })}
+                          placeholder="e.g. 1,200 users, $8k MRR, 3 pilots"
+                          className="auth-input"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}
@@ -4871,20 +5425,27 @@ export const App: React.FC = () => {
                             </div>
                           </div>
                           <div className="prereq-doc-actions">
-                            {docItem.key === 'cv' && docState.fileName?.toLowerCase().endsWith('.pdf') && (
-                              <a
-                                href={resolveApiUrl(
-                                  docState.downloadUrl || `/api/v1/documents/download/${encodeURIComponent(docState.fileName)}`,
-                                )}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="prereq-doc-btn"
-                                style={{ textDecoration: 'none' }}
-                              >
-                                <Eye className="w-3.5 h-3.5 text-emerald-400" />
-                                <span>View PDF</span>
-                              </a>
-                            )}
+                            {(docItem.key === 'cv' ||
+                              docItem.key === 'pitchDeck' ||
+                              docItem.key === 'businessPlan' ||
+                              docItem.key === 'motivationLetter' ||
+                              docItem.key === 'transcripts' ||
+                              docItem.key === 'relocationDossier' ||
+                              docItem.key === 'passport') &&
+                              docState.fileName?.toLowerCase().endsWith('.pdf') && (
+                                <a
+                                  href={resolveApiUrl(
+                                    docState.downloadUrl || `/api/v1/documents/download/${encodeURIComponent(docState.fileName)}`,
+                                  )}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="prereq-doc-btn"
+                                  style={{ textDecoration: 'none' }}
+                                >
+                                  <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                                  <span>View PDF</span>
+                                </a>
+                              )}
                             <label className="prereq-doc-btn">
                               <UploadCloud className="w-3.5 h-3.5 text-cyan-400" />
                               <span>{docState.fileName ? 'Replace File' : 'Upload File'}</span>
@@ -4914,6 +5475,59 @@ export const App: React.FC = () => {
                       );
                     })}
                   </div>
+
+                  {activePrereqTask === 'investors' &&
+                    prereqDocs.businessPlan?.fileName &&
+                    !prereqDocs.pitchDeck?.fileName && (
+                      <div
+                        style={{
+                          marginTop: '10px',
+                          padding: '10px 12px',
+                          borderRadius: '10px',
+                          background: 'rgba(16, 185, 129, 0.1)',
+                          border: '1px solid rgba(16, 185, 129, 0.35)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div style={{ fontSize: '11.5px', color: '#d1fae5', lineHeight: 1.4, flex: 1 }}>
+                          <strong>✨ Have a Business Plan?</strong> Nexora AI can read{' '}
+                          <code>{prereqDocs.businessPlan.fileName}</code> and automatically create a concise{' '}
+                          <strong>12-Slide Pitch Deck PDF</strong> so you don&apos;t expose your full plan to cold investors.
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPrereqDocs((prev) => ({
+                              ...prev,
+                              pitchDeck: {
+                                fileName: undefined,
+                                fileSize: undefined,
+                                draftRequested: !prev.pitchDeck?.draftRequested,
+                              },
+                            }))
+                          }
+                          className={`prereq-doc-btn ${prereqDocs.pitchDeck?.draftRequested ? 'active' : ''}`}
+                          style={{
+                            background: prereqDocs.pitchDeck?.draftRequested ? '#059669' : '#10b981',
+                            color: '#022c22',
+                            fontWeight: 700,
+                            border: 'none',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>
+                            {prereqDocs.pitchDeck?.draftRequested
+                              ? 'Pitch Deck from Plan ✓'
+                              : 'Create Pitch Deck from Plan'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
                 </div>
 
                 {/* Attach Assessment Transcript & Supporting Documents */}
@@ -5741,22 +6355,29 @@ export const App: React.FC = () => {
                         onClick={() => {
                           if (!canAffordSelected) return;
                           const refName = previewPdfDoc.fileName;
+                          const targetAgent = activeConversation?.agentType || 'JOB_AGENT';
+                          const isInv = targetAgent === 'INVESTOR_AGENT';
                           setPreviewPdfDoc(null);
                           setConfirmModal({
-                            title: 'Confirm & Submit Applications',
-                            message: `You are about to submit "${refName}" on behalf of ${candidateName || 'your profile'}. Adjust your submission count below before Nexora AI dispatches your document.`,
-                            confirmLabel: 'Confirm & Submit',
+                            title: isInv
+                              ? 'Confirm & Submit Investor Pitch'
+                              : 'Confirm & Submit Applications',
+                            message: isInv
+                              ? `Choose which documents to send to matched investors for ${prereqFields.companyName || candidateName || 'your venture'}. By default, only your Pitch Deck is sent so your full Business Plan stays private.`
+                              : `You are about to submit "${refName}" on behalf of ${candidateName || 'your profile'}. Adjust your submission count below before Nexora AI dispatches your document.`,
+                            confirmLabel: isInv ? 'Submit to Investors' : 'Confirm & Submit',
                             danger: false,
                             showSubmissionCountPicker: true,
-                            agentType: activeConversation?.agentType || 'JOB_AGENT',
-                            onConfirm: (selectedCount, selectedMode) => {
+                            agentType: targetAgent,
+                            onConfirm: (selectedCount, selectedMode, invAttach) => {
                               setConfirmModal(null);
                               handleSendMessage(
-                                `[Approved PDF: ${refName}]\nApproved. Please submit the applications now.`,
+                                `[Approved PDF: ${refName}]\nApproved. Please submit ${isInv ? 'my investor pitches' : 'the applications'} now.`,
                                 activeConvId || undefined,
-                                activeConversation?.agentType || 'JOB_AGENT',
+                                targetAgent,
                                 selectedCount,
                                 selectedMode,
+                                invAttach,
                               );
                             },
                           });
@@ -5770,7 +6391,13 @@ export const App: React.FC = () => {
                         }}
                       >
                         <Check className="w-4 h-4" />
-                        <span>{canAffordSelected ? 'Approve & Submit Applications' : 'Insufficient Credits — Top Up'}</span>
+                        <span>
+                          {canAffordSelected
+                            ? activeConversation?.agentType === 'INVESTOR_AGENT'
+                              ? 'Approve & Submit to Investors'
+                              : 'Approve & Submit Applications'
+                            : 'Insufficient Credits — Top Up'}
+                        </span>
                       </button>
                     </>
                   );
@@ -5812,13 +6439,37 @@ export const App: React.FC = () => {
 
       {confirmModal && (() => {
         const walletCents = Math.round(parseFloat(walletBalanceDollars || '0') * 100);
-        const modalAgent = agentCatalog.find((a) => a.agentType === (confirmModal.agentType || activeConversation?.agentType || 'JOB_AGENT'));
+        const modalAgentType = confirmModal.agentType || activeConversation?.agentType || 'JOB_AGENT';
+        const isInvestorConfirm = modalAgentType === 'INVESTOR_AGENT';
+        const modalAgent = agentCatalog.find((a) => a.agentType === modalAgentType);
         const unitCostCents = modalAgent?.costPerSubmissionCents ?? 50;
         const maxAffordable = unitCostCents > 0 ? Math.min(100, Math.floor(walletCents / unitCostCents)) : 100;
         const clampedCount = maxAffordable > 0 ? Math.max(1, Math.min(submissionLimit, maxAffordable)) : 0;
         const estCostCents = clampedCount * unitCostCents;
         const remainingCents = Math.max(0, walletCents - estCostCents);
-        const canSubmit = !confirmModal.showSubmissionCountPicker || (maxAffordable > 0 && clampedCount > 0);
+        const hasSelectedInvestorDoc =
+          !isInvestorConfirm ||
+          investorAttachDocs.includePitchDeck ||
+          investorAttachDocs.includeBusinessPlan;
+        const canSubmit =
+          !confirmModal.showSubmissionCountPicker ||
+          (maxAffordable > 0 && clampedCount > 0 && hasSelectedInvestorDoc);
+        const targetNounSingular =
+          modalAgentType === 'INVESTOR_AGENT'
+            ? 'investor'
+            : modalAgentType === 'EDUCATION_AGENT'
+              ? 'scholarship'
+              : modalAgentType === 'VISA_AGENT'
+                ? 'portal'
+                : 'job';
+        const targetNounPlural =
+          modalAgentType === 'INVESTOR_AGENT'
+            ? 'investors'
+            : modalAgentType === 'EDUCATION_AGENT'
+              ? 'scholarships'
+              : modalAgentType === 'VISA_AGENT'
+                ? 'portals'
+                : 'jobs';
 
         return (
           <div
@@ -5829,7 +6480,7 @@ export const App: React.FC = () => {
             <div
               className="auth-modal-card"
               onClick={(e) => e.stopPropagation()}
-              style={{ maxWidth: '440px', padding: '24px' }}
+              style={{ maxWidth: '470px', padding: '24px', maxHeight: '90vh', overflowY: 'auto' }}
             >
               <div className="flex items-center justify-between" style={{ marginBottom: '12px' }}>
                 <h3 className="font-bold text-base text-white" style={{ margin: 0 }}>
@@ -5845,6 +6496,66 @@ export const App: React.FC = () => {
               <p className="text-sm text-slate-300" style={{ lineHeight: 1.5, marginBottom: '16px' }}>
                 {confirmModal.message}
               </p>
+
+              {confirmModal.showSubmissionCountPicker && isInvestorConfirm && (
+                <div
+                  style={{
+                    background: 'rgba(15, 23, 42, 0.85)',
+                    border: '1px solid rgba(16, 185, 129, 0.35)',
+                    borderRadius: '12px',
+                    padding: '12px 14px',
+                    marginBottom: '14px',
+                  }}
+                >
+                  <div className="text-xs font-bold text-white" style={{ marginBottom: '4px' }}>
+                    🔒 Documents to Send to Investors
+                  </div>
+                  <div className="text-[11px] text-slate-400" style={{ lineHeight: 1.4, marginBottom: '10px' }}>
+                    Most investors prefer a short Pitch Deck first. Leave Business Plan unchecked to protect your full IP until an investor asks for diligence.
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <label className="flex items-start gap-2 text-xs text-emerald-300" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={investorAttachDocs.includePitchDeck}
+                        onChange={(e) =>
+                          setInvestorAttachDocs((prev) => ({
+                            ...prev,
+                            includePitchDeck: e.target.checked,
+                          }))
+                        }
+                        style={{ marginTop: '2px' }}
+                      />
+                      <span>
+                        <strong>Send Pitch Deck</strong>{' '}
+                        <span className="text-[10.5px] text-emerald-400/90">(Recommended — IP-Safe Teaser)</span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 text-xs text-slate-200" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={investorAttachDocs.includeBusinessPlan}
+                        onChange={(e) =>
+                          setInvestorAttachDocs((prev) => ({
+                            ...prev,
+                            includeBusinessPlan: e.target.checked,
+                          }))
+                        }
+                        style={{ marginTop: '2px' }}
+                      />
+                      <span>
+                        <strong>Also attach Full Business Plan</strong>{' '}
+                        <span className="text-[10.5px] text-amber-300">(Exposes full strategy &amp; financials)</span>
+                      </span>
+                    </label>
+                  </div>
+                  {!hasSelectedInvestorDoc && (
+                    <div className="text-[11px] text-red-400 font-semibold mt-2">
+                      ⚠️ Select at least one document (Pitch Deck recommended) to submit.
+                    </div>
+                  )}
+                </div>
+              )}
 
               {confirmModal.showSubmissionCountPicker && (
                 <div
@@ -5931,7 +6642,7 @@ export const App: React.FC = () => {
                             opacity: disabledPreset ? 0.5 : 1,
                           }}
                         >
-                          {preset} {preset === 1 ? 'job' : 'jobs'}
+                          {preset} {preset === 1 ? targetNounSingular : targetNounPlural}
                         </button>
                       );
                     })}
@@ -6015,6 +6726,7 @@ export const App: React.FC = () => {
                     confirmModal.onConfirm(
                       confirmModal.showSubmissionCountPicker ? clampedCount : undefined,
                       confirmModal.showSubmissionCountPicker ? submissionMode : undefined,
+                      isInvestorConfirm ? investorAttachDocs : undefined,
                     )
                   }
                   className="chat-action-btn primary"
