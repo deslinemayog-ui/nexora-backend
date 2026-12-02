@@ -183,10 +183,24 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
     };
   });
 
+  const verifyRoomOwnership = (roomId: string, callerUid?: string): { ok: true } | { ok: false; status: number; error: string } => {
+    if (!callerUid) return { ok: true };
+    const room = platformStore.getState().pitchRooms.find((r) => r.id === roomId || r.slug === roomId);
+    if (!room) return { ok: false, status: 404, error: 'Pitch Room not found' };
+    if (room.userUid && room.userUid !== callerUid) {
+      return { ok: false, status: 403, error: 'You can only manage projects belonging to your own account.' };
+    }
+    return { ok: true };
+  };
+
   // ==================== 2. FOUNDER PITCH ROOM MANAGEMENT ====================
   app.get('/api/v1/pitch-rooms/mine', async (request) => {
     const q = z.object({ userUid: z.string().min(1) }).parse(request.query ?? {});
-    const mine = pitchRoomService.listFounderPitchRooms(q.userUid);
+    const uid = q.userUid.trim();
+    if (!uid || uid === 'guest-user' || uid === 'guest-founder') {
+      return { ok: true, data: [], partners: IC_PARTNERS };
+    }
+    const mine = pitchRoomService.listFounderPitchRooms(uid);
     return { ok: true, data: mine, partners: IC_PARTNERS };
   });
 
@@ -290,6 +304,7 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
       data: {
         id: room.id,
         slug: room.slug,
+        userUid: room.userUid,
         companyName: room.companyName,
         tagline: room.tagline,
         industry: room.industry,
@@ -400,7 +415,9 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
 
   app.post('/api/v1/pitch-rooms/:id/revoke-token', async (request, reply) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
-    const body = z.object({ token: z.string().min(1) }).parse(request.body ?? {});
+    const body = z.object({ userUid: z.string().optional(), token: z.string().min(1) }).parse(request.body ?? {});
+    const ownCheck = verifyRoomOwnership(params.id, body.userUid);
+    if (!ownCheck.ok) return reply.status(ownCheck.status).send({ ok: false, error: ownCheck.error });
     const ok = pitchRoomService.revokeRecipientToken(params.id, body.token);
     if (!ok) return reply.status(404).send({ ok: false, error: 'Token not found' });
     return { ok: true };
@@ -449,6 +466,7 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const body = z
       .object({
+        userUid: z.string().optional(),
         founderResponse: z.string().optional(),
         founderMessage: z.string().optional(),
         history: z
@@ -465,6 +483,9 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
         partnerIndex: z.number().int().min(0).max(20).optional(),
       })
       .parse(request.body ?? {});
+
+    const ownCheck = verifyRoomOwnership(params.id, body.userUid);
+    if (!ownCheck.ok) return reply.status(ownCheck.status).send({ ok: false, error: ownCheck.error });
 
     const normalizedHistory = (body.history || []).map((h) => ({
       role: (h.role || (h.speaker?.toLowerCase() === 'founder' ? 'founder' : 'partner')) as
@@ -488,6 +509,7 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const body = z
       .object({
+        userUid: z.string().optional(),
         grillTranscript: z
           .array(
             z.object({
@@ -501,6 +523,8 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
           .optional(),
       })
       .parse(request.body ?? {});
+    const ownCheck = verifyRoomOwnership(params.id, body.userUid);
+    if (!ownCheck.ok) return reply.status(ownCheck.status).send({ ok: false, error: ownCheck.error });
     const normalized = (body.grillTranscript || []).map((t) => ({
       role: t.role || (t.speaker?.toLowerCase() === 'founder' ? 'founder' : 'partner'),
       partnerName: t.partnerName || t.speaker,
@@ -515,12 +539,15 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const body = z
       .object({
+        userUid: z.string().optional(),
         founderDefenses: z.string().optional(),
         grillTranscript: z
           .array(z.object({ speaker: z.string().optional(), text: z.string().optional(), content: z.string().optional() }))
           .optional(),
       })
       .parse(request.body ?? {});
+    const ownCheck = verifyRoomOwnership(params.id, body.userUid);
+    if (!ownCheck.ok) return reply.status(ownCheck.status).send({ ok: false, error: ownCheck.error });
     const defensesStr =
       body.founderDefenses ||
       (body.grillTranscript || [])
@@ -610,6 +637,7 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const body = z
       .object({
+        userUid: z.string().optional(),
         tavusVideoEnabled: z.boolean().optional(),
         replicaId: z.string().optional(),
         replicaName: z.string().optional(),
@@ -618,6 +646,8 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
         maxMinutesPerCall: z.number().int().min(1).max(30).optional(),
       })
       .parse(request.body ?? {});
+    const ownCheck = verifyRoomOwnership(params.id, body.userUid);
+    if (!ownCheck.ok) return reply.status(ownCheck.status).send({ ok: false, error: ownCheck.error });
     const updated = pitchRoomService.updateFounderTwinAvatar(params.id, {
       tavusVideoEnabled: body.tavusVideoEnabled,
       replicaId: body.replicaId,

@@ -63,6 +63,7 @@ import {
   Check,
   Trash2,
   Video,
+  Flame,
 } from 'lucide-react';
 
 interface AttachedDocItem {
@@ -2983,19 +2984,29 @@ export const App: React.FC = () => {
                   action: 'distill_pitch_deck',
                   primary: true,
                 },
+                { label: '🔥 Investor Challenge — Strengthen Pitch', action: 'open_pitch_studio' },
                 { label: '✅ Approve & Submit to Investors', action: 'approve_submit' },
               ]
               : hasReviewableDeliverable
-                ? [
-                  {
-                    label:
-                      routedAgent === 'INVESTOR_AGENT'
-                        ? '✅ Approve & Submit to Investors'
-                        : '✅ Approve & Submit',
-                    action: 'approve_submit',
-                    primary: true,
-                  },
-                ]
+                ? routedAgent === 'INVESTOR_AGENT'
+                  ? [
+                    {
+                      label: '🔥 Investor Challenge — Strengthen Pitch',
+                      action: 'open_pitch_studio',
+                    },
+                    {
+                      label: '✅ Approve & Submit to Investors',
+                      action: 'approve_submit',
+                      primary: true,
+                    },
+                  ]
+                  : [
+                    {
+                      label: '✅ Approve & Submit',
+                      action: 'approve_submit',
+                      primary: true,
+                    },
+                  ]
                 : asksForPrerequisites && matchedPrereqKey
                   ? [{ label: prereqLabelByKey[matchedPrereqKey] || '📋 Open Prerequisites Form', action: `open_prereq:${matchedPrereqKey}`, primary: true }]
                   : undefined;
@@ -3234,6 +3245,82 @@ export const App: React.FC = () => {
       setIsSending(false);
     }
   };
+
+  // Bridge from Investor Readiness & Pitch Studio -> Open Investor Agent Chat & Edit/Regenerate Documents
+  const handleUpdateInvestorDocsFromStudio = (prompt: string, companyName?: string) => {
+    setShowIcSimulator(false);
+    setActiveMainView('chat');
+
+    const normalizedName = (companyName || '').trim().toLowerCase();
+    const currentIsInvestor = activeConversation?.agentType === 'INVESTOR_AGENT' && Boolean(activeConvId);
+
+    if (currentIsInvestor && activeConvId) {
+      void handleSendMessage(prompt, activeConvId, 'INVESTOR_AGENT');
+      return;
+    }
+
+    const matchingInvestorConv =
+      (normalizedName
+        ? conversations.find(
+            (c) =>
+              c.agentType === 'INVESTOR_AGENT' &&
+              c.title.toLowerCase().includes(normalizedName),
+          )
+        : undefined) || conversations.find((c) => c.agentType === 'INVESTOR_AGENT');
+
+    if (matchingInvestorConv) {
+      skipNextStateFetchRef.current = true;
+      setActiveConvId(matchingInvestorConv.id);
+      setMessages(matchingInvestorConv.messages || []);
+      void handleSendMessage(prompt, matchingInvestorConv.id, 'INVESTOR_AGENT');
+      return;
+    }
+
+    const newId = `conv-${Date.now()}`;
+    const newTitle = companyName
+      ? `Update Pitch Docs — ${companyName}`
+      : 'Update Investor Pitch Documents';
+    const newConv: ConversationItem = {
+      id: newId,
+      title: newTitle,
+      agentType: 'INVESTOR_AGENT',
+      lastMessageSnippet: 'Updating investor documents with new knowledge...',
+      updatedAt: 'Just now',
+      tasks: [],
+    };
+    skipNextStateFetchRef.current = true;
+    setConversations((prev) => [newConv, ...prev]);
+    setActiveConvId(newId);
+    setMessages([]);
+    createFirebaseTask({
+      id: newId,
+      userId: currentUser?.uid || 'guest-user',
+      conversationId: newId,
+      title: newTitle,
+      agentType: 'INVESTOR_AGENT',
+      status: 'IN_PROGRESS',
+    });
+    void handleSendMessage(prompt, newId, 'INVESTOR_AGENT');
+  };
+
+  // Auto-run pending document update when user clicks "Update Your Documents with New Knowledge" from /projects or /pitch-room/:slug
+  useEffect(() => {
+    if (typeof window === 'undefined' || isSending) return;
+    try {
+      const raw = sessionStorage.getItem('nexora_update_investor_docs_payload');
+      if (!raw) return;
+      sessionStorage.removeItem('nexora_update_investor_docs_payload');
+      const parsed = JSON.parse(raw) as { prompt?: string; companyName?: string };
+      if (parsed?.prompt) {
+        const timer = window.setTimeout(() => {
+          handleUpdateInvestorDocsFromStudio(parsed.prompt!, parsed.companyName);
+        }, 250);
+        return () => window.clearTimeout(timer);
+      }
+    } catch {
+      // ignore malformed storage payload
+    }
+  }, [currentUser?.uid]);
 
   // Generate Business Plan PDF
   const handleGenerateDocument = async () => {
@@ -4901,15 +4988,45 @@ export const App: React.FC = () => {
                         );
                       })()}
 
-                      {/* Interactive Action Buttons inside Turn (e.g. CV Intake / Approve & Submit) */}
-                      {msg.actions && msg.actions.length > 0 && (
+                      {/* Interactive Action Buttons inside Turn (e.g. CV Intake / Investor Challenge / Approve & Submit) */}
+                      {msg.actions && msg.actions.length > 0 && (() => {
+                        const targetAgentForRow =
+                          msg.routedAgentType || activeConversation?.agentType || 'JOB_AGENT';
+                        const hasApproveSubmit = msg.actions.some((a) => a.action === 'approve_submit');
+                        const hasPitchStudioBtn = msg.actions.some((a) => a.action === 'open_pitch_studio');
+                        const baseActions =
+                          targetAgentForRow === 'INVESTOR_AGENT' && hasApproveSubmit && !hasPitchStudioBtn
+                            ? [
+                              {
+                                label: '🔥 Investor Challenge — Strengthen Pitch',
+                                action: 'open_pitch_studio',
+                              },
+                              ...msg.actions,
+                            ]
+                            : msg.actions;
+                        // Ensure orange Investor Challenge button ALWAYS appears FIRST (left) before Approve & Submit
+                        const renderedActions =
+                          targetAgentForRow === 'INVESTOR_AGENT'
+                            ? [...baseActions].sort((a, b) => {
+                                const rank = (actName: string) =>
+                                  actName === 'open_pitch_studio'
+                                    ? 0
+                                    : actName === 'approve_submit'
+                                      ? 1
+                                      : 2;
+                                return rank(a.action) - rank(b.action);
+                              })
+                            : baseActions;
+                        return (
                         <div className="chat-actions-container">
-                          {msg.actions.map((act, i) => (
+                          {renderedActions.map((act, i) => (
                             <button
                               key={i}
                               onClick={() => {
                                 if (act.action === 'open_dossier') {
                                   setShowDossierModal(true);
+                                } else if (act.action === 'open_pitch_studio') {
+                                  setShowIcSimulator(true);
                                 } else if (act.action.startsWith('open_prereq:')) {
                                   const key = act.action.split(':')[1] as
                                     | 'employment'
@@ -4968,14 +5085,15 @@ export const App: React.FC = () => {
                                   handleSendMessage(prompt, activeConvId || undefined, 'JOB_AGENT');
                                 }
                               }}
-                              className={`chat-action-btn ${act.primary ? 'primary' : ''}`}
+                              className={`chat-action-btn ${act.primary ? 'primary' : ''} ${act.action === 'open_pitch_studio' ? 'challenge' : ''}`}
                             >
                               {act.primary && <UploadCloud className="w-4 h-4" />}
                               <span>{act.label}</span>
                             </button>
                           ))}
                         </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   </div>
                 ))}
@@ -6805,56 +6923,76 @@ export const App: React.FC = () => {
                       {/* Optional Assessment Transcript & Supporting Documents Selector */}
                       {renderAttachmentSelector(true)}
 
-                      <button
-                        type="button"
-                        disabled={!canAffordSelected}
-                        onClick={() => {
-                          if (!canAffordSelected) return;
-                          const refName = previewPdfDoc.fileName;
-                          const targetAgent = activeConversation?.agentType || 'JOB_AGENT';
-                          const isInv = targetAgent === 'INVESTOR_AGENT';
-                          setPreviewPdfDoc(null);
-                          setConfirmModal({
-                            title: isInv
-                              ? 'Confirm & Submit Investor Pitch'
-                              : 'Confirm & Submit Applications',
-                            message: isInv
-                              ? `Choose which documents to send to matched investors for ${prereqFields.companyName || candidateName || 'your venture'}. By default, only your Pitch Deck is sent so your full Business Plan stays private.`
-                              : `You are about to submit "${refName}" on behalf of ${candidateName || 'your profile'}. Adjust your submission count below before Nexora AI dispatches your document.`,
-                            confirmLabel: isInv ? 'Submit to Investors' : 'Confirm & Submit',
-                            danger: false,
-                            showSubmissionCountPicker: true,
-                            agentType: targetAgent,
-                            onConfirm: (selectedCount, selectedMode, invAttach) => {
-                              setConfirmModal(null);
-                              handleSendMessage(
-                                `[Approved PDF: ${refName}]\nApproved. Please submit ${isInv ? 'my investor pitches' : 'the applications'} now.`,
-                                activeConvId || undefined,
-                                targetAgent,
-                                selectedCount,
-                                selectedMode,
-                                invAttach,
-                              );
-                            },
-                          });
-                        }}
-                        className="chat-action-btn primary flex items-center justify-center gap-2"
-                        style={{
-                          width: '100%',
-                          padding: '11px',
-                          opacity: canAffordSelected ? 1 : 0.45,
-                          cursor: canAffordSelected ? 'pointer' : 'not-allowed',
-                        }}
-                      >
-                        <Check className="w-4 h-4" />
-                        <span>
-                          {canAffordSelected
-                            ? activeConversation?.agentType === 'INVESTOR_AGENT'
-                              ? 'Approve & Submit to Investors'
-                              : 'Approve & Submit Applications'
-                            : 'Insufficient Credits — Top Up'}
-                        </span>
-                      </button>
+                      <div className="pdf-footer-action-row">
+                        {activeConversation?.agentType === 'INVESTOR_AGENT' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreviewPdfDoc(null);
+                              setShowIcSimulator(true);
+                            }}
+                            className="chat-action-btn challenge flex items-center justify-center gap-2"
+                            style={{
+                              flex: 1,
+                              padding: '11px 14px',
+                            }}
+                          >
+                            <Flame className="w-4 h-4" />
+                            <span>Investor Challenge — Strengthen Pitch</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={!canAffordSelected}
+                          onClick={() => {
+                            if (!canAffordSelected) return;
+                            const refName = previewPdfDoc.fileName;
+                            const targetAgent = activeConversation?.agentType || 'JOB_AGENT';
+                            const isInv = targetAgent === 'INVESTOR_AGENT';
+                            setPreviewPdfDoc(null);
+                            setConfirmModal({
+                              title: isInv
+                                ? 'Confirm & Submit Investor Pitch'
+                                : 'Confirm & Submit Applications',
+                              message: isInv
+                                ? `Choose which documents to send to matched investors for ${prereqFields.companyName || candidateName || 'your venture'}. By default, only your Pitch Deck is sent so your full Business Plan stays private.`
+                                : `You are about to submit "${refName}" on behalf of ${candidateName || 'your profile'}. Adjust your submission count below before Nexora AI dispatches your document.`,
+                              confirmLabel: isInv ? 'Submit to Investors' : 'Confirm & Submit',
+                              danger: false,
+                              showSubmissionCountPicker: true,
+                              agentType: targetAgent,
+                              onConfirm: (selectedCount, selectedMode, invAttach) => {
+                                setConfirmModal(null);
+                                handleSendMessage(
+                                  `[Approved PDF: ${refName}]\nApproved. Please submit ${isInv ? 'my investor pitches' : 'the applications'} now.`,
+                                  activeConvId || undefined,
+                                  targetAgent,
+                                  selectedCount,
+                                  selectedMode,
+                                  invAttach,
+                                );
+                              },
+                            });
+                          }}
+                          className="chat-action-btn primary flex items-center justify-center gap-2"
+                          style={{
+                            flex: 1,
+                            padding: '11px 14px',
+                            opacity: canAffordSelected ? 1 : 0.45,
+                            cursor: canAffordSelected ? 'pointer' : 'not-allowed',
+                          }}
+                        >
+                          <Check className="w-4 h-4" />
+                          <span>
+                            {canAffordSelected
+                              ? activeConversation?.agentType === 'INVESTOR_AGENT'
+                                ? 'Approve & Submit to Investors'
+                                : 'Approve & Submit Applications'
+                              : 'Insufficient Credits — Top Up'}
+                          </span>
+                        </button>
+                      </div>
                     </>
                   );
                 })()}
@@ -8482,6 +8620,7 @@ export const App: React.FC = () => {
             traction: prereqFields.traction || undefined,
             summary: prereqFields.draftingNotes || undefined,
           }}
+          onUpdateDocumentsWithKnowledge={handleUpdateInvestorDocsFromStudio}
           onClose={() => setShowIcSimulator(false)}
         />
       )}

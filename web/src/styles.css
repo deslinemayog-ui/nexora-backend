@@ -1237,9 +1237,35 @@ body {
 /* In-Chat Interactive Action Buttons */
 .chat-actions-container {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: stretch;
   gap: 10px;
   margin-top: 14px;
+  width: 100%;
+}
+.chat-actions-container .chat-action-btn {
+  flex: 1 1 0;
+  justify-content: center;
+  white-space: nowrap;
+  padding: 9px 12px;
+  font-size: 12px;
+  min-width: 0;
+}
+.chat-actions-container .chat-action-btn:only-child {
+  flex: 0 1 auto;
+}
+.pdf-footer-action-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 10px;
+  width: 100%;
+}
+.pdf-footer-action-row .chat-action-btn {
+  white-space: nowrap;
+  font-size: 12.5px;
 }
 .chat-action-btn {
   display: inline-flex;
@@ -1272,6 +1298,16 @@ body {
 .chat-action-btn.primary:hover {
   opacity: 0.95;
   box-shadow: 0 6px 18px rgba(2, 132, 199, 0.35);
+}
+.chat-action-btn.challenge {
+  background: linear-gradient(135deg, #d97706, #ea580c);
+  border-color: #fbbf24;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(234, 88, 12, 0.28);
+}
+.chat-action-btn.challenge:hover {
+  opacity: 0.96;
+  box-shadow: 0 6px 18px rgba(234, 88, 12, 0.42);
 }
 
 /* Floating Input Plus Menu Popover */
@@ -1550,8 +1586,24 @@ body {
     justify-content: center;
   }
   .chat-actions-container {
+    flex-direction: column;
     flex-wrap: wrap;
-    gap: 6px;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .chat-actions-container .chat-action-btn {
+    flex: none;
+    width: 100%;
+    white-space: normal;
+  }
+  .pdf-footer-action-row {
+    flex-direction: column;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .pdf-footer-action-row .chat-action-btn {
+    width: 100%;
+    white-space: normal;
   }
   .floating-input-container {
     padding: 8px 10px 12px 10px;

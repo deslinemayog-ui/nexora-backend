@@ -27,6 +27,7 @@ const API_BASE =
 interface PublicProjectItem {
   id: string;
   slug: string;
+  userUid?: string;
   companyName: string;
   tagline: string;
   industry: string;
@@ -510,28 +511,30 @@ export const PublicProjectsPortalPage: React.FC<PublicProjectsPortalPageProps> =
                         Back Project
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setStudioProjectId(p.id)}
-                      style={{
-                        width: '100%',
-                        padding: '8px 12px',
-                        borderRadius: '10px',
-                        background: 'rgba(139, 92, 246, 0.14)',
-                        border: '1px solid rgba(167, 139, 250, 0.35)',
-                        color: '#ddd6fe',
-                        fontWeight: 700,
-                        fontSize: '11.5px',
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '6px',
-                      }}
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      Investor Readiness &amp; Pitch Studio
-                    </button>
+                    {authUser?.uid && p.userUid && p.userUid === authUser.uid && (
+                      <button
+                        type="button"
+                        onClick={() => setStudioProjectId(p.id)}
+                        style={{
+                          width: '100%',
+                          padding: '8px 12px',
+                          borderRadius: '10px',
+                          background: 'rgba(139, 92, 246, 0.14)',
+                          border: '1px solid rgba(167, 139, 250, 0.35)',
+                          color: '#ddd6fe',
+                          fontWeight: 700,
+                          fontSize: '11.5px',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '6px',
+                        }}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Investor Readiness &amp; Pitch Studio
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -695,13 +698,15 @@ export const PublicProjectsPortalPage: React.FC<PublicProjectsPortalPageProps> =
         </div>
       )}
 
-      <InvestmentCommitteeSimulator
-        open={Boolean(studioProjectId)}
-        onClose={() => setStudioProjectId(null)}
-        userUid={currentUserUid}
-        initialPitchRoomId={studioProjectId || undefined}
-        onNavigate={onNavigate}
-      />
+      {authUser?.uid && (
+        <InvestmentCommitteeSimulator
+          open={Boolean(studioProjectId)}
+          onClose={() => setStudioProjectId(null)}
+          userUid={authUser.uid}
+          initialPitchRoomId={studioProjectId || undefined}
+          onNavigate={onNavigate}
+        />
+      )}
     </div>
   );
 };

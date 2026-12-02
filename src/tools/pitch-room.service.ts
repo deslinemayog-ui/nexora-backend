@@ -141,7 +141,13 @@ export class PitchRoomService {
       existing.websiteUrl = params.context.websiteUrl || existing.websiteUrl;
       if (params.slides.length > 0) existing.slides = params.slides;
       if (params.privateKnowledgeBase.trim().length > 40) {
-        existing.privateKnowledgeBase = params.privateKnowledgeBase.slice(0, 14_000);
+        const hardenedMarker = '[IC-HARDENED DILIGENCE DEFENSES]';
+        const existingHardenedIdx = (existing.privateKnowledgeBase || '').indexOf(hardenedMarker);
+        const existingHardenedTail =
+          existingHardenedIdx >= 0 && !params.privateKnowledgeBase.includes(hardenedMarker)
+            ? `\n\n${existing.privateKnowledgeBase.slice(existingHardenedIdx)}`
+            : '';
+        existing.privateKnowledgeBase = `${params.privateKnowledgeBase}${existingHardenedTail}`.slice(0, 14_000);
       }
       if (params.pitchDeck) {
         existing.pitchDeckPdfUrl = params.pitchDeck.downloadUrl;

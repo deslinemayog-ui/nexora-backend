@@ -54,6 +54,8 @@ interface PitchSlide {
 interface PitchRoomData {
   id: string;
   slug: string;
+  userUid?: string;
+  isFounderOwner?: boolean;
   companyName: string;
   tagline: string;
   industry: string;
@@ -196,18 +198,10 @@ export const InteractivePitchRoomPage: React.FC<InteractivePitchRoomPageProps> =
     setShowDonateModal(true);
   };
 
-  const currentUserUid = useMemo(() => {
-    try {
-      const raw = localStorage.getItem('nexora_auth_user');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        return parsed?.uid || parsed?.id || 'guest-founder';
-      }
-    } catch {
-      // ignore
-    }
-    return 'guest-founder';
-  }, []);
+  const currentUserUid = authUser?.uid || '';
+  const isOwner = Boolean(
+    authUser?.uid && (room?.isFounderOwner || (room?.userUid && room.userUid === authUser.uid)),
+  );
 
   // Live call duration timer + hard auto-cutoff when founder's minute limit is reached
   useEffect(() => {
@@ -439,8 +433,12 @@ export const InteractivePitchRoomPage: React.FC<InteractivePitchRoomPageProps> =
         }
 
         const savedEmail = localStorage.getItem('nexora_pitch_nda_email') || '';
+        const qs = new URLSearchParams();
+        if (savedEmail) qs.set('viewerEmail', savedEmail);
+        if (authUser?.uid) qs.set('userUid', authUser.uid);
+        const querySuffix = qs.toString() ? `?${qs.toString()}` : '';
         const res = await fetch(
-          `${API_BASE}/api/v1/pitch-rooms/${encodeURIComponent(tokenOrSlug)}${savedEmail ? `?viewerEmail=${encodeURIComponent(savedEmail)}` : ''}`,
+          `${API_BASE}/api/v1/pitch-rooms/${encodeURIComponent(tokenOrSlug)}${querySuffix}`,
         );
         const json = await res.json().catch(() => null);
         if (!active) return;
@@ -808,26 +806,28 @@ export const InteractivePitchRoomPage: React.FC<InteractivePitchRoomPageProps> =
                   Wallet: ${walletBalanceDollars}
                 </span>
               )}
-              <button
-                type="button"
-                onClick={() => setShowPitchStudio(true)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '7px 12px',
-                  borderRadius: '10px',
-                  background: 'rgba(139, 92, 246, 0.16)',
-                  border: '1px solid rgba(167, 139, 250, 0.4)',
-                  color: '#ddd6fe',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                Pitch Studio &amp; Analytics
-              </button>
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={() => setShowPitchStudio(true)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '7px 12px',
+                    borderRadius: '10px',
+                    background: 'rgba(139, 92, 246, 0.16)',
+                    border: '1px solid rgba(167, 139, 250, 0.4)',
+                    color: '#ddd6fe',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Pitch Studio &amp; Analytics
+                </button>
+              )}
 
               {room.icEvaluation && (
                 <span
@@ -2524,7 +2524,7 @@ export const InteractivePitchRoomPage: React.FC<InteractivePitchRoomPageProps> =
         </div>
       )}
 
-      {room && (
+      {room && isOwner && (
         <InvestmentCommitteeSimulator
           open={showPitchStudio}
           onClose={() => setShowPitchStudio(false)}

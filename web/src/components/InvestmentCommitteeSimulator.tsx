@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   Award,
   CheckCircle2,
   ExternalLink,
+  FileText,
   Flame,
   Lock,
   Mic,
@@ -32,6 +33,7 @@ interface InvestmentCommitteeSimulatorProps {
   userUid: string;
   initialPitchRoomId?: string;
   onNavigate?: (to: string) => void;
+  onUpdateDocumentsWithKnowledge?: (prompt: string, companyName?: string) => void;
   startupContext?: {
     companyName?: string;
     industry?: string;
@@ -54,6 +56,8 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
   open = true,
   userUid,
   initialPitchRoomId,
+  onNavigate,
+  onUpdateDocumentsWithKnowledge,
   startupContext,
   onClose,
 }) => {
@@ -74,6 +78,13 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
   const [hardenedNotice, setHardenedNotice] = useState('');
   const [voiceSpeak, setVoiceSpeak] = useState(false);
   const [micOn, setMicOn] = useState(false);
+  const grillEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (grillHistory.length > 0) {
+      grillEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [grillHistory.length, grilling]);
 
   // Conflict Shield State
   const [shieldItems, setShieldItems] = useState<any[]>([]);
@@ -229,6 +240,7 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          userUid,
           tavusVideoEnabled: nextEnabled,
           replicaId: nextReplicaId || undefined,
           replicaName: chosenFace?.faceName || nextReplicaId || undefined,
@@ -280,21 +292,31 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
   const loadRooms = async () => {
     setLoadingRooms(true);
     try {
-      const [mineRes, pubRes] = await Promise.all([
-        fetch(`${API_BASE}/api/v1/pitch-rooms/mine?userUid=${encodeURIComponent(userUid)}`),
-        fetch(`${API_BASE}/api/v1/public/projects`),
-      ]);
+      const normalizedUid = (userUid || '').trim();
+      if (!normalizedUid || normalizedUid === 'guest-user' || normalizedUid === 'guest-founder') {
+        setRooms([]);
+        setSelectedRoom(null);
+        return;
+      }
+
+      // Strictly fetch ONLY projects belonging to the signed-in account (never merge other users' public projects)
+      const mineRes = await fetch(
+        `${API_BASE}/api/v1/pitch-rooms/mine?userUid=${encodeURIComponent(normalizedUid)}`,
+      );
       const mineJson = await mineRes.json().catch(() => null);
-      const pubJson = await pubRes.json().catch(() => null);
       const mineList = Array.isArray(mineJson?.data) ? mineJson.data : [];
-      const pubList = Array.isArray(pubJson?.data) ? pubJson.data : [];
       const seen = new Set<string>();
-      const list = [...mineList, ...pubList].filter((r: any) => {
+      const list = mineList.filter((r: any) => {
         if (!r?.id || seen.has(r.id)) return false;
+        if (r.userUid && r.userUid !== normalizedUid) return false;
         seen.add(r.id);
         return true;
       });
       setRooms(list);
+      if (list.length === 0) {
+        setSelectedRoom(null);
+        return;
+      }
       if (initialPitchRoomId) {
         const target = list.find((r: any) => r.id === initialPitchRoomId || r.slug === initialPitchRoomId);
         if (target) {
@@ -302,9 +324,9 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
           return;
         }
       }
-      if (list.length > 0 && !selectedRoom) {
+      if (!selectedRoom || !list.some((r: any) => r.id === selectedRoom.id)) {
         setSelectedRoom(list[0]);
-      } else if (selectedRoom) {
+      } else {
         const refreshed = list.find((r: any) => r.id === selectedRoom.id);
         if (refreshed) setSelectedRoom(refreshed);
       }
@@ -343,6 +365,7 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          userUid,
           founderResponse: founderText,
           partnerIndex: partnerIdx,
           history: nextHist.map((h) => ({
@@ -381,6 +404,7 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          userUid,
           grillTranscript: grillHistory.map((h) => ({
             role: h.role,
             partnerName: h.partnerName,
@@ -409,7 +433,7 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
       const res = await fetch(`${API_BASE}/api/v1/pitch-rooms/${encodeURIComponent(selectedRoom.id)}/ic/harden`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ founderDefenses: defenses || undefined }),
+        body: JSON.stringify({ userUid, founderDefenses: defenses || undefined }),
       });
       const json = await res.json().catch(() => null);
       if (res.ok && json?.ok && json.data) {
@@ -420,6 +444,91 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
       }
     } finally {
       setHardening(false);
+    }
+  };
+
+  const handleUpdateDocumentsWithNewKnowledge = () => {
+    if (!selectedRoom) return;
+    const companyName = selectedRoom.companyName || startupContext?.companyName || 'My Startup';
+    const industry = selectedRoom.industry || startupContext?.industry || 'Technology & AI';
+    const fundingStage = selectedRoom.fundingStage || startupContext?.fundingStage || 'Pre-Seed / Seed';
+    const targetRaise = selectedRoom.targetRaise || startupContext?.targetRaise || '$250,000';
+    const targetRegion = selectedRoom.location || startupContext?.targetRegion || 'Global';
+    const websiteUrl = selectedRoom.websiteUrl || '';
+
+    // Pair every founder defense with the partner question & flagged deck gap it answered
+    const qaLines: string[] = [];
+    for (let i = 0; i < grillHistory.length; i++) {
+      const item = grillHistory[i];
+      if (item.role === 'founder') {
+        const prevPartner = i > 0 && grillHistory[i - 1].role === 'partner' ? grillHistory[i - 1] : null;
+        if (prevPartner) {
+          qaLines.push(
+            `- **Investor Question (${prevPartner.partnerName || 'Partner'}):** ${prevPartner.content}` +
+              (prevPartner.weaknessFlag ? `\n  - *Flagged Deck Gap:* ${prevPartner.weaknessFlag}` : '') +
+              `\n  - **Verified Founder Answer / New Knowledge:** ${item.content}`,
+          );
+        } else {
+          qaLines.push(`- **Verified Founder Clarification / New Knowledge:** ${item.content}`);
+        }
+      }
+    }
+
+    const flaggedGaps = Array.from(
+      new Set([
+        ...grillHistory.filter((h) => h.weaknessFlag).map((h) => h.weaknessFlag as string),
+        ...((selectedRoom.icEvaluation?.dealKillers || []) as string[]),
+      ]),
+    ).slice(0, 8);
+
+    const kbText = String(selectedRoom.privateKnowledgeBase || '');
+    const hardenedIdx = kbText.indexOf('[IC-HARDENED DILIGENCE DEFENSES]');
+    const hardenedNotes = hardenedIdx >= 0 ? kbText.slice(hardenedIdx).trim().slice(0, 2500) : '';
+
+    const promptSections: string[] = [
+      `[UPDATE_INVESTOR_DOCUMENTS]`,
+      `Please edit and regenerate my Pitch Deck PDF, Business Plan PDF, and Interactive Pitch Room for **${companyName}** (Industry: ${industry}, Funding Stage: ${fundingStage}, Target Raise: ${targetRaise}, Target Region: ${targetRegion}${websiteUrl ? `, Website: ${websiteUrl}` : ''}) using all of the new verified founder knowledge and Investor Challenge takeaways below.`,
+    ];
+
+    if (qaLines.length > 0) {
+      promptSections.push(`## Verified Founder Answers & New Knowledge from Investor Challenge\n${qaLines.join('\n')}`);
+    }
+
+    if (flaggedGaps.length > 0) {
+      promptSections.push(
+        `## Investor Deal-Killers & Deck Gaps to Patch\n${flaggedGaps.map((g) => `- ${g}`).join('\n')}`,
+      );
+    }
+
+    if (hardenedNotes) {
+      promptSections.push(`## Previously Hardened Diligence Notes\n${hardenedNotes}`);
+    }
+
+    promptSections.push(
+      `## Document Edit Instructions\n- Weave all verified founder clarifications (business model, monetization mechanics, GTM flywheel, enterprise conversion path, defensibility/moat, and verified traction) directly into both the 12-Slide Pitch Deck PDF and the Comprehensive Business Plan PDF.\n- Stay strictly truthful to the founder's real numbers and mechanisms — never fabricate metrics.\n- Save the updated PDFs to my Supporting Documents vault and sync my Interactive Pitch Room & AI Founder Twin.`,
+    );
+
+    const prompt = promptSections.join('\n\n');
+
+    if (onUpdateDocumentsWithKnowledge) {
+      onClose();
+      onUpdateDocumentsWithKnowledge(prompt, companyName);
+      return;
+    }
+
+    try {
+      sessionStorage.setItem(
+        'nexora_update_investor_docs_payload',
+        JSON.stringify({ prompt, companyName, createdAt: Date.now() }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+    onClose();
+    if (onNavigate) {
+      onNavigate('/app');
+    } else if (typeof window !== 'undefined') {
+      window.location.href = '/app';
     }
   };
 
@@ -461,7 +570,7 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
     await fetch(`${API_BASE}/api/v1/pitch-rooms/${encodeURIComponent(selectedRoom.id)}/revoke-token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ userUid, token }),
     });
     await loadRooms();
   };
@@ -515,6 +624,7 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
         style={{
           width: '100%',
           maxWidth: '980px',
+          height: activeTab === 'ic' ? 'min(88vh, 780px)' : undefined,
           maxHeight: '90vh',
           overflow: 'hidden',
           display: 'flex',
@@ -655,15 +765,81 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
         </div>
 
         {/* TAB BODY */}
-        <div style={{ flex: 1, overflowY: 'auto', padding: '20px 22px' }}>
-          {loadingRooms && <div style={{ color: '#94a3b8', fontSize: '13px' }}>Loading Pitch Rooms...</div>}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: activeTab === 'ic' ? 'hidden' : 'auto',
+            padding: activeTab === 'ic' ? '16px 22px' : '20px 22px',
+            display: activeTab === 'ic' ? 'flex' : 'block',
+            flexDirection: 'column',
+          }}
+          className={activeTab === 'ic' ? 'max-md:!overflow-y-auto max-md:!block' : undefined}
+        >
+          {loadingRooms && <div style={{ color: '#94a3b8', fontSize: '13px' }}>Loading your projects...</div>}
+
+          {!loadingRooms && rooms.length === 0 && (
+            <div
+              style={{
+                padding: '44px 20px',
+                textAlign: 'center',
+                borderRadius: '14px',
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid rgba(255,255,255,0.08)',
+              }}
+            >
+              <Flame className="w-10 h-10 text-amber-400 mx-auto mb-3" />
+              <div style={{ fontSize: '15px', fontWeight: 800, color: '#fff', marginBottom: '6px' }}>
+                No Investor Projects Found in Your Account Yet
+              </div>
+              <p style={{ fontSize: '12.5px', color: '#94a3b8', maxWidth: '460px', margin: '0 auto 14px', lineHeight: 1.55 }}>
+                Only projects created under your signed-in account appear here. Start a <strong>Find Investors</strong> task and generate your Pitch Deck or Business Plan to launch your private Pitch Room &amp; Investor Challenge.
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                style={{
+                  padding: '9px 18px',
+                  borderRadius: '10px',
+                  background: 'linear-gradient(135deg, #10b981, #059669)',
+                  color: '#022c22',
+                  fontWeight: 800,
+                  fontSize: '12.5px',
+                  border: 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                Back to Workspace
+              </button>
+            </div>
+          )}
 
           {/* ==================== TAB 1: 3-PARTNER AI IC GRILL ==================== */}
           {!loadingRooms && activeTab === 'ic' && selectedRoom && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: '18px' }} className="max-md:!grid-cols-1">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1.35fr 1fr',
+                gap: '18px',
+                flex: 1,
+                minHeight: 0,
+                height: '100%',
+              }}
+              className="max-md:!grid-cols-1 max-md:!h-auto"
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                  minHeight: 0,
+                  height: '100%',
+                  overflow: 'hidden',
+                }}
+                className="max-md:!h-auto max-md:!overflow-visible"
+              >
                 {/* 3 Partner Cards */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', flexShrink: 0 }}>
                   {PARTNERS.map((p, idx) => (
                     <div
                       key={p.id}
@@ -680,11 +856,11 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
                   ))}
                 </div>
 
-                {/* Grill Transcript */}
+                {/* Grill Transcript (Independent scroll area; reply box stays pinned in modal footer below) */}
                 <div
                   style={{
-                    minHeight: '280px',
-                    maxHeight: '340px',
+                    flex: 1,
+                    minHeight: '220px',
                     overflowY: 'auto',
                     padding: '14px',
                     borderRadius: '14px',
@@ -751,70 +927,11 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
                       </div>
                     ))
                   )}
+                  <div ref={grillEndRef} />
                 </div>
-
-                {/* Reply Composer */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (founderReply.trim()) void runGrillTurn(founderReply.trim());
-                  }}
-                  style={{ display: 'flex', gap: '8px' }}
-                >
-                  <button
-                    type="button"
-                    onClick={toggleMic}
-                    style={{
-                      padding: '9px 11px',
-                      borderRadius: '10px',
-                      background: micOn ? '#ef4444' : 'rgba(255,255,255,0.07)',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                      color: '#fff',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {micOn ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setVoiceSpeak(!voiceSpeak)}
-                    style={{
-                      padding: '9px 11px',
-                      borderRadius: '10px',
-                      background: voiceSpeak ? 'rgba(16,185,129,0.2)' : 'rgba(255,255,255,0.07)',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                      color: voiceSpeak ? '#6ee7b7' : '#94a3b8',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {voiceSpeak ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                  </button>
-                  <input
-                    value={founderReply}
-                    onChange={(e) => setFounderReply(e.target.value)}
-                    placeholder="Defend your metrics, moat, or GTM strategy..."
-                    className="auth-input"
-                    style={{ flex: 1 }}
-                  />
-                  <button
-                    type="submit"
-                    disabled={grilling || !founderReply.trim()}
-                    style={{
-                      padding: '9px 14px',
-                      borderRadius: '10px',
-                      background: '#10b981',
-                      color: '#022c22',
-                      fontWeight: 800,
-                      border: 'none',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Send className="w-4 h-4" />
-                  </button>
-                </form>
               </div>
 
-              {/* Right Column: Fundability Score + Deal-Killers + 1-Click Auto-Harden */}
+              {/* Right Column: Fundability Score + Deal-Killers + 1-Click Auto-Harden (Scrolls independently) */}
               <div
                 style={{
                   padding: '16px',
@@ -824,7 +941,10 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '12px',
+                  minHeight: 0,
+                  overflowY: 'auto',
                 }}
+                className="max-md:!overflow-visible"
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: '12px', fontWeight: 800, color: '#cbd5e1', textTransform: 'uppercase' }}>
@@ -932,6 +1052,49 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
                     Click <strong>Run Full IC Score</strong> or answer 1–2 partner grill questions to generate your 0–100 Fundability Score and unlock 1-Click Auto-Hardening.
                   </div>
                 )}
+
+                {/* Always-visible bridge to edit & regenerate Pitch Deck + Business Plan PDFs in Chat */}
+                <div
+                  style={{
+                    marginTop: '4px',
+                    paddingTop: '12px',
+                    borderTop: '1px solid rgba(255,255,255,0.08)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={handleUpdateDocumentsWithNewKnowledge}
+                    style={{
+                      width: '100%',
+                      padding: '11px 14px',
+                      borderRadius: '10px',
+                      background: 'linear-gradient(135deg, #2563eb, #4f46e5)',
+                      color: '#ffffff',
+                      fontWeight: 800,
+                      fontSize: '12.5px',
+                      border: '1px solid rgba(96, 165, 250, 0.5)',
+                      boxShadow: '0 4px 16px rgba(37, 99, 235, 0.28)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '7px',
+                    }}
+                  >
+                    <FileText className="w-4 h-4" />
+                    <span>Update Your Documents with New Knowledge</span>
+                  </button>
+                  <div style={{ fontSize: '10.5px', color: '#94a3b8', lineHeight: 1.45, textAlign: 'center' }}>
+                    Opens your Investor Agent chat to edit &amp; regenerate your Pitch Deck PDF and Business Plan PDF with{' '}
+                    {grillHistory.filter((h) => h.role === 'founder').length > 0
+                      ? `${grillHistory.filter((h) => h.role === 'founder').length} founder defense${grillHistory.filter((h) => h.role === 'founder').length === 1 ? '' : 's'} & flagged gaps`
+                      : 'your Pitch Studio findings'}
+                    .
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -1674,6 +1837,82 @@ export const InvestmentCommitteeSimulator: React.FC<InvestmentCommitteeSimulator
             </div>
           )}
         </div>
+
+        {/* Fixed Bottom Reply Composer for Mock Investor Panel (never scrolls) */}
+        {!loadingRooms && activeTab === 'ic' && selectedRoom && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (founderReply.trim()) void runGrillTurn(founderReply.trim());
+            }}
+            style={{
+              flexShrink: 0,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '12px 22px',
+              borderTop: '1px solid rgba(255,255,255,0.09)',
+              background: '#0f172a',
+            }}
+          >
+            <button
+              type="button"
+              onClick={toggleMic}
+              title={micOn ? 'Stop voice input' : 'Speak your answer'}
+              style={{
+                padding: '9px 11px',
+                borderRadius: '10px',
+                background: micOn ? '#ef4444' : 'rgba(255,255,255,0.07)',
+                border: '1px solid rgba(255,255,255,0.12)',
+                color: '#fff',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              {micOn ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setVoiceSpeak(!voiceSpeak)}
+              title={voiceSpeak ? 'Mute partner voice' : 'Read partner questions aloud'}
+              style={{
+                padding: '9px 11px',
+                borderRadius: '10px',
+                background: voiceSpeak ? 'rgba(16,185,129,0.2)' : 'rgba(255,255,255,0.07)',
+                border: '1px solid rgba(255,255,255,0.12)',
+                color: voiceSpeak ? '#6ee7b7' : '#94a3b8',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              {voiceSpeak ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
+            <input
+              value={founderReply}
+              onChange={(e) => setFounderReply(e.target.value)}
+              placeholder="Defend your metrics, moat, or GTM strategy..."
+              className="auth-input"
+              style={{ flex: 1, minWidth: 0 }}
+            />
+            <button
+              type="submit"
+              disabled={grilling || !founderReply.trim()}
+              style={{
+                padding: '9px 16px',
+                borderRadius: '10px',
+                background: '#10b981',
+                color: '#022c22',
+                fontWeight: 800,
+                border: 'none',
+                cursor: grilling || !founderReply.trim() ? 'not-allowed' : 'pointer',
+                opacity: grilling || !founderReply.trim() ? 0.55 : 1,
+                flexShrink: 0,
+              }}
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

@@ -226,6 +226,15 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
   protected needsReviewBeforeSubmit(userMessage: string, context?: AgentExecutionContext): boolean {
     const lower = (userMessage || '').toLowerCase();
 
+    // 0. Explicit document draft / update commands ALWAYS stay in review mode (never dispatch to investors/employers)
+    if (
+      lower.includes('[update_investor_documents]') ||
+      lower.includes('[draft_pitch_deck]') ||
+      lower.includes('[draft_business_plan]')
+    ) {
+      return true;
+    }
+
     // 1. Candidate Dossier modal submission with uploaded CV is an explicit user submit action
     if (
       lower.includes('candidate profile & documents registered') ||
@@ -342,18 +351,22 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
 
         const msgText = context.userMessage || '';
         const wantsInterviewFirst = /\[INTERVIEW_FIRST\]/i.test(msgText);
+        const wantsKnowledgeUpdate = /\[UPDATE_INVESTOR_DOCUMENTS\]/i.test(msgText);
         const wantsPitchDeck =
+          wantsKnowledgeUpdate ||
           /\[DRAFT_PITCH_DECK\]/i.test(msgText) ||
           /pitch\s+deck\s*:\*\*[^\n]*ai\s+to\s+draft/i.test(msgText) ||
           /\b(?:create|draft|generate|build|make|update|revise|distill)\b[^\n]{0,55}\bpitch\s+deck\b/i.test(msgText) ||
           /\bfrom\s+(?:my\s+|the\s+)?business\s+plan\b/i.test(msgText);
         const wantsBusinessPlan =
+          wantsKnowledgeUpdate ||
           /\[DRAFT_BUSINESS_PLAN\]/i.test(msgText) ||
           /business\s+plan\s*:\*\*[^\n]*ai\s+to\s+draft/i.test(msgText) ||
           /\b(?:create|draft|generate|build|make|update|revise)\b[^\n]{0,55}\bbusiness\s+plan\b/i.test(msgText);
         const wantsBothDocs =
-          /\b(?:both|pitch\s+deck\s+and\s+business\s+plan|business\s+plan\s+and\s+pitch\s+deck)\b/i.test(msgText) &&
-          /\b(?:create|draft|generate|build|make|update|revise|drafted)\b/i.test(msgText);
+          wantsKnowledgeUpdate ||
+          (/\b(?:both|pitch\s+deck\s+and\s+business\s+plan|business\s+plan\s+and\s+pitch\s+deck|my\s+documents|investor\s+documents)\b/i.test(msgText) &&
+            /\b(?:create|draft|generate|build|make|update|revise|regenerate|drafted)\b/i.test(msgText));
 
         const shouldGeneratePitchDeck = wantsPitchDeck || wantsBothDocs;
         const shouldGenerateBusinessPlan = wantsBusinessPlan || wantsBothDocs;
@@ -370,6 +383,53 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
               founderEmail: context.profile.email || undefined,
               targetRegion: context.profile.targetCountries[0] || undefined,
             });
+
+            // Hydrate venture metadata & any IC-hardened defenses from the founder's existing Pitch Room
+            const userRooms = platformStore
+              .getState()
+              .pitchRooms.filter((r) => r.userUid === resolvedUidForInv || r.userUid === context.customerId);
+            const matchedRoom =
+              userRooms.find(
+                (r) =>
+                  r.companyName &&
+                  startupCtx.companyName &&
+                  r.companyName.trim().toLowerCase() === startupCtx.companyName.trim().toLowerCase(),
+              ) || userRooms[0];
+            if (matchedRoom) {
+              if (!startupCtx.companyName || startupCtx.companyName === 'Startup Venture' || startupCtx.companyName === context.profile.fullName) {
+                startupCtx.companyName = matchedRoom.companyName;
+              }
+              if (!startupCtx.industry || startupCtx.industry === 'Technology & AI') {
+                startupCtx.industry = matchedRoom.industry || startupCtx.industry;
+              }
+              if (!startupCtx.fundingStage || startupCtx.fundingStage === 'Pre-Seed / Seed') {
+                startupCtx.fundingStage = matchedRoom.fundingStage || startupCtx.fundingStage;
+              }
+              if (!startupCtx.targetRaise || startupCtx.targetRaise === '$250,000') {
+                startupCtx.targetRaise = matchedRoom.targetRaise || startupCtx.targetRaise;
+              }
+              if (!startupCtx.targetRegion || startupCtx.targetRegion === 'Global') {
+                startupCtx.targetRegion = matchedRoom.location || startupCtx.targetRegion;
+              }
+              if (!startupCtx.websiteUrl && matchedRoom.websiteUrl) {
+                startupCtx.websiteUrl = matchedRoom.websiteUrl;
+              }
+              if (!startupCtx.founderEmail && matchedRoom.founderEmail) {
+                startupCtx.founderEmail = matchedRoom.founderEmail;
+              }
+            }
+
+            if (wantsKnowledgeUpdate) {
+              const cleanedUpdateBody = msgText.replace(/\[UPDATE_INVESTOR_DOCUMENTS\]/gi, '').trim();
+              const hardenedIdx = (matchedRoom?.privateKnowledgeBase || '').indexOf('[IC-HARDENED DILIGENCE DEFENSES]');
+              const existingHardened =
+                hardenedIdx >= 0 ? matchedRoom!.privateKnowledgeBase.slice(hardenedIdx) : '';
+              startupCtx.newKnowledgeNotes = [cleanedUpdateBody, existingHardened]
+                .filter(Boolean)
+                .join('\n\n')
+                .slice(0, 9000);
+            }
+
             if (startupCtx.websiteUrl) {
               const scraped = await fetchHtmlQuick(startupCtx.websiteUrl, 4000).catch(() => null);
               if (scraped?.html) {
@@ -402,7 +462,9 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
               const summaryLines: string[] = [];
               if (pkg.pitchDeck && pkg.businessPlan) {
                 summaryLines.push(
-                  `I have created **both** investor documents for **${startupCtx.companyName}**:`,
+                  wantsKnowledgeUpdate
+                    ? `I have **updated and regenerated both** investor documents for **${startupCtx.companyName}** using your new Investor Challenge defenses & verified knowledge:`
+                    : `I have created **both** investor documents for **${startupCtx.companyName}**:`,
                   `- **12-Slide Widescreen Pitch Deck:** \`${pkg.pitchDeck.fileName}\``,
                   `- **Comprehensive Business Plan:** \`${pkg.businessPlan.fileName}\``,
                 );
@@ -424,8 +486,10 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
                 '',
                 ...(pkg.pitchRoom
                   ? [
-                      `🚀 **Interactive AI Pitch Room Created:** \`/pitch-room/${pkg.pitchRoom.slug}\` — VCs can talk directly to your Founder Twin AI, explore polymorphic thesis-matched slides, and unlock your Business Plan via 1-click Mutual NDA. Your project is also ready for the **Projects Showcase & Backing Portal** (\`/projects\`).`,
-                      `⚔️ **Pro Tip:** Run the **3-Partner AI Investment Committee Grill** before submitting to get your 0–100 Fundability Score & auto-harden weak slides!`,
+                      wantsKnowledgeUpdate
+                        ? `🚀 **Interactive AI Pitch Room & Founder Twin AI Updated:** \`/pitch-room/${pkg.pitchRoom.slug}\` — Your slides, Business Plan, Text AI Twin, and Video Founder Twin are now synced with your latest verified defenses.`
+                        : `🚀 **Interactive AI Pitch Room Created:** \`/pitch-room/${pkg.pitchRoom.slug}\` — VCs can talk directly to your Founder Twin AI, explore polymorphic thesis-matched slides, and unlock your Business Plan via 1-click Mutual NDA. Your project is also ready for the **Projects Showcase & Backing Portal** (\`/projects\`).`,
+                      `⚔️ **Pro Tip:** Click **🔥 Investor Challenge — Strengthen Your Pitch** below to stress-test your deck with the 3-Partner AI Investment Committee, get your 0–100 Fundability Score, and harden weak spots before submitting!`,
                       '',
                     ]
                   : []),

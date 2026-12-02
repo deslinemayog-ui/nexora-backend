@@ -29,6 +29,7 @@ export interface StartupContextInput {
   websiteUrl?: string;
   traction?: string;
   notes?: string;
+  newKnowledgeNotes?: string;
   scrapedWebsiteSummary?: string;
   uploadedBusinessPlanText?: string;
   uploadedPitchDeckText?: string;
@@ -523,11 +524,19 @@ export async function generateStructuredPitchDeckWithAI(
   ctx: StartupContextInput,
   customerId: string,
 ): Promise<PitchDeckOptions> {
-  const sourceBlock = ctx.uploadedBusinessPlanText
-    ? `AUTHORITATIVE UPLOADED BUSINESS PLAN CONTENT (USE THIS AS THE PRIMARY SOURCE OF TRUTH — preserve real facts, numbers, market data, product details, traction, team, and ask; distill into punchy teaser-level slides without dumping confidential trade secrets):\n${ctx.uploadedBusinessPlanText.slice(0, 14000)}`
+  const baselineBlock = ctx.uploadedBusinessPlanText
+    ? `AUTHORITATIVE EXISTING BUSINESS PLAN CONTENT (baseline source of truth — preserve real facts, market data, product details, traction, team, and ask; distill into punchy teaser-level slides without dumping confidential trade secrets):\n${ctx.uploadedBusinessPlanText.slice(0, 12000)}`
     : ctx.uploadedPitchDeckText
       ? `EXISTING PITCH DECK CONTENT TO UPGRADE:\n${ctx.uploadedPitchDeckText.slice(0, 10000)}`
       : `STARTUP DETAILS & NOTES:\n${ctx.notes || 'No additional notes provided.'}`;
+
+  const newKnowledgeBlock = ctx.newKnowledgeNotes?.trim()
+    ? `\n\nMANDATORY NEW VERIFIED FOUNDER KNOWLEDGE & INVESTOR CHALLENGE DEFENSES (HIGHEST PRIORITY — MUST BE WOVEN DIRECTLY INTO THE RELEVANT SLIDES AND SUPERSEDES ANY OLDER, VAGUE, OR CONTRADICTORY CLAIMS ABOVE):\n${ctx.newKnowledgeNotes.slice(0, 8000)}`
+    : ctx.notes && (ctx.uploadedBusinessPlanText || ctx.uploadedPitchDeckText)
+      ? `\n\nLATEST FOUNDER NOTES & REQUESTED EDITS (INTEGRATE INTO RELEVANT SLIDES):\n${ctx.notes.slice(0, 4000)}`
+      : '';
+
+  const sourceBlock = `${baselineBlock}${newKnowledgeBlock}`;
 
   const prompt = `Create a sharp, investor-ready 11-slide Pitch Deck JSON (plus Cover = 12 slides total) for "${ctx.companyName}".
 
@@ -628,9 +637,25 @@ export async function generateStructuredBusinessPlanWithAI(
   ctx: StartupContextInput,
   customerId: string,
 ): Promise<BusinessPlanOptions> {
-  const sourceBlock = ctx.uploadedPitchDeckText
-    ? `UPLOADED PITCH DECK CONTENT (EXPAND INTO A FULL INVESTOR BUSINESS PLAN):\n${ctx.uploadedPitchDeckText.slice(0, 12000)}`
-    : `STARTUP DETAILS & NOTES:\n${ctx.notes || 'No additional notes provided.'}`;
+  const baselineParts = [
+    ctx.uploadedBusinessPlanText
+      ? `EXISTING BUSINESS PLAN CONTENT TO PRESERVE & UPGRADE:\n${ctx.uploadedBusinessPlanText.slice(0, 9000)}`
+      : '',
+    ctx.uploadedPitchDeckText
+      ? `EXISTING PITCH DECK CONTENT (EXPAND INTO A FULL INVESTOR BUSINESS PLAN):\n${ctx.uploadedPitchDeckText.slice(0, 6000)}`
+      : '',
+    !ctx.uploadedBusinessPlanText && !ctx.uploadedPitchDeckText
+      ? `STARTUP DETAILS & NOTES:\n${ctx.notes || 'No additional notes provided.'}`
+      : '',
+  ].filter(Boolean);
+
+  const newKnowledgeBlock = ctx.newKnowledgeNotes?.trim()
+    ? `MANDATORY NEW VERIFIED FOUNDER KNOWLEDGE & INVESTOR CHALLENGE DEFENSES (HIGHEST PRIORITY — MUST BE INTEGRATED THOROUGHLY ACROSS EXECUTIVE SUMMARY, BUSINESS MODEL, UNIT ECONOMICS, GTM, COMPETITIVE MOAT, TRACTION, AND ROADMAP; SUPERSEDES ANY OLDER OR WEAKER CLAIMS):\n${ctx.newKnowledgeNotes.slice(0, 8000)}`
+    : ctx.notes && (ctx.uploadedBusinessPlanText || ctx.uploadedPitchDeckText)
+      ? `LATEST FOUNDER NOTES & REQUESTED EDITS (INTEGRATE INTO RELEVANT SECTIONS):\n${ctx.notes.slice(0, 4000)}`
+      : '';
+
+  const sourceBlock = [...baselineParts, newKnowledgeBlock].filter(Boolean).join('\n\n');
 
   const prompt = `Create a thorough, investor-grade Business Plan JSON for "${ctx.companyName}".
 
@@ -871,6 +896,7 @@ export async function buildInvestorDocumentPackage(params: {
         ? capturedDeckOpts.slides
         : buildFallbackPitchDeck(ctx).slides;
     const privateKbParts = [
+      ctx.newKnowledgeNotes ? `[VERIFIED FOUNDER KNOWLEDGE & INVESTOR CHALLENGE UPDATES]\n${ctx.newKnowledgeNotes.slice(0, 6000)}` : '',
       ctx.notes || '',
       ctx.uploadedBusinessPlanText ? ctx.uploadedBusinessPlanText.slice(0, 6000) : '',
       ctx.scrapedWebsiteSummary ? ctx.scrapedWebsiteSummary.slice(0, 1500) : '',
