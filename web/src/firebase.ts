@@ -217,6 +217,23 @@ export async function saveCandidateDossier(userId: string, dossier: CandidateDos
   }
 }
 
+export async function saveUserCreditBalanceCents(userId: string, balanceCents: number): Promise<void> {
+  if (!userId || userId === 'guest-user' || !Number.isFinite(balanceCents)) return;
+  try {
+    const clean = Math.max(0, Math.round(balanceCents));
+    await setDoc(
+      doc(db, 'users', userId),
+      {
+        creditBalanceCents: clean,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true },
+    );
+  } catch (err) {
+    console.warn('Could not persist updated creditBalanceCents to Firestore:', err);
+  }
+}
+
 export async function loadUserCreditBalance(userId: string): Promise<string | null> {
   if (!userId || userId === 'guest-user') return null;
   try {
@@ -427,6 +444,7 @@ export interface FirestoreAgentConfig {
   description: string;
   costPerSubmissionCents: number;
   costPerSubmissionDollars: string;
+  billingUnit?: 'per_submission' | 'per_hour' | 'per_minute';
   sortOrder: number;
   isActive: boolean;
 }
@@ -436,9 +454,10 @@ const DEFAULT_FIRESTORE_AGENTS: Omit<FirestoreAgentConfig, 'id'>[] = [
     agentType: 'JOB_AGENT',
     taskKey: 'employment',
     name: 'Find Employment',
-    description: 'Draft CV, match Indeed/Adzuna/Remotive roles & apply autonomously',
+    description: 'Draft CV, match live multi-sector roles for any profession & apply autonomously',
     costPerSubmissionCents: 25,
     costPerSubmissionDollars: '0.25',
+    billingUnit: 'per_submission',
     sortOrder: 1,
     isActive: true,
   },
@@ -449,6 +468,7 @@ const DEFAULT_FIRESTORE_AGENTS: Omit<FirestoreAgentConfig, 'id'>[] = [
     description: 'Build Relocation & Visa Dossier PDF, match sponsored roles & pathways',
     costPerSubmissionCents: 200,
     costPerSubmissionDollars: '2.00',
+    billingUnit: 'per_submission',
     sortOrder: 2,
     isActive: true,
   },
@@ -456,9 +476,10 @@ const DEFAULT_FIRESTORE_AGENTS: Omit<FirestoreAgentConfig, 'id'>[] = [
     agentType: 'INVESTOR_AGENT',
     taskKey: 'investors',
     name: 'Find Investors',
-    description: 'Compile Investor Pitch PDF, match VCs/accelerators & submit',
+    description: 'Compile Investor Pitch Deck & Business Plan, launch AI Pitch Room & submit to VCs',
     costPerSubmissionCents: 100,
     costPerSubmissionDollars: '1.00',
+    billingUnit: 'per_submission',
     sortOrder: 3,
     isActive: true,
   },
@@ -469,14 +490,28 @@ const DEFAULT_FIRESTORE_AGENTS: Omit<FirestoreAgentConfig, 'id'>[] = [
     description: 'Draft Motivation Letter PDF, match global scholarships & apply',
     costPerSubmissionCents: 100,
     costPerSubmissionDollars: '1.00',
+    billingUnit: 'per_submission',
     sortOrder: 4,
+    isActive: true,
+  },
+  {
+    agentType: 'MEETING_AGENT',
+    taskKey: 'meeting-agent',
+    name: 'Get an AI Agent',
+    description: 'Deploy a photorealistic AI video agent into Google Meet, Zoom & Teams',
+    costPerSubmissionCents: 2900,
+    costPerSubmissionDollars: '29.00',
+    billingUnit: 'per_hour',
+    sortOrder: 5,
     isActive: true,
   },
 ];
 
+const REMOVED_AGENT_DOC_IDS = new Set(['PITCH_TWIN_AGENT', 'AUTOPILOT_AGENT']);
+
 /**
- * Load all 4 task categories / agent fees directly from Firebase Firestore (`agents` collection),
- * seeding any missing category documents so they can be viewed and edited in Firebase Console.
+ * Load all 5 specialist agents & fees directly from Firebase Firestore (`agents` collection),
+ * seeding any missing agent documents and cleaning up any stray non-agent docs.
  */
 export async function loadOrSeedFirestoreAgents(): Promise<FirestoreAgentConfig[]> {
   try {
@@ -485,6 +520,10 @@ export async function loadOrSeedFirestoreAgents(): Promise<FirestoreAgentConfig[
     const byId = new Map<string, FirestoreAgentConfig>();
 
     for (const d of snap.docs) {
+      if (REMOVED_AGENT_DOC_IDS.has(d.id)) {
+        void deleteDoc(doc(db, 'agents', d.id)).catch(() => undefined);
+        continue;
+      }
       const raw = d.data() as Partial<FirestoreAgentConfig>;
       const cents =
         typeof raw.costPerSubmissionCents === 'number'
@@ -493,15 +532,17 @@ export async function loadOrSeedFirestoreAgents(): Promise<FirestoreAgentConfig[
             ? Math.round(parseFloat(raw.costPerSubmissionDollars) * 100)
             : 100;
       const safeCents = Number.isFinite(cents) ? cents : 100;
+      const fallbackDef = DEFAULT_FIRESTORE_AGENTS.find((x) => x.agentType === (raw.agentType || d.id));
       byId.set(d.id, {
         id: d.id,
         agentType: raw.agentType || d.id,
-        taskKey: raw.taskKey || 'employment',
-        name: raw.name || d.id,
-        description: raw.description || '',
+        taskKey: raw.taskKey || fallbackDef?.taskKey || 'employment',
+        name: raw.name || fallbackDef?.name || d.id,
+        description: raw.description || fallbackDef?.description || '',
         costPerSubmissionCents: safeCents,
         costPerSubmissionDollars: (safeCents / 100).toFixed(2),
-        sortOrder: typeof raw.sortOrder === 'number' ? raw.sortOrder : 99,
+        billingUnit: raw.billingUnit || fallbackDef?.billingUnit || 'per_submission',
+        sortOrder: typeof raw.sortOrder === 'number' ? raw.sortOrder : fallbackDef?.sortOrder ?? 99,
         isActive: raw.isActive !== false,
       });
     }

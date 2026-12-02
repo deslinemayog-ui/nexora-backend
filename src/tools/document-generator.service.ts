@@ -202,10 +202,10 @@ export class DocumentGeneratorService {
         format: 'A4',
         printBackground: true,
         margin: {
-          top: '22mm',
-          bottom: '22mm',
-          left: '18mm',
-          right: '18mm',
+          top: '17mm',
+          bottom: '17mm',
+          left: '16mm',
+          right: '16mm',
         },
         displayHeaderFooter: true,
         headerTemplate: `
@@ -360,12 +360,19 @@ export class DocumentGeneratorService {
     
     /* Cover Page Styling */
     .cover-page {
-      min-height: 940px;
+      min-height: 235mm;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      padding: 40px 20px;
+      padding: 20px 12px;
       position: relative;
+    }
+    .section-container {
+      margin-bottom: 24px;
+    }
+    .section-header {
+      break-after: avoid;
+      page-break-after: avoid;
     }
     .cover-top {
       display: flex;
@@ -737,7 +744,7 @@ export class DocumentGeneratorService {
       : '';
 
     return `
-      <div class="section-container ${isLast ? '' : 'page-break'}">
+      <div class="section-container">
         <div class="section-header">
           <div class="section-number">Section ${index}</div>
           <h2 class="section-title">${this.escapeHtml(section.title.replace(/^\d+\.\s*/, ''))}</h2>
@@ -1195,8 +1202,8 @@ export class DocumentGeneratorService {
     .kpi-lbl { font-size: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.7px; color: #64748b; }
     .kpi-val { font-size: 10.5px; font-weight: 800; color: #0f172a; margin-top: 3px; }
     .diagram-box svg { max-height: 158px !important; }
-    .sop-section { margin-top: 14px; page-break-inside: avoid; }
-    .sop-sec-head { display: flex; align-items: center; gap: 8px; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 8px; }
+    .sop-section { margin-top: 14px; }
+    .sop-sec-head { display: flex; align-items: center; gap: 8px; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 8px; break-after: avoid; page-break-after: avoid; }
     .sop-sec-num { font-size: 9.5px; font-weight: 800; color: #6d28d9; background: #f5f3ff; border: 1px solid #ddd6fe; padding: 2px 7px; border-radius: 999px; }
     .sop-sec-head h2 { font-size: 11.5px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.6px; margin: 0; }
     .sop-section p { font-size: 10px; color: #334155; margin: 0 0 7px 0; text-align: justify; }
@@ -1357,7 +1364,7 @@ export class DocumentGeneratorService {
     .kpi-val { font-size: 10px; font-weight: 800; color: #0f172a; margin-top: 3px; line-height: 1.3; }
     .diagram-box svg { max-height: 152px !important; }
     .sec-head { display: flex; align-items: center; gap: 8px; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 4px; margin: 14px 0 8px 0; break-after: avoid; page-break-after: avoid; }
-    .chk-section { page-break-inside: avoid; break-inside: avoid; }
+    .chk-section { margin-bottom: 10px; }
     .sec-num { font-size: 9px; font-weight: 800; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 2px 7px; border-radius: 999px; }
     .sec-head h2 { font-size: 11px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.6px; margin: 0; }
     .summary-p { font-size: 9.8px; color: #334155; margin: 0 0 8px 0; text-align: justify; line-height: 1.6; }
@@ -2143,8 +2150,8 @@ export class DocumentGeneratorService {
       flex: 1;
       display: flex;
       flex-direction: column;
-      justify-content: center;
-      padding: 14px 0;
+      justify-content: flex-start;
+      padding: 16px 0 8px;
     }
     .slide-title {
       font-size: 30px;

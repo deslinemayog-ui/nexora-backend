@@ -55,11 +55,18 @@ import {
   buildRelocationDocumentPackage,
   parseRelocationContextFromMessages,
 } from './relocation-documents.service';
+import {
+  evaluateInvestorConflictsAndPolymorph,
+  type InvestorConflictAndPolymorphResult,
+} from './investor-conflict-shield.service';
+import { pitchRoomService } from './pitch-room.service';
 
 export interface InvestorAttachPolicy {
   includePitchDeck: boolean;
   includeBusinessPlan: boolean;
   includeOtherInvestorDocs?: boolean;
+  includePitchRoom?: boolean;
+  skipConflictingVcs?: boolean;
 }
 
 const execFileAsync = promisify(execFile);
@@ -2087,7 +2094,112 @@ export class AutonomousWorkerService {
     });
 
     // Pre-generate hyper-personalized per-company pitches in 1 fast batched AI call
-    const targetsToPersonalize = prioritizedTargets.slice(0, Math.max(maxSmtpEmailsPerRun, 1));
+    let activeTargetsForLoop = prioritizedTargets;
+    let vcConflictMap = new Map<string, InvestorConflictAndPolymorphResult>();
+    let activeInvestorPitchRoomId: string | undefined;
+
+    if (params.agentType === AgentType.INVESTOR_AGENT) {
+      const invPolicy = this.getSessionInvestorAttachPolicy(params.customerId);
+      const resolvedUidInv = this.sessionUserUids.get(params.customerId) || params.customerId;
+      let existingRoom =
+        pitchRoomService.getLatestPitchRoomForUser(resolvedUidInv) ||
+        pitchRoomService.getLatestPitchRoomForUser(params.customerId);
+
+      // Ensure founder always has a live Interactive AI Pitch Room ready to attach on submit
+      if (!existingRoom && parsedInvestorCtx) {
+        const invDocs = platformStore
+          .getState()
+          .supportingDocuments.filter(
+            (d) =>
+              (d.userUid === resolvedUidInv || d.userUid === params.customerId) &&
+              d.agentType === 'INVESTOR_AGENT',
+          );
+        const pdDoc = invDocs.find((d) => d.docType === 'PITCH_DECK');
+        const bpDoc = invDocs.find((d) => d.docType === 'BUSINESS_PLAN');
+        existingRoom = pitchRoomService.upsertPitchRoomFromInvestorPackage({
+          userUid: resolvedUidInv,
+          context: parsedInvestorCtx,
+          slides: [
+            {
+              kicker: '01 · OVERVIEW',
+              title: `${parsedInvestorCtx.companyName} — ${parsedInvestorCtx.fundingStage} Opportunity`,
+              subtitle: productPitch.slice(0, 220),
+              metrics: [
+                { label: 'Target Raise', value: parsedInvestorCtx.targetRaise || '$250,000' },
+                { label: 'Stage', value: parsedInvestorCtx.fundingStage || 'Seed' },
+                { label: 'Market', value: parsedInvestorCtx.targetRegion || 'Global' },
+              ],
+            },
+            {
+              kicker: '02 · THESIS & TRACTION',
+              title: 'Why Now & Execution Proof',
+              bullets: [
+                `Industry Focus: ${parsedInvestorCtx.industry || 'Technology'}`,
+                parsedInvestorCtx.traction
+                  ? `Verified Traction: ${parsedInvestorCtx.traction}`
+                  : 'Production-ready platform solving urgent customer pain points.',
+                'Unlock full Business Plan & Interactive 3-Year Financial Sandbox via 1-click Mutual NDA.',
+              ],
+            },
+          ],
+          privateKnowledgeBase: `${productPitch}\n\n${params.allContextText.slice(0, 6000)}`,
+          pitchDeck: pdDoc
+            ? {
+                fileName: pdDoc.fileName,
+                filePath: '',
+                fileSizeBytes: pdDoc.fileSizeBytes || 0,
+                estimatedPages: 12,
+                downloadUrl: pdDoc.downloadUrl || '',
+                createdAt: pdDoc.createdAt,
+              }
+            : params.generatedDocument,
+          businessPlan: bpDoc
+            ? {
+                fileName: bpDoc.fileName,
+                filePath: '',
+                fileSizeBytes: bpDoc.fileSizeBytes || 0,
+                estimatedPages: 10,
+                downloadUrl: bpDoc.downloadUrl || '',
+                createdAt: bpDoc.createdAt,
+              }
+            : undefined,
+        });
+      }
+      activeInvestorPitchRoomId = existingRoom?.id;
+
+      // Run Competitor Conflict Shield + Per-VC Polymorphic Thesis Engine across candidate VCs
+      this.emitProgress(params.customerId, {
+        phase: `Running Competitor Conflict Shield & crafting polymorphic VC Pitch Rooms...`,
+        sentCount: 0,
+        totalTarget: maxSmtpEmailsPerRun,
+      });
+      vcConflictMap = await evaluateInvestorConflictsAndPolymorph({
+        startup: {
+          companyName: parsedInvestorCtx?.companyName || startupOrProjectName,
+          industry: parsedInvestorCtx?.industry || 'Technology',
+          fundingStage: parsedInvestorCtx?.fundingStage || resolvedInvestorStage,
+          targetRaise: parsedInvestorCtx?.targetRaise || '$250,000',
+          traction: parsedInvestorCtx?.traction,
+          summary: productPitch,
+        },
+        targets: prioritizedTargets.slice(0, Math.max(maxSmtpEmailsPerRun + 4, 8)),
+        customerId: params.customerId,
+        enableLiveScrape: false,
+      });
+
+      // Shield founder IP: skip any HIGH-conflict VC who already backed a direct rival unless founder explicitly disabled shield
+      if (invPolicy.skipConflictingVcs !== false) {
+        const shielded = prioritizedTargets.filter((t) => {
+          const ev = vcConflictMap.get(t.name);
+          return ev?.conflictStatus !== 'HIGH';
+        });
+        if (shielded.length > 0) {
+          activeTargetsForLoop = shielded;
+        }
+      }
+    }
+
+    const targetsToPersonalize = activeTargetsForLoop.slice(0, Math.max(maxSmtpEmailsPerRun, 1));
     const contactDisplayForPitch =
       [params.customerEmail, params.customerPhone]
         .filter((v) => v && v.trim() && v.trim() !== 'Not provided')
@@ -2121,8 +2233,8 @@ export class AutonomousWorkerService {
       });
     }
 
-    for (let targetIdx = 0; targetIdx < prioritizedTargets.length; targetIdx++) {
-      const target = prioritizedTargets[targetIdx]!;
+    for (let targetIdx = 0; targetIdx < activeTargetsForLoop.length; targetIdx++) {
+      const target = activeTargetsForLoop[targetIdx]!;
       const tailored = tailoredPitches.get(`t-${targetIdx}`);
       if (emailsSentCount >= maxSmtpEmailsPerRun || receipts.length >= maxSmtpEmailsPerRun) {
         break;
@@ -2360,6 +2472,31 @@ export class AutonomousWorkerService {
         });
       }
 
+      // Mint per-VC watermarked, polymorphic Interactive AI Pitch Room URL when enabled for INVESTOR_AGENT
+      let vcPitchRoomUrl: string | undefined;
+      let vcPitchRoomWatermark: string | undefined;
+      if (params.agentType === AgentType.INVESTOR_AGENT && activeInvestorPitchRoomId) {
+        const invPolicyForTarget = this.getSessionInvestorAttachPolicy(params.customerId);
+        if (invPolicyForTarget.includePitchRoom !== false) {
+          const vcEval = vcConflictMap.get(target.name);
+          const minted = pitchRoomService.mintPerVcPitchRoomToken({
+            pitchRoomId: activeInvestorPitchRoomId,
+            vcName: target.name,
+            vcEmail: target.contactEmail,
+            vcCategory: target.category,
+            conflictStatus: vcEval?.conflictStatus || 'CLEAR',
+            conflictReason: vcEval?.conflictReason,
+            customThesisSlide: vcEval?.customThesisSlide,
+          });
+          if (minted) {
+            vcPitchRoomUrl = minted.fullUrl;
+            vcPitchRoomWatermark = minted.record.watermarkText;
+            submittedFields.interactive_pitch_room = minted.fullUrl;
+            submittedFields.conflict_shield = `${vcEval?.conflictStatus || 'CLEAR'} (${vcEval?.thesisAlignmentScore ?? 90}% thesis fit)`;
+          }
+        }
+      }
+
       // Attempt live dispatch via Zoho SMTP (when submissionMode allows email and target has verified email)
       const smtpDispatch = shouldSendSmtpForTarget
         ? await this.dispatchEmailAndWebhook({
@@ -2373,6 +2510,8 @@ export class AutonomousWorkerService {
             fields: submittedFields,
             browserProof,
             generatedDocument: params.generatedDocument,
+            pitchRoomUrl: vcPitchRoomUrl,
+            pitchRoomWatermark: vcPitchRoomWatermark,
             shouldSendSmtp: true,
           })
         : null;
@@ -2454,6 +2593,8 @@ export class AutonomousWorkerService {
     fields: Record<string, string>;
     browserProof?: BrowserFormFillResult;
     generatedDocument?: GeneratedDocumentResult;
+    pitchRoomUrl?: string;
+    pitchRoomWatermark?: string;
     shouldSendSmtp: boolean;
   }): Promise<{
     deliveredTo: string;
@@ -2461,8 +2602,21 @@ export class AutonomousWorkerService {
     messageId?: string;
     smtpResponse?: string;
   } | null> {
-    const { customerId, agentType, applicantName, target, receiptId, subject, body, fields, browserProof, generatedDocument, shouldSendSmtp } =
-      params;
+    const {
+      customerId,
+      agentType,
+      applicantName,
+      target,
+      receiptId,
+      subject,
+      body,
+      fields,
+      browserProof,
+      generatedDocument,
+      pitchRoomUrl,
+      pitchRoomWatermark,
+      shouldSendSmtp,
+    } = params;
 
     // 1. If an external webhook or portal intake URL is configured in env, POST the payload
     const webhookUrl = process.env.AUTONOMOUS_SUBMISSION_WEBHOOK_URL;
@@ -2728,6 +2882,8 @@ export class AutonomousWorkerService {
           submittedFields: fields,
           documentLinks: documentLinks.length > 0 ? documentLinks : undefined,
           attachments: attachments.length > 0 ? attachments : undefined,
+          pitchRoomUrl,
+          pitchRoomWatermark,
         });
 
         return {

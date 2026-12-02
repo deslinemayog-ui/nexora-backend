@@ -5,6 +5,9 @@ import { LandingPage } from './pages/LandingPage';
 import { LegalPage } from './pages/LegalPages';
 import { CompanyPortal } from './pages/CompanyPortal';
 import { PublicVacancyPage } from './pages/PublicVacancyPage';
+import { InteractivePitchRoomPage } from './pages/InteractivePitchRoomPage';
+import { PublicProjectsPortalPage } from './pages/PublicProjectsPortalPage';
+import { PublicVacanciesPortalPage } from './pages/PublicVacanciesPortalPage';
 import './styles.css';
 
 const RootRouter: React.FC = () => {
@@ -25,11 +28,29 @@ const RootRouter: React.FC = () => {
   };
 
   const normalized = pathname.split('?')[0].replace(/\/+$/, '') || '/';
+  const isPitchRoomRoute =
+    normalized.startsWith('/pitch-room/') || normalized.startsWith('/projects/');
+
   const hasPaystackRef =
     typeof window !== 'undefined' &&
+    !isPitchRoomRoute &&
     (new URLSearchParams(window.location.search).has('reference') ||
       new URLSearchParams(window.location.search).has('trxref'));
 
+  if (normalized.startsWith('/pitch-room/')) {
+    const tokenOrSlug = decodeURIComponent(normalized.replace('/pitch-room/', '').split('/')[0] || '');
+    return <InteractivePitchRoomPage tokenOrSlug={tokenOrSlug} onNavigate={navigate} />;
+  }
+  if (normalized.startsWith('/projects/')) {
+    const slug = decodeURIComponent(normalized.replace('/projects/', '').split('/')[0] || '');
+    return <InteractivePitchRoomPage tokenOrSlug={slug} onNavigate={navigate} />;
+  }
+  if (normalized === '/projects') {
+    return <PublicProjectsPortalPage onNavigate={navigate} />;
+  }
+  if (normalized === '/vacancies') {
+    return <PublicVacanciesPortalPage onNavigate={navigate} />;
+  }
   if (
     normalized === '/app' ||
     normalized.startsWith('/app/') ||

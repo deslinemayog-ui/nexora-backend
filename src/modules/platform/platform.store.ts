@@ -479,6 +479,149 @@ export interface OrganisationUserRecord {
   updatedAt: string;
 }
 
+export interface PitchRoomSlideRecord {
+  kicker: string;
+  title: string;
+  subtitle?: string;
+  bullets?: string[];
+  metrics?: Array<{ label: string; value: string; note?: string }>;
+  tableData?: { headers: string[]; rows: string[][] };
+  callout?: string;
+}
+
+export interface PitchRoomRecipientTokenRecord {
+  token: string;
+  vcName: string;
+  vcEmail?: string;
+  vcCategory?: string;
+  watermarkText: string;
+  conflictStatus: 'CLEAR' | 'MEDIUM' | 'HIGH';
+  conflictReason?: string;
+  customThesisSlide?: {
+    kicker: string;
+    title: string;
+    subtitle: string;
+    bullets: string[];
+    synergyNote: string;
+  };
+  revoked?: boolean;
+  createdAt: string;
+}
+
+export interface PitchRoomTelemetryRecord {
+  token: string;
+  viewerLabel: string;
+  slideIndex: number;
+  secondsSpent: number;
+  viewedAt: string;
+}
+
+export interface PitchRoomQaRecord {
+  id: string;
+  token: string;
+  viewerLabel: string;
+  question: string;
+  answer: string;
+  jumpToSlideIndex: number;
+  askedAt: string;
+}
+
+export interface PitchRoomNdaRecord {
+  id: string;
+  token: string;
+  signerName: string;
+  signerFirm: string;
+  signerEmail: string;
+  signedAt: string;
+  revoked?: boolean;
+}
+
+export interface PitchRoomIcEvaluationRecord {
+  score: number;
+  verdict: string;
+  breakdown: {
+    market: number;
+    moat: number;
+    unitEconomics: number;
+    traction: number;
+    gtm: number;
+  };
+  dealKillers: string[];
+  partnerNotes: Array<{
+    partner: string;
+    role: string;
+    critique: string;
+  }>;
+  hardenedAt?: string;
+  evaluatedAt: string;
+}
+
+export interface PitchRoomRecord {
+  id: string;
+  slug: string;
+  userUid: string;
+  companyName: string;
+  tagline: string;
+  industry: string;
+  category: string;
+  fundingStage: string;
+  targetRaise: string;
+  targetRaiseUsd: number;
+  raisedUsd: number;
+  pledgedUsd?: number;
+  backerCount: number;
+  founderName: string;
+  founderEmail?: string;
+  location: string;
+  websiteUrl?: string;
+  tavusVideoEnabled?: boolean;
+  tavusReplicaId?: string;
+  tavusReplicaName?: string;
+  tavusVoiceId?: string;
+  tavusVoiceName?: string;
+  tavusMaxMinutesPerCall?: number;
+  isPublic: boolean;
+  acceptsDonations: boolean;
+  pitchDeckPdfUrl?: string;
+  pitchDeckFileName?: string;
+  businessPlanPdfUrl?: string;
+  businessPlanFileName?: string;
+  slides: PitchRoomSlideRecord[];
+  privateKnowledgeBase: string;
+  financialAssumptions: {
+    startingMrrUsd: number;
+    monthlyGrowthPct: number;
+    monthlyChurnPct: number;
+    monthlyBurnUsd: number;
+    arpuUsd: number;
+    targetRaiseUsd: number;
+  };
+  recipientTokens: PitchRoomRecipientTokenRecord[];
+  telemetry: PitchRoomTelemetryRecord[];
+  qaLogs: PitchRoomQaRecord[];
+  ndaUnlocks: PitchRoomNdaRecord[];
+  icEvaluation?: PitchRoomIcEvaluationRecord;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectDonationRecord {
+  id: string;
+  pitchRoomId: string;
+  projectName: string;
+  donorName: string;
+  donorEmail: string;
+  amountUsd: number;
+  currency: string;
+  amountLocal: number;
+  message?: string;
+  supportType: 'DONATION' | 'ANGEL_PLEDGE' | 'GRANT';
+  paymentProvider: 'WALLET' | 'PAYSTACK' | 'DIRECT_PLEDGE';
+  paystackReference?: string;
+  status: 'COMPLETED' | 'PENDING';
+  createdAt: string;
+}
+
 export interface PlatformStoreState {
   organisations: OrganisationRecord[];
   organisationUsers: OrganisationUserRecord[];
@@ -494,6 +637,8 @@ export interface PlatformStoreState {
   documentAccessLogs: DocumentAccessLogRecord[];
   supportingDocuments: SupportingDocumentRecord[];
   invoices: MonthlyInvoiceRecord[];
+  pitchRooms: PitchRoomRecord[];
+  projectDonations: ProjectDonationRecord[];
 }
 
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'nexora-d7346';
@@ -515,6 +660,8 @@ const COLLECTION_MAP: Array<{ key: keyof PlatformStoreState; collection: string 
   { key: 'documentAccessLogs', collection: 'nexora_doc_access_logs' },
   { key: 'supportingDocuments', collection: 'nexora_supporting_docs' },
   { key: 'invoices', collection: 'nexora_invoices' },
+  { key: 'pitchRooms', collection: 'nexora_pitch_rooms' },
+  { key: 'projectDonations', collection: 'nexora_project_donations' },
 ];
 
 const EMPTY_STATE: PlatformStoreState = {
@@ -532,6 +679,8 @@ const EMPTY_STATE: PlatformStoreState = {
   documentAccessLogs: [],
   supportingDocuments: [],
   invoices: [],
+  pitchRooms: [],
+  projectDonations: [],
 };
 
 class PlatformStore {
@@ -560,6 +709,8 @@ class PlatformStore {
       documentAccessLogs: [],
       supportingDocuments: [],
       invoices: [],
+      pitchRooms: [],
+      projectDonations: [],
     };
     if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       void this.syncFromFirebase();

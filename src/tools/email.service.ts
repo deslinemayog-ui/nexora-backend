@@ -188,6 +188,8 @@ export interface BehalfEmailPayload {
   submittedFields: Record<string, string>;
   documentLinks?: Array<{ docType: string; label: string; fileName: string; url?: string }>;
   attachments?: NodemailerSendMailOptions['attachments'];
+  pitchRoomUrl?: string;
+  pitchRoomWatermark?: string;
 }
 
 /**
@@ -264,6 +266,26 @@ export const buildApplicationEmailHtml = (
       </div>`
       : '';
 
+  const pitchRoomHtml =
+    payload.pitchRoomUrl && /^https?:\/\//i.test(payload.pitchRoomUrl)
+      ? `
+      <div style="margin-top: 22px; padding: 20px 22px; border-radius: 12px; background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 60%, #064e3b 100%); border: 1px solid #10b981; color: #ffffff;">
+        <div style="font-size: 10.5px; text-transform: uppercase; letter-spacing: 1.2px; color: #6ee7b7; font-weight: 800; margin-bottom: 6px;">
+          INTERACTIVE AI PITCH ROOM &bull; PRIVATE ACCESS
+        </div>
+        <div style="font-size: 16px; font-weight: 800; color: #ffffff; margin-bottom: 6px;">
+          Talk Directly to the Pitch Deck &amp; Unlock NDA Data Room
+        </div>
+        <div style="font-size: 13px; color: #cbd5e1; line-height: 1.55; margin-bottom: 14px;">
+          Explore tailored interactive slides, ask our Founder Twin AI live diligence questions, and unlock the full Business Plan &amp; 3-Year Interactive Financial Model via 1-click Mutual NDA.
+          ${payload.pitchRoomWatermark ? `<br/><span style="color:#a7f3d0;font-size:11.5px;">Watermarked: ${escapeHtml(payload.pitchRoomWatermark)}</span>` : ''}
+        </div>
+        <a href="${escapeHtml(payload.pitchRoomUrl)}" style="display: inline-block; padding: 11px 20px; border-radius: 9px; background-color: #10b981; color: #022c22; font-weight: 800; font-size: 13.5px; text-decoration: none;">
+          Launch Interactive AI Pitch Room &rarr;
+        </a>
+      </div>`
+      : '';
+
   const agentKey = (payload.agentType || payload.platformCategory || '').toUpperCase();
   const isVisa = agentKey.includes('VISA') || agentKey.includes('RELOCAT') || agentKey.includes('IMMIGRAT');
   const isEdu = agentKey.includes('EDUCATION') || agentKey.includes('SCHOLAR');
@@ -326,6 +348,8 @@ export const buildApplicationEmailHtml = (
 
     <div style="padding: 28px 30px;">
       ${bodyHtmlParagraphs}
+
+      ${pitchRoomHtml}
 
       ${docsHtml}
 

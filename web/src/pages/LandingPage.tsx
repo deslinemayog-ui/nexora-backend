@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Award,
@@ -26,6 +26,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { NexoraIcon, NexoraLogo } from '../components/NexoraLogo';
+import { LandingEcosystemDeepDive } from '../components/LandingEcosystemDeepDive';
+import { loadOrSeedFirestoreAgents } from '../firebase';
+
+const API_BASE =
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL || '';
 
 interface LandingPageProps {
   onNavigate: (path: string) => void;
@@ -35,6 +40,62 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
   const [heroTab, setHeroTab] = useState<'interview' | 'autopilot' | 'shortlist'>('interview');
   const [audienceTab, setAudienceTab] = useState<'candidates' | 'companies'>('candidates');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [livePricing, setLivePricing] = useState<{
+    jobAgentPerSubmissionUsd: number | null;
+    visaAgentPerSubmissionUsd: number | null;
+    investorAgentPerSubmissionUsd: number | null;
+    educationAgentPerSubmissionUsd: number | null;
+    tavusHourlyRateUsd: number | null;
+    hireAgentHourlyRateUsd: number | null;
+  }>({
+    jobAgentPerSubmissionUsd: null,
+    visaAgentPerSubmissionUsd: null,
+    investorAgentPerSubmissionUsd: null,
+    educationAgentPerSubmissionUsd: null,
+    tavusHourlyRateUsd: null,
+    hireAgentHourlyRateUsd: null,
+  });
+
+  useEffect(() => {
+    // Primary: read live agent prices directly from Firebase Firestore `agents` collection
+    loadOrSeedFirestoreAgents()
+      .then((agents) => {
+        if (!Array.isArray(agents) || agents.length === 0) return;
+        const byType = new Map(agents.map((a) => [a.agentType, a.costPerSubmissionCents / 100]));
+        const meetingRate = byType.get('MEETING_AGENT') ?? null;
+        setLivePricing({
+          jobAgentPerSubmissionUsd: byType.get('JOB_AGENT') ?? null,
+          visaAgentPerSubmissionUsd: byType.get('VISA_AGENT') ?? null,
+          investorAgentPerSubmissionUsd: byType.get('INVESTOR_AGENT') ?? null,
+          educationAgentPerSubmissionUsd: byType.get('EDUCATION_AGENT') ?? null,
+          hireAgentHourlyRateUsd: meetingRate,
+          tavusHourlyRateUsd: meetingRate,
+        });
+      })
+      .catch(() => {
+        // Fallback to backend pricing endpoint if Firestore SDK is offline
+        fetch(`${API_BASE}/api/v1/pricing`)
+          .then((r) => r.json())
+          .then((json) => {
+            if (json?.ok && json.data) {
+              setLivePricing({
+                jobAgentPerSubmissionUsd: json.data.jobAgentPerSubmissionUsd ?? null,
+                visaAgentPerSubmissionUsd: json.data.visaAgentPerSubmissionUsd ?? null,
+                investorAgentPerSubmissionUsd: json.data.investorAgentPerSubmissionUsd ?? null,
+                educationAgentPerSubmissionUsd: json.data.educationAgentPerSubmissionUsd ?? null,
+                tavusHourlyRateUsd: json.data.tavusHourlyRateUsd ?? null,
+                hireAgentHourlyRateUsd: json.data.hireAgentHourlyRateUsd ?? null,
+              });
+            }
+          })
+          .catch(() => undefined);
+      });
+  }, []);
+
+  const fmtUsd = (val: number | null, fallback = 'Live Rate') =>
+    val !== null ? `$${val.toFixed(2)}` : fallback;
+  const fmtHourly = (val: number | null) =>
+    val !== null ? `$${Number.isInteger(val) ? val : val.toFixed(2)}/hr` : 'Live Rate';
 
   const linkClick = (e: React.MouseEvent, path: string) => {
     e.preventDefault();
@@ -128,6 +189,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             <a href="#agents" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
               Agents
             </a>
+            <a
+              href="/projects"
+              onClick={(e) => linkClick(e, '/projects')}
+              style={{ color: '#6ee7b7', textDecoration: 'none', fontWeight: 700 }}
+            >
+              Projects &amp; AI Pitch
+            </a>
+            <a
+              href="/vacancies"
+              onClick={(e) => linkClick(e, '/vacancies')}
+              style={{ color: '#7dd3fc', textDecoration: 'none', fontWeight: 700 }}
+            >
+              Vacancies
+            </a>
+            <a href="#how-it-works" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
+              How It Works
+            </a>
             <a href="#faq" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
               FAQ
             </a>
@@ -219,7 +297,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               }}
             >
               <Radio className="w-3.5 h-3.5" />
-              <span>NEW • Photorealistic Human AI Video Interviews &amp; Morning Autopilot</span>
+              <span>NEW • AI CEO Video Twins, Interactive Pitch Rooms &amp; Universal Real-Time Vacancies</span>
             </div>
 
             <h1
@@ -232,7 +310,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 color: '#ffffff',
               }}
             >
-              Verified Talent Meets{' '}
+              Every Profession, Venture &amp; Goal —{' '}
               <span
                 style={{
                   background: 'linear-gradient(90deg, #34d399 0%, #38bdf8 55%, #818cf8 100%)',
@@ -240,7 +318,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                   WebkitTextFillColor: 'transparent',
                 }}
               >
-                Autonomous AI Execution.
+                Powered by Autonomous AI.
               </span>
             </h1>
 
@@ -250,13 +328,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 lineHeight: 1.68,
                 color: '#94a3b8',
                 margin: '0 0 28px 0',
-                maxWidth: '560px',
+                maxWidth: '580px',
               }}
             >
-              Nexora AI connects ambitious candidates with hiring companies, recruitment &amp; staffing agencies,
-              relocation specialists, scholarship committees, and investment providers. From AI-tailored assessments,
-              Morning Autopilot, and supporting document vaults to 0–100% CV scoring,{' '}
-              <strong style={{ color: '#e2e8f0' }}>Live AI Video Interviews</strong>, and success-only Paystack billing.
+              Built for <strong style={{ color: '#e2e8f0' }}>everyone</strong> — from mechanics, janitors, drivers, nurses,
+              teachers, and engineers to students, startup founders, and hiring employers. Scrape real-time jobs matched
+              to your CV, launch <strong style={{ color: '#e2e8f0' }}>Interactive AI Pitch Rooms with Live AI CEO Twins</strong>,
+              practice against a 3-Partner AI VC panel, back real founder ventures from your wallet, and run{' '}
+              <strong style={{ color: '#e2e8f0' }}>Live AI Video Interviews</strong>.
             </p>
 
             <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: '28px' }}>
@@ -319,7 +398,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 }}
               >
                 <Video className="w-4 h-4 text-violet-300" />
-                <span>Get an AI Agent ($29/hr)</span>
+                <span>Get an AI Agent ({fmtHourly(livePricing.hireAgentHourlyRateUsd)})</span>
               </a>
             </div>
 
@@ -598,6 +677,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </div>
           </div>
         </section>
+
+        {/* ==================== 2B. COMPREHENSIVE VISUAL DEEP-DIVE WITH DIAGRAMS ==================== */}
+        <LandingEcosystemDeepDive
+          onNavigate={onNavigate}
+          tavusHourlyRateUsd={livePricing.tavusHourlyRateUsd}
+          jobAgentPerSubmissionUsd={livePricing.jobAgentPerSubmissionUsd}
+        />
 
         {/* ==================== 3. FLAGSHIP: LIVE AI VIDEO INTERVIEWS ==================== */}
         <section id="ai-interviews" style={{ maxWidth: '1200px', margin: '0 auto', padding: '56px 20px' }}>
@@ -1175,36 +1261,36 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               {
                 icon: Briefcase,
                 name: 'Employment & Staffing',
-                price: '$0.25 / sub • $0.10 Autopilot',
-                desc: 'Matches your CV across partner companies + global & African job feeds, drafts tailored pitches, and tracks replies.',
+                price: `${fmtUsd(livePricing.jobAgentPerSubmissionUsd)} / submission`,
+                desc: 'Matches your CV across partner companies + global & African job feeds for any profession, drafts tailored pitches, and tracks replies.',
                 targetPath: '/app',
               },
               {
                 icon: Plane,
                 name: 'Relocate Abroad & Visas',
-                price: '$2.00 / submission',
+                price: `${fmtUsd(livePricing.visaAgentPerSubmissionUsd)} / submission`,
                 desc: 'Pairs your Passport, Police Clearance & Relocation Transcript with licensed visa-sponsoring employers and agencies.',
                 targetPath: '/app',
               },
               {
                 icon: TrendingUp,
                 name: 'Investments & Funding',
-                price: '$1.00 / submission',
-                desc: 'Attaches your Pitch Deck, Business Plan & Financials to target matched VCs, angel syndicates, and accelerators.',
+                price: `${fmtUsd(livePricing.investorAgentPerSubmissionUsd)} / submission`,
+                desc: 'Attaches your Pitch Deck, Interactive AI Pitch Room & Conflict Shield to target matched VCs, angel syndicates, and accelerators.',
                 targetPath: '/app',
               },
               {
                 icon: GraduationCap,
                 name: 'Scholarships & Study',
-                price: '$1.00 / submission',
+                price: `${fmtUsd(livePricing.educationAgentPerSubmissionUsd)} / submission`,
                 desc: 'Combines your Academic Transcripts, Motivation Letter & Assessment with global postgraduate funding committees.',
                 targetPath: '/app',
               },
               {
                 icon: Video,
                 name: 'AI Meeting Agents (Google Meet / Zoom)',
-                price: '$29 / hr • Unused Mins Refunded',
-                desc: 'Pick from 16 lifelike avatars or train your own face + cloned voice to host client demos, sales calls, and team standups with full transcripts.',
+                price: `${fmtHourly(livePricing.hireAgentHourlyRateUsd)} • Unused Mins Refunded`,
+                desc: 'Pick from lifelike avatars or train your own face + cloned voice to host client demos, investor pitches, sales calls, and team standups with full transcripts.',
                 targetPath: '/app?agent=MEETING_AGENT',
               },
             ].map((agent, idx) => {
@@ -1328,7 +1414,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               }}
             >
               <Video className="w-4 h-4" />
-              <span>Get an AI Agent ($29/hr)</span>
+              <span>
+                Get an AI Agent
+                {livePricing.hireAgentHourlyRateUsd !== null
+                  ? ` ($${livePricing.hireAgentHourlyRateUsd.toFixed(2)}/hr)`
+                  : ''}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </a>
           </div>
@@ -1341,6 +1432,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           </h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {[
+              {
+                q: 'How do Interactive AI Pitch Rooms & AI CEO Video Twins protect my startup and credits?',
+                a: 'Only the project owner configures the AI CEO Twin inside Investor Readiness & Pitch Studio — previewing photorealistic Tavus faces & voices, choosing their preferred avatar, and setting a strict per-investor minute cap (1–30 min). Live video calls automatically end when the timer expires OR the moment the AI detects the conversation has finished. Meanwhile, your full Business Plan and financial sliders stay locked behind a 1-click Mutual NDA with a per-VC access kill-switch.',
+              },
+              {
+                q: 'What does Investor Readiness & Pitch Studio do?',
+                a: 'Before you email real VCs, Pitch Studio puts your venture through a 3-Partner Mock Investor Panel (Unit Economics, Deep-Tech Moat, and GTM Scale), scores your fundability (0–100), auto-hardens your deck with objection-proof slides, scans target VCs with Competitor Conflict Shield to block rival backers, and tracks per-slide investor dwell heatmaps.',
+              },
+              {
+                q: 'How do Venture Backing & Project Donations work?',
+                a: 'Every project on /projects is a real founder-created venture. Backers sign in (with automatic return back to the project), view their live Nexora wallet balance, and donate directly from their main wallet or top up via Paystack. Verified funds raised are tracked transparently and never mixed with unpaid pledges.',
+              },
+              {
+                q: 'Are the jobs on the Vacancies Portal real, and what professions are supported?',
+                a: '100% real — zero dummy vacancies. Nexora AI is built for everyone: mechanics, janitors, cleaners, drivers, caregivers, nurses, teachers, accountants, and engineers alike. The portal shows real company-posted roles plus real-time scraped openings tailored to your saved CV or any profession you search, with pre-filled JOB_AGENT Direct Apply and 1-click AI submission.',
+              },
               {
                 q: 'How do AI Video & Voice Interviews work for companies?',
                 a: 'When scheduling an interview in the Company Portal, choose Google Live AI ($0.50/min), Tavus Photorealistic Human AI ($2.00/min), Nuance AI ($2.00/min), or your own External Link (Free). Enter your exact questions and retake limit (default 0). Once the candidate finishes, the video recording is saved exclusively to your Company Dashboard and billed per minute on your monthly Paystack invoice.',
@@ -1505,6 +1612,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </div>
 
             <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
+              <a href="/projects" onClick={(e) => linkClick(e, '/projects')} style={{ color: '#6ee7b7', textDecoration: 'none', fontWeight: 600 }}>
+                Projects &amp; Pitch Rooms
+              </a>
+              <a href="/vacancies" onClick={(e) => linkClick(e, '/vacancies')} style={{ color: '#7dd3fc', textDecoration: 'none', fontWeight: 600 }}>
+                Vacancies Portal
+              </a>
               <a href="/app" onClick={(e) => linkClick(e, '/app')} style={{ color: '#cbd5e1', textDecoration: 'none' }}>
                 Candidate App
               </a>

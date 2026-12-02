@@ -37,6 +37,7 @@ import { platformStore } from '../modules/platform/platform.store';
 import { registerPlatformRoutes } from './platform.routes';
 import { registerHireAgentRoutes } from './hire-agent.routes';
 import { registerLiveInterviewWebSocket } from './live-interview.ws';
+import { registerPitchRoomRoutes } from './pitch-room.routes';
 
 export interface ApiServerDependencies {
   repository: NexoraRepository;
@@ -496,6 +497,8 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         includePitchDeck: z.boolean().default(true),
         includeBusinessPlan: z.boolean().default(false),
         includeOtherInvestorDocs: z.boolean().default(false),
+        includePitchRoom: z.boolean().default(true),
+        skipConflictingVcs: z.boolean().default(true),
       })
       .optional(),
   });
@@ -656,11 +659,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           body.investorAttachDocs,
         );
       } else if (preferredAgent === 'INVESTOR_AGENT') {
-        // IP-safe default: send Pitch Deck only unless founder explicitly opts into attaching full Business Plan
+        // IP-safe default: send Pitch Deck + Interactive AI Pitch Room only (keep full Business Plan NDA-gated)
         autonomousWorkerService.registerSessionInvestorAttachPolicy(preResolved.customer.id, {
           includePitchDeck: true,
           includeBusinessPlan: false,
           includeOtherInvestorDocs: false,
+          includePitchRoom: true,
+          skipConflictingVcs: true,
         });
       }
       autonomousWorkerService.registerSessionRealContact(preResolved.customer.id, {
@@ -722,6 +727,8 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
             (s as { smtpStatus?: string }).smtpStatus === 'SENT' ||
             s.status === 'EMAIL_SENT' ||
             s.status === 'FORM_FILLED_AND_EMAILED' ||
+            s.status === 'SUBMITTED' ||
+            s.status === 'DISPATCHED_TO_PORTAL' ||
             Boolean((s as { browserFormProof?: { registrationCompleted?: boolean } }).browserFormProof?.registrationCompleted),
         ).length;
         const wallet =
@@ -999,6 +1006,10 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           userUid: z.string().min(1),
           enabled: z.boolean().optional(),
           status: z.enum(['ACTIVE', 'PAUSED', 'HIRED', 'LOW_BALANCE']).optional(),
+          agentTypes: z
+            .array(z.enum(['JOB_AGENT', 'VISA_AGENT', 'INVESTOR_AGENT', 'EDUCATION_AGENT']))
+            .min(1)
+            .optional(),
           dailyLimit: z.number().int().min(1).max(25).optional(),
           runHourLocal: z.number().int().min(0).max(23).optional(),
         })
@@ -1006,6 +1017,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       const config = await autopilotService.updateAutopilotConfig(body.userUid, {
         enabled: body.enabled,
         status: body.status,
+        agentTypes: body.agentTypes,
         dailyLimit: body.dailyLimit,
         runHourLocal: body.runHourLocal,
       });
@@ -1016,9 +1028,10 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       const body = z
         .object({
           userUid: z.string().min(1),
+          agentType: z.enum(['JOB_AGENT', 'VISA_AGENT', 'INVESTOR_AGENT', 'EDUCATION_AGENT']).optional(),
         })
         .parse(request.body ?? {});
-      const result = await autopilotService.runMorningAutopilotForUser(body.userUid, true);
+      const result = await autopilotService.runMorningAutopilotForUser(body.userUid, true, body.agentType);
       return { ok: true, data: result };
     });
 
@@ -1776,6 +1789,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return { ok: true };
   });
 
+  registerPitchRoomRoutes(app);
   registerLiveInterviewWebSocket(app);
 
   return app;

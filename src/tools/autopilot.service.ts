@@ -14,9 +14,19 @@ export const AUTOPILOT_COST_PER_SUBMISSION_CENTS = 10; // $0.10 per autopilot su
 export const AUTOPILOT_DEFAULT_DAILY_LIMIT = 10; // 10 unique jobs every morning
 export const FREE_FOLLOWUP_DELAY_DAYS = 4; // 4-5 days with no response -> free follow-up
 
+export type AutopilotAgentType = 'JOB_AGENT' | 'VISA_AGENT' | 'INVESTOR_AGENT' | 'EDUCATION_AGENT';
+
+export const ALLOWED_AUTOPILOT_AGENTS: AutopilotAgentType[] = [
+  'JOB_AGENT',
+  'VISA_AGENT',
+  'INVESTOR_AGENT',
+  'EDUCATION_AGENT',
+];
+
 export interface UserAutopilotConfig {
   enabled: boolean;
   status: 'ACTIVE' | 'PAUSED' | 'HIRED' | 'LOW_BALANCE';
+  agentTypes: AutopilotAgentType[];
   dailyLimit: number;
   costPerSubmissionCents: number;
   runHourLocal: number;
@@ -31,6 +41,7 @@ export interface UserAutopilotConfig {
 const DEFAULT_AUTOPILOT: UserAutopilotConfig = {
   enabled: false,
   status: 'PAUSED',
+  agentTypes: ['JOB_AGENT'],
   dailyLimit: AUTOPILOT_DEFAULT_DAILY_LIMIT,
   costPerSubmissionCents: AUTOPILOT_COST_PER_SUBMISSION_CENTS,
   runHourLocal: 8,
@@ -185,9 +196,15 @@ class AutopilotService {
     if (!raw || typeof raw !== 'object') {
       return { ...DEFAULT_AUTOPILOT };
     }
+    const rawAgents = Array.isArray(raw.agentTypes)
+      ? raw.agentTypes.filter((t: any): t is AutopilotAgentType =>
+          ALLOWED_AUTOPILOT_AGENTS.includes(t),
+        )
+      : [];
     return {
       enabled: Boolean(raw.enabled),
       status: raw.status || (raw.enabled ? 'ACTIVE' : 'PAUSED'),
+      agentTypes: rawAgents.length > 0 ? rawAgents : ['JOB_AGENT'],
       dailyLimit: Number(raw.dailyLimit) || AUTOPILOT_DEFAULT_DAILY_LIMIT,
       costPerSubmissionCents: AUTOPILOT_COST_PER_SUBMISSION_CENTS,
       runHourLocal: typeof raw.runHourLocal === 'number' ? raw.runHourLocal : 8,
@@ -202,12 +219,16 @@ class AutopilotService {
 
   public async updateAutopilotConfig(
     userUid: string,
-    patch: Partial<Pick<UserAutopilotConfig, 'enabled' | 'status' | 'dailyLimit' | 'runHourLocal'>>,
+    patch: Partial<Pick<UserAutopilotConfig, 'enabled' | 'status' | 'agentTypes' | 'dailyLimit' | 'runHourLocal'>>,
   ): Promise<UserAutopilotConfig> {
     const current = await this.getAutopilotConfig(userUid);
+    const nextAgents = Array.isArray(patch.agentTypes)
+      ? patch.agentTypes.filter((t): t is AutopilotAgentType => ALLOWED_AUTOPILOT_AGENTS.includes(t))
+      : current.agentTypes;
     const next: UserAutopilotConfig = {
       ...current,
       ...patch,
+      agentTypes: nextAgents.length > 0 ? nextAgents : ['JOB_AGENT'],
       dailyLimit: Math.min(25, Math.max(1, patch.dailyLimit ?? current.dailyLimit ?? AUTOPILOT_DEFAULT_DAILY_LIMIT)),
       costPerSubmissionCents: AUTOPILOT_COST_PER_SUBMISSION_CENTS,
       updatedAt: new Date().toISOString(),
@@ -243,6 +264,7 @@ class AutopilotService {
   public async runMorningAutopilotForUser(
     userUid: string,
     forceNow = false,
+    onlyAgentType?: AutopilotAgentType,
   ): Promise<{
     ran: boolean;
     submittedCount: number;
@@ -301,13 +323,13 @@ class AutopilotService {
         };
       }
 
+      const selectedAgents: AutopilotAgentType[] = onlyAgentType
+        ? [onlyAgentType]
+        : config.agentTypes && config.agentTypes.length > 0
+          ? config.agentTypes
+          : ['JOB_AGENT'];
       const dailyTarget = Math.min(config.dailyLimit || AUTOPILOT_DEFAULT_DAILY_LIMIT, affordableCount);
-      const jobPrereq = Array.isArray(user.prerequisites)
-        ? user.prerequisites.find((p: any) => p?.type === 'JOB_AGENT')
-        : undefined;
-      const targetRole = String(jobPrereq?.targetRole || user.targetRole || 'Software Developer').trim();
-      const targetCountry = String(jobPrereq?.location || user.location || 'South Africa').trim();
-      const notes = String(jobPrereq?.notes || '').trim();
+      const perAgentTarget = Math.max(1, Math.floor(dailyTarget / selectedAgents.length));
 
       // Register userUid, real contact, EMAIL_ONLY mode, and strict duplicate-email exclusions
       autonomousWorkerService.registerSessionUserUid(userUid, userUid);
@@ -318,96 +340,120 @@ class AutopilotService {
         companies: config.appliedCompanies,
       });
 
-      const promptLines = [
-        'Approved. Please submit the applications now.',
-        `Candidate Name: ${fullName}`,
-        `Target Job Role: ${targetRole}`,
-        `Target Country: ${targetCountry}`,
-        notes ? `Additional Notes: ${notes}` : '',
-      ].filter(Boolean);
+      let remainingBalanceCents = balanceCents;
+      let totalDeliveredCount = 0;
+      let totalChargedCents = 0;
+      const nowIso = new Date().toISOString();
 
-      const report = await autonomousWorkerService.executeAutonomousTask({
-        customerId: userUid,
-        agentType: AgentType.JOB_AGENT,
-        userMessage: promptLines.join('\n'),
-        conversationHistory: [],
-        customerName: fullName,
-        customerEmail: email || undefined,
-        targetCountry,
-        maxSubmissions: dailyTarget,
-      });
+      for (const agentKey of selectedAgents) {
+        if (remainingBalanceCents < AUTOPILOT_COST_PER_SUBMISSION_CENTS) break;
+        const prereq = Array.isArray(user.prerequisites)
+          ? user.prerequisites.find((p: any) => p?.type === agentKey) ||
+            user.prerequisites.find((p: any) => p?.type === 'JOB_AGENT')
+          : undefined;
+        const targetRole = String(prereq?.targetRole || user.targetRole || 'Professional').trim();
+        const targetCountry = String(prereq?.destinationCountry || prereq?.location || user.location || 'Global').trim();
+        const notes = String(prereq?.notes || prereq?.startupSummary || prereq?.fieldOfStudy || '').trim();
+
+        const promptLines = [
+          'Approved. Please submit the applications now.',
+          `Applicant Name: ${fullName}`,
+          agentKey === 'INVESTOR_AGENT'
+            ? `Startup / Project: ${prereq?.companyName || targetRole}`
+            : agentKey === 'EDUCATION_AGENT'
+              ? `Field of Study / Program: ${prereq?.fieldOfStudy || targetRole}`
+              : `Target Role / Profession: ${targetRole}`,
+          `Target Country: ${targetCountry}`,
+          notes ? `Additional Details: ${notes}` : '',
+        ].filter(Boolean);
+
+        const report = await autonomousWorkerService.executeAutonomousTask({
+          customerId: userUid,
+          agentType: agentKey as AgentType,
+          userMessage: promptLines.join('\n'),
+          conversationHistory: [],
+          customerName: fullName,
+          customerEmail: email || undefined,
+          targetCountry,
+          maxSubmissions: perAgentTarget,
+        });
+
+        const delivered = (report.submittedApplications || []).filter(
+          (s) =>
+            s.smtpStatus === 'SENT' ||
+            s.status === 'EMAIL_SENT' ||
+            s.status === 'FORM_FILLED_AND_EMAILED' ||
+            s.status === 'SUBMITTED' ||
+            s.status === 'DISPATCHED_TO_PORTAL',
+        );
+
+        const batchCharge = delivered.length * AUTOPILOT_COST_PER_SUBMISSION_CENTS;
+        if (delivered.length > 0 && this.repository) {
+          const walletRes = await this.repository.deductSubmissionCredits(
+            userUid,
+            agentKey as AgentType,
+            delivered.length,
+            AUTOPILOT_COST_PER_SUBMISSION_CENTS,
+            userUid,
+          );
+          remainingBalanceCents = walletRes.remainingBalanceCents;
+        }
+        totalDeliveredCount += delivered.length;
+        totalChargedCents += batchCharge;
+
+        for (const sub of delivered) {
+          if (sub.contactEmail) config.appliedEmails.push(sub.contactEmail.toLowerCase());
+          if (sub.targetName) config.appliedCompanies.push(sub.targetName);
+
+          const docId = `autopilot-${sub.receiptId.toLowerCase()}`;
+          await fetch(
+            `${FIRESTORE_BASE}/nexora_submissions/${encodeURIComponent(docId)}?key=${FIREBASE_API_KEY}`,
+            {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fields: {
+                  id: { stringValue: docId },
+                  userId: { stringValue: userUid },
+                  userUid: { stringValue: userUid },
+                  agentType: { stringValue: agentKey },
+                  source: { stringValue: 'AUTOPILOT' },
+                  receiptId: { stringValue: sub.receiptId },
+                  targetName: { stringValue: sub.targetName },
+                  contactEmail: { stringValue: sub.contactEmail || '' },
+                  deliveredToEmail: { stringValue: sub.deliveredToEmail || '' },
+                  portalUrl: { stringValue: sub.portalUrl || '' },
+                  status: { stringValue: sub.status || 'EMAIL_SENT' },
+                  costCents: { integerValue: String(AUTOPILOT_COST_PER_SUBMISSION_CENTS) },
+                  submittedAt: { stringValue: sub.submittedAt || nowIso },
+                  createdAt: { stringValue: nowIso },
+                },
+              }),
+              signal: AbortSignal.timeout(5000),
+            },
+          ).catch(() => undefined);
+        }
+      }
 
       autonomousWorkerService.clearSessionExclusions(userUid);
 
-      const delivered = (report.submittedApplications || []).filter(
-        (s) => s.smtpStatus === 'SENT' || s.status === 'EMAIL_SENT' || s.status === 'FORM_FILLED_AND_EMAILED',
-      );
-
-      let remainingBalanceCents = balanceCents;
-      const chargedCents = delivered.length * AUTOPILOT_COST_PER_SUBMISSION_CENTS;
-      if (delivered.length > 0 && this.repository) {
-        const walletRes = await this.repository.deductSubmissionCredits(
-          userUid,
-          AgentType.JOB_AGENT,
-          delivered.length,
-          AUTOPILOT_COST_PER_SUBMISSION_CENTS,
-          userUid,
-        );
-        remainingBalanceCents = walletRes.remainingBalanceCents;
-      }
-
-      // Persist each autopilot submission into Firestore `nexora_submissions`
-      const nowIso = new Date().toISOString();
-      for (const sub of delivered) {
-        if (sub.contactEmail) config.appliedEmails.push(sub.contactEmail.toLowerCase());
-        if (sub.targetName) config.appliedCompanies.push(sub.targetName);
-
-        const docId = `autopilot-${sub.receiptId.toLowerCase()}`;
-        await fetch(
-          `${FIRESTORE_BASE}/nexora_submissions/${encodeURIComponent(docId)}?key=${FIREBASE_API_KEY}`,
-          {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              fields: {
-                id: { stringValue: docId },
-                userId: { stringValue: userUid },
-                userUid: { stringValue: userUid },
-                agentType: { stringValue: 'JOB_AGENT' },
-                source: { stringValue: 'AUTOPILOT' },
-                receiptId: { stringValue: sub.receiptId },
-                targetName: { stringValue: sub.targetName },
-                contactEmail: { stringValue: sub.contactEmail || '' },
-                deliveredToEmail: { stringValue: sub.deliveredToEmail || '' },
-                portalUrl: { stringValue: sub.portalUrl || '' },
-                status: { stringValue: sub.status || 'EMAIL_SENT' },
-                costCents: { integerValue: String(AUTOPILOT_COST_PER_SUBMISSION_CENTS) },
-                submittedAt: { stringValue: sub.submittedAt || nowIso },
-                createdAt: { stringValue: nowIso },
-              },
-            }),
-            signal: AbortSignal.timeout(5000),
-          },
-        ).catch(() => undefined);
-      }
-
       config.lastRunDate = today;
-      config.lastRunSubmittedCount = delivered.length;
-      config.totalSubmitted = (config.totalSubmitted || 0) + delivered.length;
+      config.lastRunSubmittedCount = totalDeliveredCount;
+      config.totalSubmitted = (config.totalSubmitted || 0) + totalDeliveredCount;
       if (remainingBalanceCents < AUTOPILOT_COST_PER_SUBMISSION_CENTS) {
         config.status = 'LOW_BALANCE';
       }
       await this.saveAutopilotToUser(userUid, config);
 
       logger.info(
-        { userUid, deliveredCount: delivered.length, chargedCents, remainingBalanceCents },
+        { userUid, selectedAgents, deliveredCount: totalDeliveredCount, chargedCents: totalChargedCents, remainingBalanceCents },
         'Morning Autopilot run completed for user',
       );
 
       return {
         ran: true,
-        submittedCount: delivered.length,
-        chargedCents,
+        submittedCount: totalDeliveredCount,
+        chargedCents: totalChargedCents,
         remainingBalanceCents,
         config,
       };

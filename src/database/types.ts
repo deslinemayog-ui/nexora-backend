@@ -95,6 +95,7 @@ export const AgentType = {
   BUSINESS_AGENT: 'BUSINESS_AGENT',
   EDUCATION_AGENT: 'EDUCATION_AGENT',
   RESEARCH_AGENT: 'RESEARCH_AGENT',
+  MEETING_AGENT: 'MEETING_AGENT',
 } as const;
 export type AgentType = (typeof AgentType)[keyof typeof AgentType];
 

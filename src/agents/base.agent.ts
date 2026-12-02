@@ -422,9 +422,16 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
 
               summaryLines.push(
                 '',
-                `Both documents are saved to your **Supporting Documents (Investments)** vault. Review any PDF below — tell me if you want edits, or click **Approve & Submit** when ready.`,
+                ...(pkg.pitchRoom
+                  ? [
+                      `🚀 **Interactive AI Pitch Room Created:** \`/pitch-room/${pkg.pitchRoom.slug}\` — VCs can talk directly to your Founder Twin AI, explore polymorphic thesis-matched slides, and unlock your Business Plan via 1-click Mutual NDA. Your project is also ready for the **Projects Showcase & Backing Portal** (\`/projects\`).`,
+                      `⚔️ **Pro Tip:** Run the **3-Partner AI Investment Committee Grill** before submitting to get your 0–100 Fundability Score & auto-harden weak slides!`,
+                      '',
+                    ]
+                  : []),
+                `Documents are saved to your **Supporting Documents (Investments)** vault. Review any PDF below — tell me if you want edits, or click **Approve & Submit** when ready.`,
                 '',
-                `🔒 **IP Protection:** On submission, Nexora sends **only your Pitch Deck by default** (most VCs prefer a concise deck first and request the full Business Plan after an intro call). You can optionally check **"Also attach Business Plan"** in the submit dialog if you want to send both.`,
+                `🔒 **IP Protection & Conflict Shield:** On submission, Nexora sends **your Teaser Pitch Deck + a unique per-VC Watermarked Interactive AI Pitch Room link** by default, automatically runs **Competitor Conflict Shield** before emailing any VC, and keeps your full Business Plan private unless you opt in or a VC signs your 1-click Mutual NDA.`,
               );
 
               return {

@@ -1343,6 +1343,18 @@ export class NexoraRepository {
         sortOrder: 4,
         isActive: true,
       },
+      {
+        agentType: AgentType.MEETING_AGENT,
+        taskKey: 'meeting-agent',
+        name: 'Get an AI Agent',
+        description: 'Deploy a photorealistic AI video agent into Google Meet, Zoom & Teams',
+        openclawAgentId: 'meeting-agent',
+        allowedTools: ['tavus_video', 'voice_clone', 'meeting_join'],
+        restrictedActions: [],
+        costPerSubmissionCents: 2900,
+        sortOrder: 5,
+        isActive: true,
+      },
     ];
   }
 
@@ -1419,7 +1431,11 @@ export class NexoraRepository {
     const apiKey = process.env.FIREBASE_API_KEY || 'AIzaSyBjRi92-GpP71HcBUUXknw3vPhX3lSh7dk';
     const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
 
-    // Primary: read creditBalanceCents directly from users/<userUid>
+    let userCents: number | null = null;
+    let userUpdatedMs = 0;
+    let walletCents: number | null = null;
+    let walletUpdatedMs = 0;
+
     if (userUid && userUid !== 'guest-user') {
       try {
         const res = await fetch(`${base}/users/${encodeURIComponent(userUid)}?key=${apiKey}`, {
@@ -1432,7 +1448,11 @@ export class NexoraRepository {
             json.fields?.creditBalanceCents?.doubleValue;
           if (raw !== undefined && raw !== null) {
             const num = Number(raw);
-            if (Number.isFinite(num)) return Math.max(0, Math.round(num));
+            if (Number.isFinite(num)) {
+              userCents = Math.max(0, Math.round(num));
+              const ts = Date.parse(json.fields?.updatedAt?.stringValue || '');
+              if (Number.isFinite(ts)) userUpdatedMs = ts;
+            }
           }
         }
       } catch {
@@ -1443,17 +1463,28 @@ export class NexoraRepository {
     try {
       const url = `${base}/nexora_wallets/${encodeURIComponent(walletKey)}?key=${apiKey}`;
       const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-      if (!res.ok) return null;
-      const json = (await res.json()) as { fields?: Record<string, any> };
-      const raw = json.fields?.balanceCents?.integerValue ?? json.fields?.balanceCents?.doubleValue;
-      if (raw !== undefined && raw !== null) {
-        const num = Number(raw);
-        if (Number.isFinite(num)) return Math.max(0, Math.round(num));
+      if (res.ok) {
+        const json = (await res.json()) as { fields?: Record<string, any> };
+        const raw = json.fields?.balanceCents?.integerValue ?? json.fields?.balanceCents?.doubleValue;
+        if (raw !== undefined && raw !== null) {
+          const num = Number(raw);
+          if (Number.isFinite(num)) {
+            walletCents = Math.max(0, Math.round(num));
+            const ts = Date.parse(json.fields?.updatedAt?.stringValue || '');
+            if (Number.isFinite(ts)) walletUpdatedMs = ts;
+          }
+        }
       }
-      return null;
     } catch {
-      return null;
+      // ignore
     }
+
+    if (walletCents !== null && userCents !== null) {
+      return walletUpdatedMs >= userUpdatedMs ? walletCents : userCents;
+    }
+    if (walletCents !== null) return walletCents;
+    if (userCents !== null) return userCents;
+    return null;
   }
 
   private async syncWalletToFirebase(walletKey: string, balanceCents: number, userUid?: string): Promise<void> {
@@ -1464,7 +1495,7 @@ export class NexoraRepository {
     const cleanCents = Math.max(0, Math.round(balanceCents));
     const nowIso = new Date().toISOString();
 
-    // Primary: persist creditBalanceCents directly on users/<userUid> (using updateMask to preserve profile/prerequisites)
+    // Persist to BOTH users/<userUid> (if rules allow) AND nexora_wallets/<walletKey> so deductions are never lost
     if (userUid && userUid !== 'guest-user') {
       try {
         const userUrl = `${base}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt&key=${apiKey}`;
@@ -1479,9 +1510,8 @@ export class NexoraRepository {
           }),
           signal: AbortSignal.timeout(5000),
         });
-        return;
       } catch {
-        // fallback below
+        // continue to nexora_wallets mirror
       }
     }
 

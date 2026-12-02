@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import zlib from 'zlib';
 import pdfParse from 'pdf-parse';
-import { platformStore } from '../modules/platform/platform.store';
+import { platformStore, type PitchRoomRecord } from '../modules/platform/platform.store';
 import { logger } from '../utils/logger';
 import { callOpenClawJson } from './cv-ai-matcher.service';
 import {
@@ -15,6 +15,7 @@ import {
   type PitchDeckSlide,
 } from './document-generator.service';
 import { downloadFromFirebaseStorage } from './firebase-storage.service';
+import { pitchRoomService } from './pitch-room.service';
 
 export interface StartupContextInput {
   companyName: string;
@@ -36,6 +37,7 @@ export interface StartupContextInput {
 export interface InvestorPackageResult {
   pitchDeck?: GeneratedDocumentResult;
   businessPlan?: GeneratedDocumentResult;
+  pitchRoom?: PitchRoomRecord;
   usedUploadedBusinessPlanAsSource: boolean;
   usedUploadedPitchDeckAsSource: boolean;
 }
@@ -800,6 +802,8 @@ export async function buildInvestorDocumentPackage(params: {
   const tasks: Array<Promise<void>> = [];
   let pitchDeck: GeneratedDocumentResult | undefined;
   let businessPlan: GeneratedDocumentResult | undefined;
+  let capturedDeckOpts: PitchDeckOptions | undefined;
+  let capturedBpOpts: BusinessPlanOptions | undefined;
 
   const persistInvestorDoc = (
     docType: 'PITCH_DECK' | 'BUSINESS_PLAN',
@@ -839,6 +843,7 @@ export async function buildInvestorDocumentPackage(params: {
     tasks.push(
       (async () => {
         const deckOpts = await generateStructuredPitchDeckWithAI(ctx, params.customerId);
+        capturedDeckOpts = deckOpts;
         pitchDeck = await documentGeneratorService.generatePitchDeckPdf(deckOpts);
         persistInvestorDoc('PITCH_DECK', 'Pitch Deck', pitchDeck);
       })(),
@@ -849,6 +854,7 @@ export async function buildInvestorDocumentPackage(params: {
     tasks.push(
       (async () => {
         const bpOpts = await generateStructuredBusinessPlanWithAI(ctx, params.customerId);
+        capturedBpOpts = bpOpts;
         businessPlan = await documentGeneratorService.generateBusinessPlanPdf(bpOpts);
         persistInvestorDoc('BUSINESS_PLAN', 'Business Plan / Financials', businessPlan);
       })(),
@@ -857,9 +863,43 @@ export async function buildInvestorDocumentPackage(params: {
 
   await Promise.all(tasks);
 
+  // Automatically create or update the founder's living Interactive AI Pitch Room
+  let pitchRoom: PitchRoomRecord | undefined;
+  try {
+    const slides =
+      capturedDeckOpts?.slides && capturedDeckOpts.slides.length > 0
+        ? capturedDeckOpts.slides
+        : buildFallbackPitchDeck(ctx).slides;
+    const privateKbParts = [
+      ctx.notes || '',
+      ctx.uploadedBusinessPlanText ? ctx.uploadedBusinessPlanText.slice(0, 6000) : '',
+      ctx.scrapedWebsiteSummary ? ctx.scrapedWebsiteSummary.slice(0, 1500) : '',
+      capturedBpOpts?.customSections
+        ? capturedBpOpts.customSections
+            .map((s) => `${s.title}: ${s.content.slice(0, 500)} ${(s.bulletPoints || []).join('; ')}`)
+            .join('\n')
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    pitchRoom = pitchRoomService.upsertPitchRoomFromInvestorPackage({
+      userUid: params.userUid,
+      context: ctx,
+      slides,
+      privateKnowledgeBase: privateKbParts || `${ctx.companyName} (${ctx.industry}, raising ${ctx.targetRaise}).`,
+      pitchDeck,
+      businessPlan,
+      isPublic: true,
+    });
+  } catch (err) {
+    logger.warn({ err }, 'Could not auto-create Interactive AI Pitch Room from investor package');
+  }
+
   return {
     pitchDeck,
     businessPlan,
+    pitchRoom,
     usedUploadedBusinessPlanAsSource,
     usedUploadedPitchDeckAsSource,
   };

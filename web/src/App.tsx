@@ -8,6 +8,7 @@ import {
   saveCandidateDossier,
   loadCandidateDossier,
   loadUserCreditBalance,
+  saveUserCreditBalanceCents,
   createFirebaseTask,
   loadUserFirebaseTasks,
   deleteFirebaseTask,
@@ -23,6 +24,7 @@ import { InterviewsView, type EmailInterviewItem } from './components/Interviews
 import { MeetingAgentChatView } from './components/MeetingAgentChatView';
 import { NotificationsBell } from './components/NotificationsBell';
 import { SupportingDocsModal, type SupportingDocItem } from './components/SupportingDocsModal';
+import { InvestmentCommitteeSimulator } from './components/InvestmentCommitteeSimulator';
 import {
   Plus,
   Briefcase,
@@ -233,6 +235,7 @@ export const App: React.FC = () => {
   const [autopilotSubmissions, setAutopilotSubmissions] = useState<Array<{
     id: string;
     receiptId: string;
+    agentType?: string;
     targetName: string;
     contactEmail?: string;
     deliveredToEmail?: string;
@@ -242,6 +245,9 @@ export const App: React.FC = () => {
     submittedAt?: string;
     followUpSentAt?: string;
   }>>([]);
+  const [activeAutopilotTab, setActiveAutopilotTab] = useState<
+    'JOB_AGENT' | 'VISA_AGENT' | 'INVESTOR_AGENT' | 'EDUCATION_AGENT'
+  >('JOB_AGENT');
   const [loadingAutopilotSubs, setLoadingAutopilotSubs] = useState(false);
   const [pendingAssignmentPrereqId, setPendingAssignmentPrereqId] = useState<string | null>(null);
   const [assignmentsRefreshKey, setAssignmentsRefreshKey] = useState(0);
@@ -250,14 +256,39 @@ export const App: React.FC = () => {
   const [savedTranscripts, setSavedTranscripts] = useState<any[]>([]);
   const [portalInterviewsCount, setPortalInterviewsCount] = useState(0);
   const [selectedAttachFileNames, setSelectedAttachFileNames] = useState<string[]>([]);
+  const [showIcSimulator, setShowIcSimulator] = useState(false);
+  const [livePricing, setLivePricing] = useState<{
+    hireAgentHourlyRateUsd?: number;
+    tavusHourlyRateUsd?: number;
+    jobAgentPerSubmissionUsd?: number;
+  }>({});
+
+  useEffect(() => {
+    apiFetch('/api/v1/pricing')
+      .then((r) => r.json())
+      .then((json) => {
+        if (json?.ok && json.data) {
+          setLivePricing({
+            hireAgentHourlyRateUsd: json.data.hireAgentHourlyRateUsd,
+            tavusHourlyRateUsd: json.data.tavusHourlyRateUsd,
+            jobAgentPerSubmissionUsd: json.data.jobAgentPerSubmissionUsd,
+          });
+        }
+      })
+      .catch(() => undefined);
+  }, []);
   const [investorAttachDocs, setInvestorAttachDocs] = useState<{
     includePitchDeck: boolean;
     includeBusinessPlan: boolean;
     includeOtherInvestorDocs: boolean;
+    includePitchRoom: boolean;
+    skipConflictingVcs: boolean;
   }>({
     includePitchDeck: true,
     includeBusinessPlan: false,
     includeOtherInvestorDocs: false,
+    includePitchRoom: true,
+    skipConflictingVcs: true,
   });
 
   // Conversations & Tasks State (strictly scoped to active user or guest)
@@ -428,6 +459,7 @@ export const App: React.FC = () => {
     description: string;
     costPerSubmissionCents: number;
     costPerSubmissionDollars: string;
+    billingUnit?: 'per_submission' | 'per_hour' | 'per_minute';
   }>>([]);
   const [walletBalanceDollars, setWalletBalanceDollars] = useState<string>('0.00');
   const [submissionLimit, setSubmissionLimit] = useState<number>(3);
@@ -439,6 +471,7 @@ export const App: React.FC = () => {
   const [autopilotConfig, setAutopilotConfig] = useState<{
     enabled: boolean;
     status: 'ACTIVE' | 'PAUSED' | 'HIRED' | 'LOW_BALANCE';
+    agentTypes?: string[];
     dailyLimit: number;
     costPerSubmissionCents: number;
     runHourLocal: number;
@@ -741,6 +774,23 @@ export const App: React.FC = () => {
 
     const unsubscribe = subscribeToAuthChanges((user) => {
       setCurrentUser(user);
+      if (user) {
+        try {
+          const returnTo = sessionStorage.getItem('nexora_auth_return_to');
+          if (returnTo && returnTo.startsWith('/')) {
+            sessionStorage.removeItem('nexora_auth_return_to');
+            window.location.href = returnTo;
+            return;
+          }
+        } catch {
+          // ignore
+        }
+      } else if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('auth') === '1') {
+          setShowAuthModal(true);
+        }
+      }
       if (user?.email) {
         const name = user.displayName || user.email.split('@')[0];
         setDocFounder(name);
@@ -1370,6 +1420,8 @@ export const App: React.FC = () => {
       includePitchDeck: true,
       includeBusinessPlan: false,
       includeOtherInvestorDocs: false,
+      includePitchRoom: true,
+      skipConflictingVcs: true,
     });
   };
 
@@ -1626,33 +1678,33 @@ export const App: React.FC = () => {
           ...prev,
           ...(sCv && !prev.cv?.fileName && !prev.cv?.draftRequested
             ? {
-                cv: {
-                  fileName: sCv.fileName,
-                  fileSize: sCv.fileSizeBytes,
-                  downloadUrl: sCv.downloadUrl,
-                  draftRequested: false,
-                },
-              }
+              cv: {
+                fileName: sCv.fileName,
+                fileSize: sCv.fileSizeBytes,
+                downloadUrl: sCv.downloadUrl,
+                draftRequested: false,
+              },
+            }
             : {}),
           ...(sPitch && !prev.pitchDeck?.fileName && !prev.pitchDeck?.draftRequested
             ? {
-                pitchDeck: {
-                  fileName: sPitch.fileName,
-                  fileSize: sPitch.fileSizeBytes,
-                  downloadUrl: sPitch.downloadUrl,
-                  draftRequested: false,
-                },
-              }
+              pitchDeck: {
+                fileName: sPitch.fileName,
+                fileSize: sPitch.fileSizeBytes,
+                downloadUrl: sPitch.downloadUrl,
+                draftRequested: false,
+              },
+            }
             : {}),
           ...(sPlan && !prev.businessPlan?.fileName && !prev.businessPlan?.draftRequested
             ? {
-                businessPlan: {
-                  fileName: sPlan.fileName,
-                  fileSize: sPlan.fileSizeBytes,
-                  downloadUrl: sPlan.downloadUrl,
-                  draftRequested: false,
-                },
-              }
+              businessPlan: {
+                fileName: sPlan.fileName,
+                fileSize: sPlan.fileSizeBytes,
+                downloadUrl: sPlan.downloadUrl,
+                draftRequested: false,
+              },
+            }
             : {}),
         }));
       }
@@ -1816,6 +1868,52 @@ export const App: React.FC = () => {
             </label>
 
             <label
+              className="flex items-start gap-2 text-xs text-cyan-300"
+              style={{ cursor: 'pointer' }}
+            >
+              <input
+                type="checkbox"
+                checked={investorAttachDocs.includePitchRoom}
+                onChange={(e) =>
+                  setInvestorAttachDocs((prev) => ({
+                    ...prev,
+                    includePitchRoom: e.target.checked,
+                  }))
+                }
+                style={{ marginTop: '2px' }}
+              />
+              <span style={{ lineHeight: 1.35 }}>
+                <strong>Attach Interactive AI Pitch Room Link</strong>{' '}
+                <span className="text-[10.5px] text-cyan-400/90">
+                  (Per-VC Watermarked · Talk to Founder AI · 1-Click Mutual NDA Vault)
+                </span>
+              </span>
+            </label>
+
+            <label
+              className="flex items-start gap-2 text-xs text-indigo-300"
+              style={{ cursor: 'pointer' }}
+            >
+              <input
+                type="checkbox"
+                checked={investorAttachDocs.skipConflictingVcs}
+                onChange={(e) =>
+                  setInvestorAttachDocs((prev) => ({
+                    ...prev,
+                    skipConflictingVcs: e.target.checked,
+                  }))
+                }
+                style={{ marginTop: '2px' }}
+              />
+              <span style={{ lineHeight: 1.35 }}>
+                <strong>Enable Competitor Conflict Shield &amp; Polymorphic Slides</strong>{' '}
+                <span className="text-[10.5px] text-indigo-300/90">
+                  (Auto-blocks VCs backing direct rivals + customizes Slide 2 per fund)
+                </span>
+              </span>
+            </label>
+
+            <label
               className="flex items-start gap-2 text-xs text-slate-200"
               style={{ cursor: 'pointer' }}
             >
@@ -1888,11 +1986,47 @@ export const App: React.FC = () => {
                   : '#a7f3d0',
             }}
           >
-            {!investorAttachDocs.includePitchDeck && !investorAttachDocs.includeBusinessPlan
-              ? '⚠️ Select at least one document (Pitch Deck recommended) before submitting to investors.'
+            {!investorAttachDocs.includePitchDeck && !investorAttachDocs.includeBusinessPlan && !investorAttachDocs.includePitchRoom
+              ? '⚠️ Select at least one document or Interactive Pitch Room before submitting to investors.'
               : investorAttachDocs.includeBusinessPlan
-                ? '📎 Full Package Selected: Both your Pitch Deck and Full Business Plan will be sent to matched investors.'
-                : '🔒 IP-Safe Mode Active: Only your Pitch Deck will be emailed to investors — your full Business Plan stays private.'}
+                ? '📎 Full Package Selected: Pitch Deck, Full Business Plan & Interactive Pitch Room will be sent to matched investors.'
+                : '🔒 IP-Safe Mode Active: Pitch Deck + Per-VC Interactive AI Pitch Room sent — your full Business Plan stays behind 1-click Mutual NDA.'}
+          </div>
+
+          <div className="flex gap-2 mt-2.5 flex-wrap" style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              onClick={() => setShowIcSimulator(true)}
+              style={{
+                flex: 1,
+                padding: '7px 10px',
+                borderRadius: '8px',
+                background: 'linear-gradient(135deg, rgba(245,158,11,0.2), rgba(99,102,241,0.22))',
+                border: '1px solid rgba(251,191,36,0.45)',
+                color: '#fde68a',
+                fontSize: '11px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              🎯 Investor Readiness &amp; Pitch Studio
+            </button>
+            <button
+              type="button"
+              onClick={() => window.open('/projects', '_blank', 'noopener,noreferrer')}
+              style={{
+                padding: '7px 10px',
+                borderRadius: '8px',
+                background: 'rgba(16,185,129,0.14)',
+                border: '1px solid rgba(16,185,129,0.35)',
+                color: '#6ee7b7',
+                fontSize: '11px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              🚀 Projects Portal
+            </button>
           </div>
         </div>
       );
@@ -2567,12 +2701,12 @@ export const App: React.FC = () => {
       const filteredAttachFileNames =
         effectiveAgent === 'INVESTOR_AGENT'
           ? selectedAttachFileNames.filter((name) => {
-              if (transcriptFileNames.has(name)) return false;
-              const matchDoc = supportingDocs.find(
-                (d) => d.storedFileName === name || d.fileName === name,
-              );
-              return Boolean(matchDoc && matchDoc.agentType === 'INVESTOR_AGENT');
-            })
+            if (transcriptFileNames.has(name)) return false;
+            const matchDoc = supportingDocs.find(
+              (d) => d.storedFileName === name || d.fileName === name,
+            );
+            return Boolean(matchDoc && matchDoc.agentType === 'INVESTOR_AGENT');
+          })
           : selectedAttachFileNames;
 
       const res = await apiFetch('/api/v1/webchat/message', {
@@ -2719,8 +2853,14 @@ export const App: React.FC = () => {
           (generatedDoc ? [generatedDoc] : []);
         if (json.data?.wallet?.remainingBalanceDollars) {
           setWalletBalanceDollars(json.data.wallet.remainingBalanceDollars);
+          if (currentUser?.uid && typeof json.data.wallet.remainingBalanceCents === 'number') {
+            void saveUserCreditBalanceCents(currentUser.uid, json.data.wallet.remainingBalanceCents);
+          }
         } else if (json.data?.wallet?.balanceDollars) {
           setWalletBalanceDollars(json.data.wallet.balanceDollars);
+          if (currentUser?.uid && typeof json.data.wallet.balanceCents === 'number') {
+            void saveUserCreditBalanceCents(currentUser.uid, json.data.wallet.balanceCents);
+          }
         }
 
         const realSubmissions =
@@ -2867,15 +3007,15 @@ export const App: React.FC = () => {
 
         const normalizedGeneratedPdfs = !isSubmissionCompleted
           ? generatedDocsRaw
-              .filter((d) => Boolean(d?.fileName && d?.downloadUrl))
-              .map((d) => ({
-                fileName: d.fileName,
-                downloadUrl: d.downloadUrl,
-                fileSizeBytes: d.fileSizeBytes,
-                estimatedPages: d.estimatedPages,
-                docKind: d.docKind,
-                docLabel: d.docLabel,
-              }))
+            .filter((d) => Boolean(d?.fileName && d?.downloadUrl))
+            .map((d) => ({
+              fileName: d.fileName,
+              downloadUrl: d.downloadUrl,
+              fileSizeBytes: d.fileSizeBytes,
+              estimatedPages: d.estimatedPages,
+              docKind: d.docKind,
+              docLabel: d.docLabel,
+            }))
           : [];
 
         const assistantMessage: MessageRecord = {
@@ -3468,8 +3608,40 @@ export const App: React.FC = () => {
                 color: '#c4b5fd',
               }}
             >
-              $29/hr
+              {(() => {
+                const dbMeeting = agentCatalog.find((a) => a.agentType === 'MEETING_AGENT');
+                if (dbMeeting?.costPerSubmissionDollars) {
+                  return `$${Number(dbMeeting.costPerSubmissionDollars).toFixed(0)}/hr`;
+                }
+                return livePricing.hireAgentHourlyRateUsd !== undefined
+                  ? `$${livePricing.hireAgentHourlyRateUsd}/hr`
+                  : 'Live Rate';
+              })()}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== 'undefined') {
+                window.open('/projects', '_blank', 'noopener,noreferrer');
+              }
+            }}
+            className="sidebar-action-btn"
+          >
+            <Sparkles className="w-4 h-4 text-emerald-400" />
+            <span>Projects &amp; Backing Portal</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== 'undefined') {
+                window.open('/vacancies', '_blank', 'noopener,noreferrer');
+              }
+            }}
+            className="sidebar-action-btn"
+          >
+            <Briefcase className="w-4 h-4 text-sky-400" />
+            <span>Vacancies Portal</span>
           </button>
           <button
             type="button"
@@ -3754,6 +3926,29 @@ export const App: React.FC = () => {
           </div>
 
           <div className="gpt-header-right">
+            {activeConversation?.agentType === 'INVESTOR_AGENT' && (
+              <button
+                type="button"
+                onClick={() => setShowIcSimulator(true)}
+                title="Open Investor Readiness & Pitch Studio"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '6px 12px',
+                  borderRadius: '10px',
+                  background: 'linear-gradient(135deg, rgba(245,158,11,0.22), rgba(99,102,241,0.26))',
+                  border: '1px solid rgba(251,191,36,0.48)',
+                  color: '#fde68a',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                🎯 Pitch Studio
+              </button>
+            )}
             <NotificationsBell userUid={currentUser?.uid || 'guest-user'} apiFetch={apiFetch} />
             <button
               type="button"
@@ -3800,8 +3995,175 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {activeMainView === 'autopilot' ? (
+        {activeMainView === 'autopilot' ? (() => {
+          const AUTOPILOT_TABS: Array<{
+            type: 'JOB_AGENT' | 'VISA_AGENT' | 'INVESTOR_AGENT' | 'EDUCATION_AGENT';
+            icon: string;
+            label: string;
+            shortName: string;
+            description: string;
+            doneLabel: string;
+            doneMsg: string;
+            submissionsHeading: string;
+          }> = [
+            {
+              type: 'JOB_AGENT',
+              icon: '💼',
+              label: 'Find Employment',
+              shortName: 'Employment',
+              description:
+                'Submits up to 10 tailored job applications every morning at 08:00 across verified employers (zero duplicate emails) using your saved CV & JOB_AGENT prerequisites. Includes free 4-day follow-ups.',
+              doneLabel: '🎉 I Got Hired',
+              doneMsg: 'Congratulations! Marked as HIRED and Employment Autopilot stopped.',
+              submissionsHeading: 'Employment Autopilot Submissions',
+            },
+            {
+              type: 'VISA_AGENT',
+              icon: '✈️',
+              label: 'Relocate Abroad',
+              shortName: 'Relocation',
+              description:
+                'Submits up to 10 international visa-sponsored applications every morning at 08:00 using your saved Relocation Dossier & licensed sponsor targets. Includes free 4-day follow-ups.',
+              doneLabel: '✈️ Sponsorship Secured',
+              doneMsg: 'Congratulations! Relocation Autopilot stopped.',
+              submissionsHeading: 'Relocation Autopilot Submissions',
+            },
+            {
+              type: 'INVESTOR_AGENT',
+              icon: '🚀',
+              label: 'Find Investors',
+              shortName: 'Investor',
+              description:
+                'Pitches up to 10 matched VCs, angel syndicates, and accelerators every morning at 08:00 with Competitor Conflict Shield & per-VC Interactive AI Pitch Room links. Includes free 4-day follow-ups.',
+              doneLabel: '🚀 Funding Raised',
+              doneMsg: 'Congratulations! Investor Autopilot stopped.',
+              submissionsHeading: 'Investor Autopilot Submissions',
+            },
+            {
+              type: 'EDUCATION_AGENT',
+              icon: '🎓',
+              label: 'Find Scholarships',
+              shortName: 'Scholarship',
+              description:
+                'Submits up to 10 matched global scholarship applications every morning at 08:00 using your saved academic dossier & Motivation Letter PDF. Includes free 4-day follow-ups.',
+              doneLabel: '🎓 Scholarship Awarded',
+              doneMsg: 'Congratulations! Scholarship Autopilot stopped.',
+              submissionsHeading: 'Scholarship Autopilot Submissions',
+            },
+          ];
+
+          const tabMeta = AUTOPILOT_TABS.find((t) => t.type === activeAutopilotTab) || AUTOPILOT_TABS[0]!;
+          const enabledAgentTypes: string[] =
+            autopilotConfig?.enabled && autopilotConfig?.status === 'ACTIVE'
+              ? autopilotConfig.agentTypes && autopilotConfig.agentTypes.length > 0
+                ? autopilotConfig.agentTypes
+                : ['JOB_AGENT']
+              : [];
+          const isTabOn = enabledAgentTypes.includes(activeAutopilotTab);
+          const dbTabAgent = agentCatalog.find((a) => a.agentType === activeAutopilotTab);
+          const tabRateLabel = dbTabAgent
+            ? `$${dbTabAgent.costPerSubmissionDollars} / submission`
+            : `$${((autopilotConfig?.costPerSubmissionCents ?? 10) / 100).toFixed(2)} / submission`;
+          const tabSubmissions = autopilotSubmissions.filter((sub) => {
+            const subAgent = sub.agentType || 'JOB_AGENT';
+            return subAgent === activeAutopilotTab;
+          });
+
+          const toggleTabAutopilot = async () => {
+            if (!currentUser?.uid || isSavingAutopilot) return;
+            setIsSavingAutopilot(true);
+            setAutopilotNotice(null);
+            try {
+              const nextTypes = isTabOn
+                ? enabledAgentTypes.filter((t) => t !== activeAutopilotTab)
+                : Array.from(new Set([...enabledAgentTypes, activeAutopilotTab]));
+              const nextEnabled = nextTypes.length > 0;
+              const res = await apiFetch('/api/v1/autopilot', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  userUid: currentUser.uid,
+                  enabled: nextEnabled,
+                  status: nextEnabled ? 'ACTIVE' : 'PAUSED',
+                  agentTypes: nextEnabled ? nextTypes : [activeAutopilotTab],
+                  dailyLimit: 10,
+                }),
+              });
+              const j = await res.json();
+              if (j?.ok && j.data) {
+                setAutopilotConfig(j.data);
+                setAutopilotNotice(
+                  isTabOn
+                    ? `${tabMeta.label} Autopilot turned OFF.`
+                    : `${tabMeta.label} Autopilot is now ON (runs daily at 08:00).`,
+                );
+              }
+            } finally {
+              setIsSavingAutopilot(false);
+            }
+          };
+
+          return (
           <div style={{ flex: 1, overflowY: 'auto', padding: '24px', maxWidth: '960px', width: '100%', margin: '0 auto' }}>
+            {/* 4 Agent Tabs */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                gap: '8px',
+                marginBottom: '16px',
+              }}
+            >
+              {AUTOPILOT_TABS.map((tab) => {
+                const selected = activeAutopilotTab === tab.type;
+                const on = enabledAgentTypes.includes(tab.type);
+                return (
+                  <button
+                    key={tab.type}
+                    type="button"
+                    onClick={() => {
+                      setActiveAutopilotTab(tab.type);
+                      setAutopilotNotice(null);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      padding: '11px 14px',
+                      borderRadius: '12px',
+                      cursor: 'pointer',
+                      background: selected
+                        ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(56, 189, 248, 0.16))'
+                        : 'rgba(15, 23, 42, 0.72)',
+                      border: selected
+                        ? '1px solid rgba(52, 211, 153, 0.55)'
+                        : '1px solid rgba(148, 163, 184, 0.18)',
+                      color: selected ? '#ffffff' : '#94a3b8',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                    }}
+                  >
+                    <span>
+                      {tab.icon} {tab.label}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '9.5px',
+                        fontWeight: 800,
+                        padding: '2px 7px',
+                        borderRadius: '999px',
+                        background: on ? 'rgba(16, 185, 129, 0.24)' : 'rgba(100, 116, 139, 0.25)',
+                        color: on ? '#6ee7b7' : '#94a3b8',
+                      }}
+                    >
+                      {on ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             <div
               style={{
                 background: 'rgba(15, 23, 42, 0.8)',
@@ -3811,128 +4173,159 @@ export const App: React.FC = () => {
                 marginBottom: '20px',
               }}
             >
-              <div className="flex items-center justify-between flex-wrap gap-3" style={{ marginBottom: '12px' }}>
-                <div>
+              <div className="flex items-start justify-between flex-wrap gap-3" style={{ marginBottom: '14px' }}>
+                <div style={{ flex: 1, minWidth: '240px' }}>
                   <h2 className="text-lg font-bold text-white" style={{ margin: 0 }}>
-                    ⚡ Morning Autopilot ($0.10 / job)
+                    {tabMeta.icon} {tabMeta.label} — Morning Autopilot
                   </h2>
-                  <p className="text-xs text-slate-400" style={{ marginTop: '4px' }}>
-                    Submits up to 10 unique applications every morning at 08:00 (zero duplicate emails) until you pause, get hired, or reach $0.00 balance. Includes free 4-day follow-ups &amp; instant matching on Nexora partner vacancies.
+                  <p className="text-xs text-slate-400" style={{ marginTop: '5px', lineHeight: 1.55 }}>
+                    {tabMeta.description}
                   </p>
                 </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    disabled={isSavingAutopilot || !currentUser?.uid}
-                    onClick={async () => {
-                      if (!currentUser?.uid) return;
-                      setIsSavingAutopilot(true);
-                      setAutopilotNotice(null);
-                      try {
-                        const nextEnabled = !(autopilotConfig?.enabled && autopilotConfig?.status === 'ACTIVE');
-                        const res = await apiFetch('/api/v1/autopilot', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ userUid: currentUser.uid, enabled: nextEnabled, dailyLimit: 10 }),
-                        });
-                        const j = await res.json();
-                        if (j?.ok && j.data) {
-                          setAutopilotConfig(j.data);
-                          setAutopilotNotice(nextEnabled ? 'Morning Autopilot is now ON.' : 'Morning Autopilot paused.');
-                        }
-                      } finally {
-                        setIsSavingAutopilot(false);
-                      }
-                    }}
-                    className="chat-action-btn primary"
+
+                {/* Per-Agent ON / OFF Switch */}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isTabOn}
+                  disabled={isSavingAutopilot || !currentUser?.uid}
+                  onClick={() => void toggleTabAutopilot()}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    padding: '8px 14px',
+                    borderRadius: '999px',
+                    cursor: isSavingAutopilot ? 'wait' : 'pointer',
+                    background: isTabOn ? 'rgba(16, 185, 129, 0.2)' : 'rgba(51, 65, 85, 0.55)',
+                    border: isTabOn
+                      ? '1px solid rgba(52, 211, 153, 0.55)'
+                      : '1px solid rgba(148, 163, 184, 0.28)',
+                    color: isTabOn ? '#6ee7b7' : '#cbd5e1',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                  }}
+                >
+                  <span>{isTabOn ? `${tabMeta.shortName} ON` : `${tabMeta.shortName} OFF`}</span>
+                  <span
                     style={{
-                      padding: '8px 14px',
-                      background: autopilotConfig?.enabled && autopilotConfig?.status === 'ACTIVE' ? '#475569' : '#059669',
-                      borderColor: autopilotConfig?.enabled && autopilotConfig?.status === 'ACTIVE' ? '#64748b' : '#10b981',
-                      color: '#fff',
-                      fontWeight: 700,
+                      width: '36px',
+                      height: '20px',
+                      borderRadius: '999px',
+                      background: isTabOn ? '#10b981' : '#475569',
+                      position: 'relative',
+                      transition: 'background 0.2s ease',
+                      display: 'inline-block',
                     }}
                   >
-                    {autopilotConfig?.enabled && autopilotConfig?.status === 'ACTIVE' ? 'Pause Autopilot' : 'Enable Autopilot'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isRunningAutopilotNow || !currentUser?.uid}
-                    onClick={async () => {
-                      if (!currentUser?.uid) return;
-                      setIsRunningAutopilotNow(true);
-                      setAutopilotNotice('Running morning Autopilot batch now (up to 10 unique jobs @ $0.10)...');
-                      try {
-                        const res = await apiFetch('/api/v1/autopilot/run-now', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ userUid: currentUser.uid }),
-                        });
-                        const j = await res.json();
-                        if (j?.ok && j.data) {
-                          if (j.data.config) setAutopilotConfig(j.data.config);
-                          if (typeof j.data.remainingBalanceCents === 'number') {
-                            setWalletBalanceDollars((j.data.remainingBalanceCents / 100).toFixed(2));
+                    <span
+                      style={{
+                        width: '16px',
+                        height: '16px',
+                        borderRadius: '50%',
+                        background: '#ffffff',
+                        position: 'absolute',
+                        top: '2px',
+                        left: isTabOn ? '18px' : '2px',
+                        transition: 'left 0.2s ease',
+                      }}
+                    />
+                  </span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap" style={{ marginBottom: '14px' }}>
+                <button
+                  type="button"
+                  disabled={isRunningAutopilotNow || !currentUser?.uid}
+                  onClick={async () => {
+                    if (!currentUser?.uid) return;
+                    setIsRunningAutopilotNow(true);
+                    setAutopilotNotice(`Running ${tabMeta.label} Autopilot batch now...`);
+                    try {
+                      const res = await apiFetch('/api/v1/autopilot/run-now', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          userUid: currentUser.uid,
+                          agentType: activeAutopilotTab,
+                        }),
+                      });
+                      const j = await res.json();
+                      if (j?.ok && j.data) {
+                        if (j.data.config) setAutopilotConfig(j.data.config);
+                        if (typeof j.data.remainingBalanceCents === 'number') {
+                          setWalletBalanceDollars((j.data.remainingBalanceCents / 100).toFixed(2));
+                          if (currentUser?.uid) {
+                            void saveUserCreditBalanceCents(currentUser.uid, j.data.remainingBalanceCents);
                           }
-                          setAutopilotNotice(
-                            j.data.ran
-                              ? `Done! Submitted ${j.data.submittedCount} unique application(s) ($${(j.data.chargedCents / 100).toFixed(2)}).`
-                              : `Skipped: ${j.data.reason || 'Unable to run right now.'}`,
-                          );
-                          const subRes = await apiFetch(`/api/v1/autopilot/submissions?userUid=${encodeURIComponent(currentUser.uid)}`);
-                          const subJson = subRes.ok ? await subRes.json() : null;
-                          if (subJson?.ok && Array.isArray(subJson.data)) setAutopilotSubmissions(subJson.data);
                         }
-                      } finally {
-                        setIsRunningAutopilotNow(false);
+                        setAutopilotNotice(
+                          j.data.ran
+                            ? `Done! Submitted ${j.data.submittedCount} ${tabMeta.shortName.toLowerCase()} submission(s) ($${(j.data.chargedCents / 100).toFixed(2)}).`
+                            : `Skipped: ${j.data.reason || 'Unable to run right now.'}`,
+                        );
+                        const subRes = await apiFetch(`/api/v1/autopilot/submissions?userUid=${encodeURIComponent(currentUser.uid)}`);
+                        const subJson = subRes.ok ? await subRes.json() : null;
+                        if (subJson?.ok && Array.isArray(subJson.data)) setAutopilotSubmissions(subJson.data);
                       }
-                    }}
-                    className="chat-action-btn"
-                    style={{ padding: '8px 14px' }}
-                  >
-                    {isRunningAutopilotNow ? 'Running...' : '▶ Run Batch Now'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSavingAutopilot || !currentUser?.uid}
-                    onClick={async () => {
-                      if (!currentUser?.uid) return;
-                      setIsSavingAutopilot(true);
-                      try {
-                        const res = await apiFetch('/api/v1/autopilot', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ userUid: currentUser.uid, enabled: false, status: 'HIRED' }),
-                        });
-                        const j = await res.json();
-                        if (j?.ok && j.data) {
-                          setAutopilotConfig(j.data);
-                          setAutopilotNotice('Congratulations! Marked as HIRED and Autopilot stopped.');
-                        }
-                      } finally {
-                        setIsSavingAutopilot(false);
+                    } finally {
+                      setIsRunningAutopilotNow(false);
+                    }
+                  }}
+                  className="chat-action-btn primary"
+                  style={{ padding: '8px 14px', fontWeight: 700 }}
+                >
+                  {isRunningAutopilotNow ? 'Running...' : `▶ Run ${tabMeta.shortName} Batch Now`}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingAutopilot || !currentUser?.uid}
+                  onClick={async () => {
+                    if (!currentUser?.uid) return;
+                    setIsSavingAutopilot(true);
+                    try {
+                      const remaining = enabledAgentTypes.filter((t) => t !== activeAutopilotTab);
+                      const res = await apiFetch('/api/v1/autopilot', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          userUid: currentUser.uid,
+                          enabled: remaining.length > 0,
+                          status: remaining.length > 0 ? 'ACTIVE' : 'HIRED',
+                          agentTypes: remaining.length > 0 ? remaining : [activeAutopilotTab],
+                        }),
+                      });
+                      const j = await res.json();
+                      if (j?.ok && j.data) {
+                        setAutopilotConfig(j.data);
+                        setAutopilotNotice(tabMeta.doneMsg);
                       }
-                    }}
-                    className="chat-action-btn"
-                    style={{ padding: '8px 14px', borderColor: '#3b82f6', color: '#93c5fd' }}
-                  >
-                    🎉 I Got Hired
-                  </button>
-                </div>
+                    } finally {
+                      setIsSavingAutopilot(false);
+                    }
+                  }}
+                  className="chat-action-btn"
+                  style={{ padding: '8px 14px', borderColor: '#3b82f6', color: '#93c5fd' }}
+                >
+                  {tabMeta.doneLabel}
+                </button>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' }}>
                 <div style={{ background: 'rgba(30,41,59,0.7)', borderRadius: '10px', padding: '12px' }}>
-                  <div className="text-[11px] text-slate-400">Status</div>
-                  <div className="text-sm font-bold text-emerald-400">{autopilotConfig?.status || 'PAUSED'}</div>
+                  <div className="text-[11px] text-slate-400">{tabMeta.shortName} Status</div>
+                  <div className="text-sm font-bold" style={{ color: isTabOn ? '#34d399' : '#94a3b8' }}>
+                    {isTabOn ? 'ACTIVE (08:00 Daily)' : 'OFF'}
+                  </div>
                 </div>
                 <div style={{ background: 'rgba(30,41,59,0.7)', borderRadius: '10px', padding: '12px' }}>
-                  <div className="text-[11px] text-slate-400">Autopilot Submissions</div>
-                  <div className="text-sm font-bold text-white">{autopilotSubmissions.length}</div>
+                  <div className="text-[11px] text-slate-400">{tabMeta.shortName} Submissions</div>
+                  <div className="text-sm font-bold text-white">{tabSubmissions.length}</div>
                 </div>
                 <div style={{ background: 'rgba(30,41,59,0.7)', borderRadius: '10px', padding: '12px' }}>
-                  <div className="text-[11px] text-slate-400">Rate</div>
-                  <div className="text-sm font-bold text-white">$0.10 / job (10/day)</div>
+                  <div className="text-[11px] text-slate-400">Live Agent Rate</div>
+                  <div className="text-sm font-bold text-white">{tabRateLabel}</div>
                 </div>
                 <div style={{ background: 'rgba(30,41,59,0.7)', borderRadius: '10px', padding: '12px' }}>
                   <div className="text-[11px] text-slate-400">4-Day Follow-Ups</div>
@@ -3959,7 +4352,7 @@ export const App: React.FC = () => {
 
             <div className="flex items-center justify-between" style={{ marginBottom: '12px' }}>
               <h3 className="text-sm font-bold text-white" style={{ margin: 0 }}>
-                Autopilot Job Submissions ({autopilotSubmissions.length})
+                {tabMeta.submissionsHeading} ({tabSubmissions.length})
               </h3>
               <button
                 type="button"
@@ -3980,7 +4373,7 @@ export const App: React.FC = () => {
               </button>
             </div>
 
-            {autopilotSubmissions.length === 0 ? (
+            {tabSubmissions.length === 0 ? (
               <div
                 style={{
                   background: 'rgba(15, 23, 42, 0.6)',
@@ -3992,11 +4385,11 @@ export const App: React.FC = () => {
                   fontSize: '13px',
                 }}
               >
-                No Autopilot submissions yet. Enable Autopilot or click <strong>▶ Run Batch Now</strong> to submit up to 10 unique applications ($0.10 each).
+                No {tabMeta.shortName.toLowerCase()} Autopilot submissions yet. Toggle <strong>{tabMeta.shortName} ON</strong> above or click <strong>▶ Run {tabMeta.shortName} Batch Now</strong>.
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {autopilotSubmissions.map((sub) => (
+                {tabSubmissions.map((sub) => (
                   <div
                     key={sub.id}
                     style={{
@@ -4047,7 +4440,7 @@ export const App: React.FC = () => {
                       <div className="text-xs text-slate-400" style={{ marginTop: '4px' }}>
                         {sub.contactEmail || sub.deliveredToEmail || 'Direct portal'}
                         {sub.submittedAt ? ` • ${new Date(sub.submittedAt).toLocaleString()}` : ''}
-                        {' • $0.10'}
+                        {` • $${((sub.costCents ?? 10) / 100).toFixed(2)}`}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -4069,7 +4462,7 @@ export const App: React.FC = () => {
                             id: sub.id,
                             receiptId: sub.receiptId,
                             targetName: sub.targetName,
-                            category: 'JOB_APPLICATION',
+                            category: activeAutopilotTab,
                             portalUrl: sub.portalUrl || '',
                             contactEmail: sub.contactEmail || sub.deliveredToEmail || '',
                             status: (['PENDING', 'SUBMITTED', 'EMAIL_SENT', 'FORM_FILLED'].includes(sub.status || '')
@@ -4089,7 +4482,8 @@ export const App: React.FC = () => {
               </div>
             )}
           </div>
-        ) : activeMainView === 'assignments' ? (
+          );
+        })() : activeMainView === 'assignments' ? (
           <AssignmentsView
             userUid={currentUser?.uid || 'guest-user'}
             candidateName={candidateName || currentUser?.displayName || ''}
@@ -4156,32 +4550,55 @@ export const App: React.FC = () => {
                 <h1 className="hero-heading">Tell us what you want to accomplish.</h1>
                 <p className="hero-subheading">Your AI workforce can help you with:</p>
 
-                {/* 2x4 Grid of Task Cards matching user's screenshot */}
+                {/* Dynamic Grid of all 5 Specialist Agents from Firebase DB (`agents` collection) */}
                 <div className="tasks-grid">
                   {(agentCatalog.length > 0
                     ? agentCatalog.map((dbAgent) => {
-                      const fallback = TASK_CHOICES.find((c) => c.agent === dbAgent.agentType || c.id === dbAgent.taskKey) || TASK_CHOICES[0]!;
+                      const fallback = TASK_CHOICES.find((c) => c.agent === dbAgent.agentType || c.id === dbAgent.taskKey);
+                      const isMeeting = dbAgent.agentType === 'MEETING_AGENT';
                       return {
-                        ...fallback,
-                        id: dbAgent.taskKey || fallback.id,
+                        ...(fallback || TASK_CHOICES[0]!),
+                        id: dbAgent.taskKey || dbAgent.agentType,
                         title: dbAgent.name,
                         agent: dbAgent.agentType,
+                        icon: isMeeting ? Video : fallback?.icon || Briefcase,
                         costDollars: dbAgent.costPerSubmissionDollars,
+                        billingUnit: dbAgent.billingUnit || (isMeeting ? 'per_hour' : 'per_submission'),
                       };
                     })
                     : TASK_CHOICES.map((c) => ({
                       ...c,
                       costDollars: c.agent === 'JOB_AGENT' ? '0.25' : c.agent === 'VISA_AGENT' ? '2.00' : '1.00',
+                      billingUnit: 'per_submission' as const,
                     }))
                   ).map((choice) => {
                     const IconComponent = choice.icon;
+                    const isMeeting = choice.agent === 'MEETING_AGENT';
+                    const isHourly = choice.billingUnit === 'per_hour';
                     return (
                       <button
                         key={choice.id}
-                        onClick={() => handleSelectTaskCard(choice)}
+                        onClick={() => {
+                          if (isMeeting) {
+                            setActiveMainView('meeting-agent');
+                          } else {
+                            handleSelectTaskCard(choice);
+                          }
+                        }}
                         className="task-choice-card"
+                        style={
+                          isMeeting
+                            ? {
+                                borderColor: 'rgba(139, 92, 246, 0.38)',
+                                background: 'linear-gradient(145deg, rgba(139, 92, 246, 0.1) 0%, rgba(15, 23, 42, 0.72) 100%)',
+                              }
+                            : undefined
+                        }
                       >
-                        <IconComponent className="task-choice-icon" />
+                        <IconComponent
+                          className="task-choice-icon"
+                          style={isMeeting ? { color: '#c4b5fd' } : undefined}
+                        />
                         <span className="task-choice-title">{choice.title}</span>
                         <span
                           style={{
@@ -4190,43 +4607,28 @@ export const App: React.FC = () => {
                             fontWeight: 700,
                             padding: '2px 8px',
                             borderRadius: '999px',
-                            background: choice.agent === 'VISA_AGENT' ? 'rgba(245, 158, 11, 0.14)' : 'rgba(56, 189, 248, 0.12)',
-                            color: choice.agent === 'VISA_AGENT' ? '#fcd34d' : '#7dd3fc',
-                            border: choice.agent === 'VISA_AGENT' ? '1px solid rgba(245, 158, 11, 0.35)' : '1px solid rgba(56, 189, 248, 0.3)',
+                            background: isMeeting
+                              ? 'rgba(139, 92, 246, 0.18)'
+                              : choice.agent === 'VISA_AGENT'
+                                ? 'rgba(245, 158, 11, 0.14)'
+                                : 'rgba(56, 189, 248, 0.12)',
+                            color: isMeeting
+                              ? '#ddd6fe'
+                              : choice.agent === 'VISA_AGENT'
+                                ? '#fcd34d'
+                                : '#7dd3fc',
+                            border: isMeeting
+                              ? '1px solid rgba(167, 139, 250, 0.38)'
+                              : choice.agent === 'VISA_AGENT'
+                                ? '1px solid rgba(245, 158, 11, 0.35)'
+                                : '1px solid rgba(56, 189, 248, 0.3)',
                           }}
                         >
-                          ${choice.costDollars} / submission
+                          ${choice.costDollars} {isHourly ? '/ hr • Meet, Zoom & Teams' : '/ submission'}
                         </span>
                       </button>
                     );
                   })}
-                  {/* 5th Specialist Agent: Photorealistic AI Meeting Agent (Business Calls, Demos & Standups) */}
-                  <button
-                    key="meeting-agent"
-                    onClick={() => setActiveMainView('meeting-agent')}
-                    className="task-choice-card"
-                    style={{
-                      borderColor: 'rgba(139, 92, 246, 0.38)',
-                      background: 'linear-gradient(145deg, rgba(139, 92, 246, 0.1) 0%, rgba(15, 23, 42, 0.72) 100%)',
-                    }}
-                  >
-                    <Video className="task-choice-icon" style={{ color: '#c4b5fd' }} />
-                    <span className="task-choice-title">Get an AI Agent</span>
-                    <span
-                      style={{
-                        marginTop: '6px',
-                        fontSize: '10px',
-                        fontWeight: 700,
-                        padding: '2px 8px',
-                        borderRadius: '999px',
-                        background: 'rgba(139, 92, 246, 0.18)',
-                        color: '#ddd6fe',
-                        border: '1px solid rgba(167, 139, 250, 0.38)',
-                      }}
-                    >
-                      $29 / hr • Meet, Zoom &amp; Teams
-                    </span>
-                  </button>
                 </div>
 
                 {/* Subtitle / Callout */}
@@ -4251,6 +4653,60 @@ export const App: React.FC = () => {
               </div>
             ) : (
               <div className="chat-scroll-stream">
+                {activeConversation?.agentType === 'INVESTOR_AGENT' && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      flexWrap: 'wrap',
+                      padding: '10px 14px',
+                      marginBottom: '12px',
+                      borderRadius: '12px',
+                      background: 'linear-gradient(135deg, rgba(99,102,241,0.14), rgba(16,185,129,0.1))',
+                      border: '1px solid rgba(129,140,248,0.32)',
+                    }}
+                  >
+                    <div style={{ fontSize: '12px', color: '#e2e8f0', fontWeight: 700 }}>
+                      🚀 Investor Project: <span style={{ color: '#6ee7b7' }}>{activeConversation.title}</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowIcSimulator(true)}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: '8px',
+                          background: 'linear-gradient(135deg, rgba(245,158,11,0.22), rgba(99,102,241,0.26))',
+                          border: '1px solid rgba(251,191,36,0.48)',
+                          color: '#fde68a',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        🎯 Investor Readiness &amp; Pitch Studio
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => window.open('/projects', '_blank', 'noopener,noreferrer')}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: '8px',
+                          background: 'rgba(16,185,129,0.16)',
+                          border: '1px solid rgba(16,185,129,0.4)',
+                          color: '#6ee7b7',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Open Projects Portal
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {messages.map((msg) => (
                   <div
                     key={msg.id}
@@ -6450,7 +6906,8 @@ export const App: React.FC = () => {
         const hasSelectedInvestorDoc =
           !isInvestorConfirm ||
           investorAttachDocs.includePitchDeck ||
-          investorAttachDocs.includeBusinessPlan;
+          investorAttachDocs.includeBusinessPlan ||
+          investorAttachDocs.includePitchRoom;
         const canSubmit =
           !confirmModal.showSubmissionCountPicker ||
           (maxAffordable > 0 && clampedCount > 0 && hasSelectedInvestorDoc);
@@ -6531,6 +6988,44 @@ export const App: React.FC = () => {
                         <span className="text-[10.5px] text-emerald-400/90">(Recommended — IP-Safe Teaser)</span>
                       </span>
                     </label>
+                    <label className="flex items-start gap-2 text-xs text-cyan-300" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={investorAttachDocs.includePitchRoom}
+                        onChange={(e) =>
+                          setInvestorAttachDocs((prev) => ({
+                            ...prev,
+                            includePitchRoom: e.target.checked,
+                          }))
+                        }
+                        style={{ marginTop: '2px' }}
+                      />
+                      <span>
+                        <strong>Attach Interactive AI Pitch Room Link</strong>{' '}
+                        <span className="text-[10.5px] text-cyan-400/90">
+                          (Watermarked per VC · Talk to Founder AI · 1-Click NDA Vault)
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 text-xs text-indigo-300" style={{ cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={investorAttachDocs.skipConflictingVcs}
+                        onChange={(e) =>
+                          setInvestorAttachDocs((prev) => ({
+                            ...prev,
+                            skipConflictingVcs: e.target.checked,
+                          }))
+                        }
+                        style={{ marginTop: '2px' }}
+                      />
+                      <span>
+                        <strong>Competitor Conflict Shield + Polymorphic Slides</strong>{' '}
+                        <span className="text-[10.5px] text-indigo-300/90">
+                          (Blocks VCs backing direct rivals &amp; customizes Slide 2 per fund)
+                        </span>
+                      </span>
+                    </label>
                     <label className="flex items-start gap-2 text-xs text-slate-200" style={{ cursor: 'pointer' }}>
                       <input
                         type="checkbox"
@@ -6548,6 +7043,27 @@ export const App: React.FC = () => {
                         <span className="text-[10.5px] text-amber-300">(Exposes full strategy &amp; financials)</span>
                       </span>
                     </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmModal(null);
+                        setShowIcSimulator(true);
+                      }}
+                      style={{
+                        marginTop: '4px',
+                        padding: '7px 10px',
+                        borderRadius: '8px',
+                        background: 'rgba(245,158,11,0.16)',
+                        border: '1px solid rgba(251,191,36,0.4)',
+                        color: '#fde68a',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      🎯 Stress-test first in Investor Readiness &amp; Pitch Studio →
+                    </button>
                   </div>
                   {!hasSelectedInvestorDoc && (
                     <div className="text-[11px] text-red-400 font-semibold mt-2">
@@ -7953,6 +8469,21 @@ export const App: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {showIcSimulator && (
+        <InvestmentCommitteeSimulator
+          userUid={currentUser?.uid || 'guest-user'}
+          startupContext={{
+            companyName: prereqFields.companyName || undefined,
+            industry: prereqFields.industry || undefined,
+            fundingStage: prereqFields.fundingStage || undefined,
+            targetRaise: prereqFields.targetRaise || undefined,
+            targetRegion: candidateLocation || undefined,
+            traction: prereqFields.traction || undefined,
+            summary: prereqFields.draftingNotes || undefined,
+          }}
+          onClose={() => setShowIcSimulator(false)}
+        />
       )}
     </div>
   );
