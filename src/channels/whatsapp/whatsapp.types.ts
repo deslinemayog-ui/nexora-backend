@@ -24,6 +24,47 @@ export interface IncomingMediaAttachment {
   durationSeconds?: number;
 }
 
+export interface WhatsAppListRow {
+  id: string;
+  title: string;
+  description?: string;
+}
+
+export interface WhatsAppListSection {
+  title: string;
+  rows: WhatsAppListRow[];
+}
+
+export interface WhatsAppReplyButton {
+  id: string;
+  title: string;
+}
+
+export type WhatsAppInteractiveMessage =
+  | {
+      kind: 'list';
+      header?: string;
+      body: string;
+      footer?: string;
+      buttonLabel: string;
+      sections: WhatsAppListSection[];
+    }
+  | {
+      kind: 'buttons';
+      header?: string;
+      body: string;
+      footer?: string;
+      buttons: WhatsAppReplyButton[];
+    }
+  | {
+      kind: 'cta_url';
+      header?: string;
+      body: string;
+      footer?: string;
+      displayText: string;
+      url: string;
+    };
+
 export interface IncomingWhatsAppMessage {
   externalMessageId: string;
   senderJid: string;
@@ -32,6 +73,8 @@ export interface IncomingWhatsAppMessage {
   timestamp: Date;
   messageType: NormalizedMessageType;
   textContent: string;
+  interactiveId?: string;
+  interactiveTitle?: string;
   media?: IncomingMediaAttachment;
   quotedMessageId?: string;
   rawMessage?: unknown;
@@ -40,6 +83,7 @@ export interface IncomingWhatsAppMessage {
 export interface OutgoingWhatsAppMessage {
   recipientJidOrNumber: string;
   text?: string;
+  interactive?: WhatsAppInteractiveMessage;
   media?: {
     buffer: Buffer;
     mimeType: string;

@@ -10,7 +10,11 @@ import {
   OutgoingWhatsAppMessage,
 } from '../src/channels/whatsapp/whatsapp.types';
 import { whatsappAuthService } from '../src/channels/whatsapp/whatsapp-auth.service';
-import { MetaCloudWhatsAppClient } from '../src/channels/whatsapp/meta-cloud.client';
+import { whatsappAccountSyncService } from '../src/channels/whatsapp/whatsapp-account-sync.service';
+import {
+  buildMetaInteractiveObject,
+  MetaCloudWhatsAppClient,
+} from '../src/channels/whatsapp/meta-cloud.client';
 import {
   clearWhatsAppRuntimeConfigCache,
   isBlockedByWhatsAppDevMode,
@@ -612,5 +616,312 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     expect(patchRes.statusCode).toBe(200);
     expect(patchRes.json().data.whatsAppInDev).toBe(false);
     expect(patchRes.json().data.activeMode).toBe('LIVE');
+  });
+
+  it('sends native Meta WhatsApp dropdowns/buttons/CTAs and syncs existing account CVs, documents, tasks & readable messages upon login', async () => {
+    const graphPayloads: Array<{ url: string; body: any }> = [];
+    const mockFetch: typeof fetch = (async (input: any, init?: any) => {
+      const url = String(input);
+      let parsedBody: any = init?.body;
+      if (typeof parsedBody === 'string') {
+        try {
+          parsedBody = JSON.parse(parsedBody);
+        } catch {
+          // leave raw
+        }
+      }
+      graphPayloads.push({ url, body: parsedBody });
+      if (url.endsWith('/media')) {
+        return new Response(JSON.stringify({ id: 'meta-media-doc-1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ messages: [{ id: `wamid.out.${graphPayloads.length}` }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const capturedAgentPrompts: string[] = [];
+    const metaClient = new MetaCloudWhatsAppClient({
+      accessToken: 'EAAG-test-token',
+      phoneNumberId: '1438809645986960',
+      verifyToken: 'nexora_wa_verify_2026',
+      businessNumber: '+15551453975',
+      fetchImpl: mockFetch,
+    });
+
+    const app = await createNexoraApplication({
+      useInMemoryStores: true,
+      whatsappProvider: metaClient,
+      openclawExecutor: async (input) => {
+        capturedAgentPrompts.push(String(input.userMessage || ''));
+        return {
+          runId: `run-${Date.now()}`,
+          sessionKey: input.sessionKey,
+          responseText: `[${input.agentType}] Continued seamlessly using your synced account context!`,
+          tokensUsed: 60,
+          toolCallsCount: 1,
+          durationMs: 15,
+          status: 'COMPLETED',
+        };
+      },
+    });
+    await metaClient.start();
+
+    // 1. Validate strict Meta Cloud API schema constraints on list, button, and cta_url builders
+    const listObj = buildMetaInteractiveObject({
+      kind: 'list',
+      header: 'Nexora AI Workforce',
+      body: 'Choose an option below',
+      buttonLabel: 'Open Nexora Menu Now Very Long Label',
+      sections: [
+        {
+          title: 'Very Long Section Title Exceeding 24 Chars',
+          rows: Array.from({ length: 12 }, (_, i) => ({
+            id: `ROW_${i}`,
+            title: `Option Number ${i + 1} With Long Title`,
+            description: 'A'.repeat(90),
+          })),
+        },
+      ],
+    }) as any;
+    expect(listObj.type).toBe('list');
+    expect(listObj.action.button.length).toBeLessThanOrEqual(20);
+    expect(listObj.action.sections[0].title.length).toBeLessThanOrEqual(24);
+    expect(listObj.action.sections[0].rows.length).toBe(10); // Meta strict max 10 rows!
+    expect(listObj.action.sections[0].rows[0].title.length).toBeLessThanOrEqual(24);
+    expect(listObj.action.sections[0].rows[0].description.length).toBeLessThanOrEqual(72);
+
+    // 2. Seed an existing Web account with saved CV in Vault + previous Web Task with 6 messages
+    const existingUid = 'firebase-existing-web-user-99';
+    const existingEmail = 'lameck.web@nexora.africa';
+    const phoneDigits = '27718996429';
+    const jid = `${phoneDigits}@s.whatsapp.net`;
+
+    platformStore.getState().supportingDocuments.unshift({
+      id: 'sdoc-existing-cv-99',
+      userUid: existingUid,
+      agentType: 'JOB_AGENT',
+      docType: 'CV',
+      label: 'Senior Full-Stack CV',
+      fileName: 'Lameck-Ndhlovu-CV.txt',
+      storedFileName: 'Lameck-Ndhlovu-CV.txt',
+      mimeType: 'text/plain',
+      fileSizeBytes: 1842,
+      downloadUrl: 'https://storage.googleapis.com/nexora-d7346.firebasestorage.app/documents/Lameck-Ndhlovu-CV.txt',
+      createdAt: '2026-12-01T10:00:00.000Z',
+    });
+
+    whatsappAccountSyncService.seedTestAccountData({
+      userUid: existingUid,
+      profile: {
+        displayName: 'Lameck Ndhlovu',
+        email: existingEmail,
+        location: 'Cape Town, South Africa',
+        targetRole: 'Senior Full-Stack Engineer',
+        cvFileName: 'Lameck-Ndhlovu-CV.txt',
+        notes: 'Senior Full-Stack TypeScript, React, Node.js, Firebase & AI Architect with 9 years experience.',
+      },
+      tasks: [
+        {
+          id: 'conv-web-jobs-99',
+          conversationId: 'conv-web-jobs-99',
+          userId: existingUid,
+          title: 'Senior Engineer Job Search',
+          agentType: 'JOB_AGENT',
+          status: 'IN_PROGRESS',
+          lastMessageSnippet: 'Matched 5 verified remote roles in Cape Town & Europe.',
+          updatedAt: '2026-12-02T14:30:00.000Z',
+          targets: [
+            { targetName: 'OfferZen — Staff Engineer', status: 'SUBMITTED', receiptId: 'SUB-991' },
+          ],
+          messages: [
+            { id: 'm1', direction: 'INBOUND', content: 'Help me find Senior Full-Stack jobs in Cape Town', createdAt: '2026-12-02T14:00:00.000Z' },
+            { id: 'm2', direction: 'OUTBOUND', content: 'Analysed your CV and prepared tailored ATS profile.', createdAt: '2026-12-02T14:05:00.000Z' },
+            { id: 'm3', direction: 'INBOUND', content: 'Please also include Remote European roles', createdAt: '2026-12-02T14:10:00.000Z' },
+            { id: 'm4', direction: 'OUTBOUND', content: 'Added Berlin & Amsterdam remote roles to your shortlist.', createdAt: '2026-12-02T14:15:00.000Z' },
+            { id: 'm5', direction: 'INBOUND', content: 'Which roles have the best match score?', createdAt: '2026-12-02T14:20:00.000Z' },
+            { id: 'm6', direction: 'OUTBOUND', content: 'Matched 5 verified remote roles in Cape Town & Europe.', createdAt: '2026-12-02T14:30:00.000Z' },
+          ],
+        },
+      ],
+    });
+
+    // 3. Send MENU via Meta webhook -> verifies Graph API receives native `type: "interactive"` + `interactive.type === "list"` dropdown!
+    await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/whatsapp/webhook',
+      payload: {
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            id: 'waba-test',
+            changes: [
+              {
+                field: 'messages',
+                value: {
+                  messaging_product: 'whatsapp',
+                  metadata: { phone_number_id: '1438809645986960' },
+                  contacts: [{ wa_id: phoneDigits, profile: { name: 'Lameck' } }],
+                  messages: [
+                    {
+                      id: 'wamid.ui.menu.1',
+                      from: phoneDigits,
+                      timestamp: String(Math.floor(Date.now() / 1000)),
+                      type: 'text',
+                      text: { body: 'MENU' },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const menuGraphMsg = graphPayloads
+      .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
+      .pop();
+    expect(menuGraphMsg?.body?.interactive?.type).toBe('list');
+    expect(menuGraphMsg?.body?.interactive?.action?.button).toBe('Open Nexora Menu');
+    expect(menuGraphMsg?.body?.interactive?.action?.sections?.length).toBe(2);
+
+    // 4. Link WhatsApp to existing Web account -> Welcome Back card immediately lists synced docs & tasks!
+    const linkCode = whatsappAuthService.createWebLinkCode({
+      userUid: existingUid,
+      email: existingEmail,
+      displayName: 'Lameck Ndhlovu',
+    });
+    const linkedRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.link.1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: `LINK ${linkCode.code}`,
+    });
+    expect(linkedRes.responseText).toContain('Lameck-Ndhlovu-CV.txt');
+    expect(linkedRes.responseText).toContain('Senior Engineer Job Search');
+    const welcomeGraphMsg = graphPayloads
+      .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
+      .pop();
+    expect(welcomeGraphMsg?.body?.interactive?.type).toBe('button');
+    expect(welcomeGraphMsg?.body?.interactive?.action?.buttons?.map((b: any) => b.reply.id)).toEqual([
+      'NAV_DOCS',
+      'NAV_TASKS',
+      'NAV_MENU',
+    ]);
+
+    // 5. Tap "My CVs & Docs" (`NAV_DOCS`) via native Meta interactive button webhook -> returns dropdown with saved CV!
+    await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/whatsapp/webhook',
+      payload: {
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            id: 'waba-test',
+            changes: [
+              {
+                field: 'messages',
+                value: {
+                  messaging_product: 'whatsapp',
+                  metadata: { phone_number_id: '1438809645986960' },
+                  messages: [
+                    {
+                      id: 'wamid.ui.docs.1',
+                      from: phoneDigits,
+                      timestamp: String(Math.floor(Date.now() / 1000)),
+                      type: 'interactive',
+                      interactive: {
+                        type: 'button_reply',
+                        button_reply: { id: 'NAV_DOCS', title: 'My CVs & Docs' },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const docsDropdown = graphPayloads
+      .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
+      .pop();
+    expect(docsDropdown?.body?.interactive?.type).toBe('list');
+    expect(docsDropdown?.body?.interactive?.action?.sections[0].rows[0].title).toContain('Lameck-Ndhlovu');
+
+    // 6. Tap "My Tasks" (`NAV_TASKS`) -> view task -> read page 0 (msgs 3-6) & page 1 (older msgs 1-2) -> resume task!
+    const tasksListRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.tasks.1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'My Tasks',
+      interactiveId: 'NAV_TASKS',
+    });
+    expect(tasksListRes.responseText).toContain('Senior Engineer Job');
+
+    const taskMsgsPage0 = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.tasks.msgs0',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Read Messages',
+      interactiveId: 'TASK_MSGS:0:0',
+    });
+    expect(taskMsgsPage0.responseText).toContain('Matched 5 verified remote roles');
+    expect(taskMsgsPage0.responseText).toContain('Messages 3–6 of 6');
+
+    const taskMsgsPage1 = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.tasks.msgs1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Older Messages',
+      interactiveId: 'TASK_MSGS:0:1',
+    });
+    expect(taskMsgsPage1.responseText).toContain('Help me find Senior Full-Stack jobs in Cape Town');
+    expect(taskMsgsPage1.responseText).toContain('Messages 1–2 of 6');
+
+    // 7. Tap "Continue Task" (`TASK_RESUME:0`) then send a natural follow-up -> agent receives BOTH saved CV + prior Web messages!
+    const resumeRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.tasks.resume',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Continue Task',
+      interactiveId: 'TASK_RESUME:0',
+    });
+    expect(resumeRes.responseText).toContain('Task Resumed');
+
+    const followUp = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.tasks.followup',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Shortlist the top 2 European remote roles from our earlier search',
+    });
+    expect(followUp.routedAgent).toBe(AgentType.JOB_AGENT);
+    const lastPrompt = capturedAgentPrompts[capturedAgentPrompts.length - 1] || '';
+    expect(lastPrompt).toContain('Lameck-Ndhlovu-CV.txt');
+    expect(lastPrompt).toContain('Senior Engineer Job Search');
+    expect(lastPrompt).toContain('Matched 5 verified remote roles');
+
+    whatsappAccountSyncService.clearTestAccountData();
   });
 });

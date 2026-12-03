@@ -21,7 +21,167 @@ import {
   NormalizedMessageType,
   OutgoingMessageReceipt,
   OutgoingWhatsAppMessage,
+  WhatsAppInteractiveMessage,
 } from './whatsapp.types';
+
+function clampMetaString(raw: string | undefined, maxLen: number): string {
+  const clean = String(raw ?? '')
+    .replace(/\r\n/g, '\n')
+    .trim();
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+function clampSingleLine(raw: string | undefined, maxLen: number): string {
+  const clean = String(raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+/**
+ * Renders any native WhatsApp interactive message cleanly as plain formatted text
+ * (used for non-Meta providers, test mocks, and automatic fallback if Graph API rejects an interactive schema).
+ */
+export function renderInteractiveAsFallbackText(interactive: WhatsAppInteractiveMessage): string {
+  const lines: string[] = [];
+  if (interactive.header) {
+    lines.push(`*${interactive.header.trim()}*`, '');
+  }
+  lines.push(interactive.body.trim());
+
+  if (interactive.kind === 'list') {
+    for (const sec of interactive.sections) {
+      if (!sec.rows.length) continue;
+      lines.push('', `*${sec.title.trim()}*`);
+      for (const row of sec.rows) {
+        lines.push(`• *${row.title.trim()}*${row.description ? ` — ${row.description.trim()}` : ''}`);
+      }
+    }
+  } else if (interactive.kind === 'buttons') {
+    if (interactive.buttons.length > 0) {
+      lines.push('', `Options: ${interactive.buttons.map((b) => `*${b.title.trim()}*`).join('  |  ')}`);
+    }
+  } else if (interactive.kind === 'cta_url') {
+    lines.push('', `${interactive.displayText.trim()}: ${interactive.url.trim()}`);
+  }
+
+  if (interactive.footer) {
+    lines.push('', `_${interactive.footer.trim()}_`);
+  }
+  return lines.join('\n').trim();
+}
+
+/**
+ * Builds a strictly schema-compliant Meta WhatsApp Cloud API `interactive` object
+ * enforcing every Meta character & row-count constraint to prevent `#131009` errors.
+ */
+export function buildMetaInteractiveObject(
+  interactive: WhatsAppInteractiveMessage,
+): Record<string, unknown> | null {
+  const bodyText = clampMetaString(interactive.body, 1024);
+  if (!bodyText) return null;
+
+  const headerText = interactive.header ? clampSingleLine(interactive.header, 60) : '';
+  const footerText = interactive.footer ? clampSingleLine(interactive.footer, 60) : '';
+
+  const base: Record<string, unknown> = {
+    ...(headerText ? { header: { type: 'text', text: headerText } } : {}),
+    body: { text: bodyText },
+    ...(footerText ? { footer: { text: footerText } } : {}),
+  };
+
+  if (interactive.kind === 'list') {
+    const seenIds = new Set<string>();
+    const sections: Array<{
+      title: string;
+      rows: Array<{ id: string; title: string; description?: string }>;
+    }> = [];
+    let totalRows = 0;
+
+    for (const sec of interactive.sections) {
+      if (totalRows >= 10) break;
+      const rows: Array<{ id: string; title: string; description?: string }> = [];
+      for (const r of sec.rows) {
+        if (totalRows >= 10) break;
+        const cleanId = clampSingleLine(r.id, 200);
+        const cleanTitle = clampSingleLine(r.title, 24);
+        if (!cleanId || !cleanTitle || seenIds.has(cleanId)) continue;
+        seenIds.add(cleanId);
+        const desc = r.description ? clampSingleLine(r.description, 72) : '';
+        rows.push({
+          id: cleanId,
+          title: cleanTitle,
+          ...(desc ? { description: desc } : {}),
+        });
+        totalRows += 1;
+      }
+      if (rows.length > 0) {
+        sections.push({
+          title: clampSingleLine(sec.title || 'Options', 24) || 'Options',
+          rows,
+        });
+      }
+    }
+
+    if (sections.length === 0 || totalRows === 0) return null;
+
+    return {
+      type: 'list',
+      ...base,
+      action: {
+        button: clampSingleLine(interactive.buttonLabel || 'Choose Option', 20) || 'Choose Option',
+        sections,
+      },
+    };
+  }
+
+  if (interactive.kind === 'buttons') {
+    const seenIds = new Set<string>();
+    const buttons: Array<{ type: 'reply'; reply: { id: string; title: string } }> = [];
+    for (const b of interactive.buttons) {
+      if (buttons.length >= 3) break;
+      const cleanId = clampSingleLine(b.id, 256);
+      const cleanTitle = clampSingleLine(b.title, 20);
+      if (!cleanId || !cleanTitle || seenIds.has(cleanId)) continue;
+      seenIds.add(cleanId);
+      buttons.push({
+        type: 'reply',
+        reply: { id: cleanId, title: cleanTitle },
+      });
+    }
+    if (buttons.length === 0) return null;
+
+    return {
+      type: 'button',
+      ...base,
+      action: { buttons },
+    };
+  }
+
+  if (interactive.kind === 'cta_url') {
+    const cleanUrl = String(interactive.url || '').trim();
+    if (!/^https?:\/\//i.test(cleanUrl)) return null;
+    const displayText = clampSingleLine(interactive.displayText || 'Open Link', 20) || 'Open Link';
+    return {
+      type: 'cta_url',
+      ...base,
+      action: {
+        name: 'cta_url',
+        parameters: {
+          display_text: displayText,
+          url: cleanUrl,
+        },
+      },
+    };
+  }
+
+  return null;
+}
 
 export interface MetaCloudClientOptions {
   accessToken?: string;
@@ -165,6 +325,7 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
       this.phoneNumberId;
 
     let bodyPayload: Record<string, unknown>;
+    let fallbackTextForInteractive: string | undefined;
 
     if (payload.media) {
       const mediaId = await this.uploadMediaBuffer(
@@ -209,9 +370,38 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
           },
         };
       }
+    } else if (payload.interactive) {
+      const interactiveObj = buildMetaInteractiveObject(payload.interactive);
+      fallbackTextForInteractive = payload.text?.trim() || renderInteractiveAsFallbackText(payload.interactive);
+      if (interactiveObj) {
+        bodyPayload = {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: toDigits,
+          type: 'interactive',
+          interactive: interactiveObj,
+          ...(payload.quotedExternalMessageId
+            ? { context: { message_id: payload.quotedExternalMessageId } }
+            : {}),
+        };
+      } else {
+        bodyPayload = {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: toDigits,
+          type: 'text',
+          text: {
+            preview_url: true,
+            body: fallbackTextForInteractive.slice(0, 4096),
+          },
+          ...(payload.quotedExternalMessageId
+            ? { context: { message_id: payload.quotedExternalMessageId } }
+            : {}),
+        };
+      }
     } else {
       if (!payload.text || !payload.text.trim()) {
-        throw new WhatsAppError('Outgoing Meta WhatsApp message must contain text or media');
+        throw new WhatsAppError('Outgoing Meta WhatsApp message must contain text, interactive UI, or media');
       }
       bodyPayload = {
         messaging_product: 'whatsapp',
@@ -228,7 +418,7 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
       };
     }
 
-    const res = await this.fetchImpl(`${this.graphBase}/${encodeURIComponent(activePhoneNumberId)}/messages`, {
+    let res = await this.fetchImpl(`${this.graphBase}/${encodeURIComponent(activePhoneNumberId)}/messages`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.accessToken}`,
@@ -238,10 +428,42 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
       signal: AbortSignal.timeout(25000),
     });
 
-    const json = (await res.json().catch(() => null)) as {
+    let json = (await res.json().catch(() => null)) as {
       messages?: Array<{ id?: string }>;
       error?: { message?: string; code?: number };
     } | null;
+
+    // Graceful automatic fallback: if Meta rejects an interactive payload (e.g. schema/CTA edge case),
+    // immediately resend as clean formatted text so the user never experiences silence.
+    if (!res.ok && bodyPayload.type === 'interactive' && fallbackTextForInteractive) {
+      logger.warn(
+        { status: res.status, error: json?.error, toDigits },
+        'Meta interactive message rejected; falling back cleanly to formatted text',
+      );
+      const fallbackBody = {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: toDigits,
+        type: 'text',
+        text: {
+          preview_url: true,
+          body: fallbackTextForInteractive.slice(0, 4096),
+        },
+      };
+      res = await this.fetchImpl(`${this.graphBase}/${encodeURIComponent(activePhoneNumberId)}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(fallbackBody),
+        signal: AbortSignal.timeout(25000),
+      });
+      json = (await res.json().catch(() => null)) as {
+        messages?: Array<{ id?: string }>;
+        error?: { message?: string; code?: number };
+      } | null;
+    }
 
     if (!res.ok) {
       throw new WhatsAppError(
@@ -449,6 +671,8 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
           const msgTypeRaw = String(m?.type || 'text').toLowerCase();
           let messageType: NormalizedMessageType = 'TEXT';
           let textContent = '';
+          let interactiveId: string | undefined;
+          let interactiveTitle: string | undefined;
           let media: IncomingMediaAttachment | undefined;
 
           if (msgTypeRaw === 'text') {
@@ -456,16 +680,15 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
             textContent = String(m.text?.body || '').trim();
           } else if (msgTypeRaw === 'interactive') {
             messageType = 'TEXT';
-            textContent = String(
-              m.interactive?.button_reply?.title ||
-                m.interactive?.button_reply?.id ||
-                m.interactive?.list_reply?.title ||
-                m.interactive?.list_reply?.id ||
-                '',
-            ).trim();
+            const replyObj = m.interactive?.list_reply || m.interactive?.button_reply;
+            interactiveId = String(replyObj?.id || '').trim() || undefined;
+            interactiveTitle = String(replyObj?.title || '').trim() || undefined;
+            textContent = interactiveTitle || interactiveId || '';
           } else if (msgTypeRaw === 'button') {
             messageType = 'TEXT';
-            textContent = String(m.button?.text || m.button?.payload || '').trim();
+            interactiveId = String(m.button?.payload || '').trim() || undefined;
+            interactiveTitle = String(m.button?.text || '').trim() || undefined;
+            textContent = interactiveTitle || interactiveId || '';
           } else if (msgTypeRaw === 'document') {
             const docMime = String(m.document?.mime_type || 'application/pdf');
             messageType = docMime.toLowerCase().includes('pdf') ? 'PDF' : 'DOCUMENT';
@@ -507,6 +730,8 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
             timestamp: m.timestamp ? new Date(Number(m.timestamp) * 1000) : new Date(),
             messageType,
             textContent,
+            interactiveId,
+            interactiveTitle,
             media,
             rawMessage: m,
           };

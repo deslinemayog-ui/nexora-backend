@@ -14,6 +14,7 @@ import { ApprovalService } from '../../approvals/approval.service';
 import { WhatsAppService } from '../../channels/whatsapp/whatsapp.service';
 import { IncomingWhatsAppMessage } from '../../channels/whatsapp/whatsapp.types';
 import { whatsappAuthService } from '../../channels/whatsapp/whatsapp-auth.service';
+import { whatsappAccountSyncService } from '../../channels/whatsapp/whatsapp-account-sync.service';
 import { whatsappConciergeService } from '../../channels/whatsapp/whatsapp-concierge.service';
 import { formatForWhatsApp, splitWhatsAppChunks } from '../../channels/whatsapp/whatsapp.formatter';
 import { NexoraRepository } from '../../database/repository';
@@ -266,6 +267,15 @@ export class OrchestratorService {
       if (waIdentity.displayName && !profile.fullName) {
         profile.fullName = waIdentity.displayName;
       }
+      if (waIdentity.isWebLinked) {
+        await whatsappAccountSyncService
+          .hydrateCustomerProfileFromAccount({
+            identity: waIdentity,
+            customerId: customer.id,
+            repository: this.repository,
+          })
+          .catch(() => null);
+      }
     }
 
     if (!options?.skipWhatsAppSend) {
@@ -354,20 +364,22 @@ export class OrchestratorService {
         }
       }
 
-      // WhatsApp Full-Parity Concierge Hub (Menu, Login/Sync, Wallet/Paystack, Docs, Autopilot, Investor Challenge, Agent #5 Meeting Agent)
+      // WhatsApp Full-Parity Concierge Hub (Native Dropdowns, Buttons, Docs Vault, Task History, Login/Sync, Wallet, Autopilot, Investor Challenge, Meeting Agent)
       let effectivePreferredAgent = options?.preferredAgent;
       let effectiveMaxSubmissionsOverride = options?.maxSubmissions;
+      let resumedFirestoreTaskId: string | undefined;
 
       if (isRealWhatsAppTurn && waIdentity) {
         const concierge = await whatsappConciergeService.handleIncoming({
           identity: waIdentity,
           customerId: customer.id,
           rawText: effectiveText,
+          interactiveId: incoming.interactiveId,
           hasMedia: Boolean(incoming.media && !incoming.media.isVoiceNote),
           repository: this.repository,
         });
 
-        if (concierge.handled && concierge.replyText) {
+        if (concierge.handled && (concierge.interactive || concierge.replyText || concierge.mediaToSend?.length)) {
           const routedForLog = concierge.routedAgent || AgentType.RESEARCH_AGENT;
           await this.conversationService.recordInboundMessage({
             customerId: customer.id,
@@ -380,16 +392,44 @@ export class OrchestratorService {
             routedAgentType: routedForLog,
           });
 
-          const formattedReply = formatForWhatsApp(concierge.replyText);
-          const chunks = splitWhatsAppChunks(formattedReply);
           let lastExtId = `wa-hub-${Date.now()}`;
-          for (let i = 0; i < chunks.length; i++) {
-            const receipt = await this.whatsappService.sendText(
+          const formattedReply = formatForWhatsApp(concierge.replyText || '');
+
+          // 1. Send any requested Vault / Task document files natively first
+          if (concierge.mediaToSend && concierge.mediaToSend.length > 0) {
+            for (const m of concierge.mediaToSend) {
+              const mediaReceipt = await this.whatsappService.sendMedia(incoming.senderJid, m);
+              lastExtId = mediaReceipt.externalMessageId;
+            }
+          }
+
+          // 2. Send native Meta WhatsApp Interactive Dropdown / Buttons / CTA URL (with automatic text fallback)
+          if (concierge.interactive) {
+            const receipt = await this.whatsappService.sendInteractive(
               incoming.senderJid,
-              chunks[i]!,
-              i === 0 ? incoming.externalMessageId : undefined,
+              concierge.interactive,
+              incoming.externalMessageId,
             );
             lastExtId = receipt.externalMessageId;
+          } else if (formattedReply && !concierge.mediaToSend?.length) {
+            const chunks = splitWhatsAppChunks(formattedReply);
+            for (let i = 0; i < chunks.length; i++) {
+              const receipt = await this.whatsappService.sendText(
+                incoming.senderJid,
+                chunks[i]!,
+                i === 0 ? incoming.externalMessageId : undefined,
+              );
+              lastExtId = receipt.externalMessageId;
+            }
+          }
+
+          // 3. Send optional follow-up quick-reply buttons (e.g. right after delivering a Vault PDF)
+          if (concierge.followUpInteractive) {
+            const followReceipt = await this.whatsappService.sendInteractive(
+              incoming.senderJid,
+              concierge.followUpInteractive,
+            );
+            lastExtId = followReceipt.externalMessageId;
           }
 
           await this.conversationService.recordOutboundMessage({
@@ -419,6 +459,9 @@ export class OrchestratorService {
           effectivePreferredAgent = concierge.forwardToAgent.preferredAgent;
           if (typeof concierge.forwardToAgent.maxSubmissions === 'number') {
             effectiveMaxSubmissionsOverride = concierge.forwardToAgent.maxSubmissions;
+          }
+          if (concierge.forwardToAgent.activeFirestoreTaskId) {
+            resumedFirestoreTaskId = concierge.forwardToAgent.activeFirestoreTaskId;
           }
         }
       }
@@ -693,6 +736,58 @@ export class OrchestratorService {
         10,
       );
 
+      // Account Continuity: attach active saved CV/document & resumed Web/WhatsApp task history so logged-in users NEVER start from scratch!
+      let agentPromptText = effectiveText;
+      if (isRealWhatsAppTurn && waIdentity) {
+        const wsCtx = whatsappConciergeService.getWorkspaceContext(waIdentity.phoneDigits);
+
+        // If user is linked to an existing account and hasn't explicitly picked a doc yet, auto-load their saved CV for Job/Visa turns!
+        let activeDoc = wsCtx?.activeDocument;
+        if (
+          !activeDoc &&
+          !incoming.media &&
+          waIdentity.isWebLinked &&
+          (routedAgentType === AgentType.JOB_AGENT || routedAgentType === AgentType.VISA_AGENT)
+        ) {
+          const syncedDocs = await whatsappAccountSyncService
+            .listUserDocuments({
+              userUid: waIdentity.userUid,
+              email: waIdentity.email,
+              customerId: customer.id,
+              repository: this.repository,
+            })
+            .catch(() => []);
+          const existingCv = syncedDocs.find((d) => d.docType === 'CV');
+          if (existingCv) {
+            const cvText = await whatsappAccountSyncService.loadDocumentText(existingCv).catch(() => '');
+            whatsappConciergeService.setActiveDocumentContext(waIdentity.phoneDigits, existingCv, cvText);
+            activeDoc = { doc: existingCv, extractedText: cvText, attachedAtMs: Date.now() };
+          }
+        }
+
+        if (activeDoc && !incoming.media) {
+          if (activeDoc.doc.docType === 'CV') hasUploadedCv = true;
+          const docExcerpt = activeDoc.extractedText
+            ? activeDoc.extractedText.slice(0, 6000)
+            : `(File registered on user's Nexora account: ${activeDoc.doc.fileName})`;
+          agentPromptText = `${agentPromptText}\n\n[Active Saved Account Document — ${activeDoc.doc.fileName} (${activeDoc.doc.docType})]:\n${docExcerpt}`;
+        }
+
+        if (wsCtx?.activeTask) {
+          const t = wsCtx.activeTask.task;
+          if (t.source === 'WEB_FIRESTORE') {
+            resumedFirestoreTaskId = resumedFirestoreTaskId || t.id;
+          }
+          const recentTaskHistory = t.messages
+            .slice(-6)
+            .map((m) => `${m.role === 'USER' ? 'User' : 'Assistant'}: ${m.content.slice(0, 400)}`)
+            .join('\n');
+          if (recentTaskHistory) {
+            agentPromptText = `${agentPromptText}\n\n[Resumed Task Thread: "${t.title}" (${t.agentType}, Status: ${t.status}) — Previous Messages]:\n${recentTaskHistory}`;
+          }
+        }
+      }
+
       const currentTask = activeProjectBundle?.tasks.find(
         (t) =>
           t.status === TaskStatus.IN_PROGRESS ||
@@ -704,7 +799,7 @@ export class OrchestratorService {
       const executionOutput = await specialistAgent.execute(this.openclawService, {
         customerId: customer.id,
         sessionKey: conversation.openclawSessionKey,
-        userMessage: effectiveText,
+        userMessage: agentPromptText,
         profile: updatedProfile,
         memoryContext,
         conversationContext: recentContext,
@@ -799,15 +894,7 @@ export class OrchestratorService {
 
       let outboundExternalId = `web-${Date.now()}`;
       if (!options?.skipWhatsAppSend) {
-        let waBody = formatForWhatsApp(finalResponseText);
-        if (docsToDeliver.length > 0) {
-          const nextStepHint =
-            routedAgentType === AgentType.INVESTOR_AGENT
-              ? `\n\n🔥 *Next Step (Strengthen First!):* Reply *CHALLENGE* to enter the 3-Partner AI Investor Challenge, reply with any edits, or reply *APPROVE 5* to submit to matched VCs!`
-              : `\n\n✅ *Next Step:* Review your attached PDF(s) below. Reply with any edits, or reply *APPROVE 5* (or *APPROVE*) to submit autonomously!`;
-          waBody += nextStepHint;
-        }
-
+        const waBody = formatForWhatsApp(finalResponseText);
         const chunks = splitWhatsAppChunks(waBody);
         for (let i = 0; i < chunks.length; i++) {
           const receipt = await this.whatsappService.sendText(
@@ -834,6 +921,25 @@ export class OrchestratorService {
             logger.warn({ err: mediaErr, fileName: doc.fileName }, 'Could not send PDF media attachment on WhatsApp');
           }
         }
+
+        // Follow generated PDFs with sleek native WhatsApp Quick-Reply Buttons instead of cluttered text hints
+        if (docsToDeliver.length > 0) {
+          const actionButtons = whatsappConciergeService.buildPostDeliverableButtons(routedAgentType);
+          await this.whatsappService.sendInteractive(incoming.senderJid, actionButtons).catch((btnErr) => {
+            logger.debug({ err: btnErr }, 'Could not send post-deliverable action buttons');
+          });
+        }
+      }
+
+      // Bidirectional Web Task Sync: if the user continued an existing Web task from WhatsApp, write the turn back to Firestore!
+      if (isRealWhatsAppTurn && waIdentity && resumedFirestoreTaskId) {
+        void whatsappAccountSyncService.appendTurnToFirestoreTask({
+          taskId: resumedFirestoreTaskId,
+          userUid: waIdentity.userUid,
+          userMessage: effectiveText,
+          agentMessage: finalResponseText,
+          agentType: routedAgentType,
+        });
       }
 
       await this.conversationService.recordOutboundMessage({

@@ -12,6 +12,7 @@ import { agentRegistry } from '../agents/agent.registry';
 import { ApprovalService } from '../approvals/approval.service';
 import { WhatsAppService } from '../channels/whatsapp/whatsapp.service';
 import { whatsappAuthService } from '../channels/whatsapp/whatsapp-auth.service';
+import { whatsappConciergeService } from '../channels/whatsapp/whatsapp-concierge.service';
 import {
   getWhatsAppRuntimeConfig,
   setWhatsAppRuntimeConfig,
@@ -303,7 +304,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       return reply.status(400).send({ ok: false, error: res.error });
     }
 
-    // Proactively confirm account sync straight inside the user's WhatsApp chat if gateway is connected
+    // Proactively push a sleek Welcome Back interactive card showing synced CVs, docs, tasks & 1-tap buttons!
     try {
       const waStatus = deps.whatsappService.getStatus();
       if (waStatus.status === 'CONNECTED' && res.identity.phoneDigits) {
@@ -312,13 +313,16 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           whatsappJid: `${res.identity.phoneDigits}@s.whatsapp.net`,
           displayName: res.identity.displayName,
         });
-        const wallet = await deps.repository.getCustomerWallet(
-          custResolved.customer.id,
-          res.identity.userUid,
-        );
-        await deps.whatsappService.sendText(
+        const welcomeCard = await whatsappConciergeService.buildAccountSyncedWelcomeCard({
+          identity: res.identity,
+          customerId: custResolved.customer.id,
+          repository: deps.repository,
+          headerTitle: 'Nexora AI Account Linked',
+          headline: '✅ *Nexora AI Account Linked!*',
+        });
+        await deps.whatsappService.sendInteractive(
           `${res.identity.phoneDigits}@s.whatsapp.net`,
-          `✅ *Nexora AI Account Linked!*\n\n👤 ${res.identity.displayName || 'Nexora Member'} (${res.identity.email || res.identity.userUid})\n💳 *Synced Wallet:* $${wallet.balanceDollars}\n\nYour Web & WhatsApp wallet, CVs, Pitch Rooms, and all 5 AI Agents are now 100% synced. Reply *MENU* anytime!`,
+          welcomeCard,
         );
       }
     } catch {

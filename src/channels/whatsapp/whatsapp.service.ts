@@ -1,7 +1,7 @@
 import { env } from '../../config/env';
 import { logger } from '../../utils/logger';
 import { BaileysWhatsAppClient } from './baileys.client';
-import { MetaCloudWhatsAppClient } from './meta-cloud.client';
+import { MetaCloudWhatsAppClient, renderInteractiveAsFallbackText } from './meta-cloud.client';
 import { MessageDeduplicator } from './whatsapp.events';
 import {
   ConnectionStateSnapshot,
@@ -12,6 +12,7 @@ import {
   IWhatsAppProvider,
   OutgoingMessageReceipt,
   OutgoingWhatsAppMessage,
+  WhatsAppInteractiveMessage,
 } from './whatsapp.types';
 
 /**
@@ -97,6 +98,19 @@ export class WhatsAppService {
     return this.provider.sendMessage({
       recipientJidOrNumber,
       text,
+      quotedExternalMessageId,
+    });
+  }
+
+  public async sendInteractive(
+    recipientJidOrNumber: string,
+    interactive: WhatsAppInteractiveMessage,
+    quotedExternalMessageId?: string,
+  ): Promise<OutgoingMessageReceipt> {
+    return this.provider.sendMessage({
+      recipientJidOrNumber,
+      interactive,
+      text: renderInteractiveAsFallbackText(interactive),
       quotedExternalMessageId,
     });
   }
