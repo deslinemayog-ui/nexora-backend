@@ -12,6 +12,10 @@ import { agentRegistry } from '../agents/agent.registry';
 import { ApprovalService } from '../approvals/approval.service';
 import { WhatsAppService } from '../channels/whatsapp/whatsapp.service';
 import { whatsappAuthService } from '../channels/whatsapp/whatsapp-auth.service';
+import {
+  getWhatsAppRuntimeConfig,
+  setWhatsAppRuntimeConfig,
+} from '../channels/whatsapp/whatsapp-config.service';
 import { env } from '../config/env';
 import { ConversationService } from '../core/conversation/conversation.service';
 import { CustomerService } from '../core/customer/customer.service';
@@ -166,6 +170,40 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return {
       ok: true,
       data: receipt,
+    };
+  });
+
+  // 2a-config. Firebase-backed WhatsApp Development vs LIVE switch (`nexora_system_config/whatsapp`)
+  app.get('/api/v1/whatsapp/config', async () => {
+    const cfg = await getWhatsAppRuntimeConfig(true);
+    return {
+      ok: true,
+      data: {
+        ...cfg,
+        activeMode: cfg.whatsAppInDev ? 'DEVELOPMENT' : 'LIVE',
+      },
+    };
+  });
+
+  app.patch('/api/v1/whatsapp/config', async (request) => {
+    const body = z
+      .object({
+        whatsAppInDev: z.boolean().optional(),
+        livePhoneNumberId: z.string().min(5).optional(),
+        liveBusinessNumber: z.string().min(5).optional(),
+        devPhoneNumberId: z.string().min(5).optional(),
+        devBusinessNumber: z.string().min(5).optional(),
+        devAllowedPhones: z.array(z.string()).optional(),
+        devNoticeMessage: z.string().min(5).max(800).optional(),
+      })
+      .parse(request.body ?? {});
+    const updated = await setWhatsAppRuntimeConfig(body);
+    return {
+      ok: true,
+      data: {
+        ...updated,
+        activeMode: updated.whatsAppInDev ? 'DEVELOPMENT' : 'LIVE',
+      },
     };
   });
 

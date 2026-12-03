@@ -11,6 +11,12 @@ import {
 } from '../src/channels/whatsapp/whatsapp.types';
 import { whatsappAuthService } from '../src/channels/whatsapp/whatsapp-auth.service';
 import { MetaCloudWhatsAppClient } from '../src/channels/whatsapp/meta-cloud.client';
+import {
+  clearWhatsAppRuntimeConfigCache,
+  isBlockedByWhatsAppDevMode,
+  resolveActivePhoneNumberId,
+  setWhatsAppRuntimeConfig,
+} from '../src/channels/whatsapp/whatsapp-config.service';
 import { formatForWhatsApp, splitWhatsAppChunks } from '../src/channels/whatsapp/whatsapp.formatter';
 import { createNexoraApplication } from '../src/main';
 import { platformStore } from '../src/modules/platform/platform.store';
@@ -562,5 +568,49 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     });
     expect(receipt.externalMessageId).toBe('wamid.out.123');
     expect(graphCalls.some((c) => c.url.includes('/109876543210/media'))).toBe(true);
+
+    // 4. Firebase `whatsAppInDev` switch toggles cleanly between LIVE and DEVELOPMENT modes
+    clearWhatsAppRuntimeConfigCache();
+    const liveCfg = await setWhatsAppRuntimeConfig({
+      whatsAppInDev: false,
+      livePhoneNumberId: '1508433429015175',
+      devPhoneNumberId: '1438809645986960',
+      devAllowedPhones: ['27658016132'],
+    });
+    expect(resolveActivePhoneNumberId(liveCfg)).toBe('1508433429015175');
+    expect(
+      isBlockedByWhatsAppDevMode({
+        cfg: liveCfg,
+        senderDigits: '27820009999',
+        inboundPhoneNumberId: '1508433429015175',
+      }),
+    ).toBe(false);
+
+    const devCfg = await setWhatsAppRuntimeConfig({ whatsAppInDev: true });
+    expect(resolveActivePhoneNumberId(devCfg)).toBe('1438809645986960');
+    expect(
+      isBlockedByWhatsAppDevMode({
+        cfg: devCfg,
+        senderDigits: '27820009999',
+        inboundPhoneNumberId: '1508433429015175',
+      }),
+    ).toBe(true);
+    expect(
+      isBlockedByWhatsAppDevMode({
+        cfg: devCfg,
+        senderDigits: '27658016132',
+        inboundPhoneNumberId: '1508433429015175',
+      }),
+    ).toBe(false);
+
+    // Reset back to LIVE (`whatsAppInDev: false`) via API endpoint
+    const patchRes = await app.apiServer.inject({
+      method: 'PATCH',
+      url: '/api/v1/whatsapp/config',
+      payload: { whatsAppInDev: false },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    expect(patchRes.json().data.whatsAppInDev).toBe(false);
+    expect(patchRes.json().data.activeMode).toBe('LIVE');
   });
 });
