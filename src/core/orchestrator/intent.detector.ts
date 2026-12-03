@@ -12,6 +12,7 @@ export type IntentCategory =
   | 'INVESTOR_DISCOVERY'
   | 'BUSINESS_DEVELOPMENT'
   | 'EDUCATION_AND_SCHOLARSHIP'
+  | 'AI_MEETING_AGENT'
   | 'GENERAL_RESEARCH'
   | 'CONVERSATIONAL_FOLLOWUP';
 
@@ -185,6 +186,23 @@ export class IntentDetector {
         suggestedProjectTitle: `Relocation & Visa Pathway to ${cleanCountry}`,
         targetCountry: cleanCountry,
         confidence: 0.94,
+      };
+    }
+
+    // 7b. Live AI Video Meeting Agent (Google Meet / Zoom / Teams / Tavus)
+    if (
+      /\b(?:send|hire|book|schedule|dispatch)\s+(?:an?\s+)?(?:ai\s+)?(?:video\s+)?(?:agent|twin|avatar)\b.*\b(?:meeting|zoom|google\s+meet|teams|call)\b/i.test(
+        lower,
+      ) ||
+      /\b(?:ai\s+meeting\s+agent|attend\s+(?:my\s+|a\s+)?meeting\s+for\s+me|join\s+my\s+(?:zoom|google\s+meet|teams))\b/i.test(
+        lower,
+      )
+    ) {
+      return {
+        category: 'AI_MEETING_AGENT',
+        specialistAgent: AgentType.MEETING_AGENT,
+        isMultiStepProject: false,
+        confidence: 0.96,
       };
     }
 

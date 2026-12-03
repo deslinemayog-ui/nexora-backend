@@ -37,14 +37,21 @@ export const EnvSchema = z.object({
   OPENCLAW_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(60000),
   OPENCLAW_CLIENT_ID: z.string().default('nexora-orchestrator'),
 
-  // WhatsApp Gateway
-  WHATSAPP_PROVIDER: z.enum(['baileys', 'mock']).default('baileys'),
+  // WhatsApp Gateway (Supports official Meta WhatsApp Cloud API ('meta') & Baileys ('baileys'))
+  WHATSAPP_PROVIDER: z.enum(['baileys', 'meta', 'mock']).default('baileys'),
   WHATSAPP_AUTH_DIR: z.string().default('./storage/whatsapp-auth'),
   WHATSAPP_BUSINESS_NUMBER: z.string().optional().default(''),
   WHATSAPP_PRINT_QR: booleanFromString.default(true),
   WHATSAPP_MAX_RECONNECT_ATTEMPTS: z.coerce.number().int().min(0).default(10),
   WHATSAPP_RECONNECT_BASE_DELAY_MS: z.coerce.number().int().positive().default(2000),
   WHATSAPP_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(30),
+
+  // Meta WhatsApp Cloud API Credentials
+  META_WHATSAPP_ACCESS_TOKEN: z.string().optional().default(''),
+  META_WHATSAPP_PHONE_NUMBER_ID: z.string().optional().default(''),
+  META_WHATSAPP_VERIFY_TOKEN: z.string().optional().default('nexora_wa_verify_2026'),
+  META_WHATSAPP_APP_SECRET: z.string().optional().default(''),
+  META_WHATSAPP_API_VERSION: z.string().optional().default('v21.0'),
 
   // Object Storage
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),

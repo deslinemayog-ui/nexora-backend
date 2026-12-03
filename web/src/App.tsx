@@ -64,6 +64,7 @@ import {
   Trash2,
   Video,
   Flame,
+  MessageCircle,
 } from 'lucide-react';
 
 interface AttachedDocItem {
@@ -258,6 +259,20 @@ export const App: React.FC = () => {
   const [portalInterviewsCount, setPortalInterviewsCount] = useState(0);
   const [selectedAttachFileNames, setSelectedAttachFileNames] = useState<string[]>([]);
   const [showIcSimulator, setShowIcSimulator] = useState(false);
+  const [showWhatsAppLinkModal, setShowWhatsAppLinkModal] = useState(false);
+  const [waLinkStatus, setWaLinkStatus] = useState<{
+    linked: boolean;
+    phoneMasked?: string;
+    businessNumber?: string;
+    gatewayStatus?: string;
+  } | null>(null);
+  const [waLinkCode, setWaLinkCode] = useState<{
+    code: string;
+    waMeUrl: string;
+    expiresAt: string;
+  } | null>(null);
+  const [waLinkBusy, setWaLinkBusy] = useState(false);
+  const [waLinkNotice, setWaLinkNotice] = useState<string | null>(null);
   const [livePricing, setLivePricing] = useState<{
     hireAgentHourlyRateUsd?: number;
     tavusHourlyRateUsd?: number;
@@ -3303,6 +3318,104 @@ export const App: React.FC = () => {
     void handleSendMessage(prompt, newId, 'INVESTOR_AGENT');
   };
 
+  // Capture ?waLink=<token> magic login link from WhatsApp and auto-complete once signed in
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const waToken = params.get('waLink');
+    if (waToken) {
+      try {
+        sessionStorage.setItem('nexora_pending_wa_link_token', waToken);
+      } catch {
+        // ignore
+      }
+      params.delete('waLink');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+      if (!currentUser) {
+        setShowAuthModal(true);
+      }
+    }
+  }, []);
+
+  const refreshWhatsAppLinkStatus = async (uid: string) => {
+    try {
+      const res = await apiFetch(`/api/v1/whatsapp/link/status?userUid=${encodeURIComponent(uid)}`);
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.ok && json.data) {
+        setWaLinkStatus(json.data);
+      }
+    } catch {
+      // non-fatal
+    }
+  };
+
+  const generateWhatsAppLinkCode = async () => {
+    if (!currentUser?.uid) {
+      setShowAuthModal(true);
+      return;
+    }
+    setWaLinkBusy(true);
+    setWaLinkNotice(null);
+    try {
+      const res = await apiFetch('/api/v1/whatsapp/link/create-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userUid: currentUser.uid,
+          email: currentUser.email || undefined,
+          displayName: currentUser.displayName || undefined,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.ok && json.data) {
+        setWaLinkCode(json.data);
+      }
+    } finally {
+      setWaLinkBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!currentUser?.uid) {
+      setWaLinkStatus(null);
+      return;
+    }
+    void refreshWhatsAppLinkStatus(currentUser.uid);
+
+    try {
+      const pendingToken = sessionStorage.getItem('nexora_pending_wa_link_token');
+      if (!pendingToken) return;
+      sessionStorage.removeItem('nexora_pending_wa_link_token');
+      void (async () => {
+        const res = await apiFetch('/api/v1/whatsapp/link/complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: pendingToken,
+            userUid: currentUser.uid,
+            email: currentUser.email || undefined,
+            displayName: currentUser.displayName || undefined,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.ok) {
+          setWaLinkNotice(
+            `✅ WhatsApp (${json.data?.phoneE164 || 'linked'}) is now synced with your Nexora account! Wallet, CVs, Pitch Rooms & all 5 AI agents are unified.`,
+          );
+          setShowWhatsAppLinkModal(true);
+          void refreshWhatsAppLinkStatus(currentUser.uid);
+        } else if (json?.error) {
+          setWaLinkNotice(`⚠️ ${json.error}`);
+          setShowWhatsAppLinkModal(true);
+        }
+      })();
+    } catch {
+      // ignore
+    }
+  }, [currentUser?.uid]);
+
   // Auto-run pending document update when user clicks "Update Your Documents with New Knowledge" from /projects or /pitch-room/:slug
   useEffect(() => {
     if (typeof window === 'undefined' || isSending) return;
@@ -3754,6 +3867,42 @@ export const App: React.FC = () => {
           >
             <UploadCloud className="w-4 h-4 text-cyan-400" />
             <span>Supporting Docs</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!currentUser) {
+                setShowAuthModal(true);
+                return;
+              }
+              setShowWhatsAppLinkModal(true);
+              void refreshWhatsAppLinkStatus(currentUser.uid);
+              if (!waLinkCode) {
+                void generateWhatsAppLinkCode();
+              }
+              if (typeof window !== 'undefined' && window.innerWidth <= 900) {
+                setSidebarCollapsed(true);
+              }
+            }}
+            className="sidebar-action-btn"
+            style={{ justifyContent: 'space-between' }}
+          >
+            <span className="flex items-center" style={{ gap: '10px' }}>
+              <MessageCircle className="w-4 h-4 text-emerald-400" />
+              <span>WhatsApp Sync</span>
+            </span>
+            <span
+              className="text-[10px] font-bold px-1.5 py-0.5 rounded-full"
+              style={{
+                background: waLinkStatus?.linked ? 'rgba(16,185,129,0.2)' : 'rgba(56,189,248,0.14)',
+                color: waLinkStatus?.linked ? '#34d399' : '#38bdf8',
+                border: waLinkStatus?.linked
+                  ? '1px solid rgba(16,185,129,0.4)'
+                  : '1px solid rgba(56,189,248,0.35)',
+              }}
+            >
+              {waLinkStatus?.linked ? 'Synced' : 'Link'}
+            </span>
           </button>
           <button
             type="button"
@@ -8608,6 +8757,164 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+      {showWhatsAppLinkModal && (
+        <div
+          className="auth-modal-overlay"
+          onClick={() => setShowWhatsAppLinkModal(false)}
+          style={{ zIndex: 75 }}
+        >
+          <div
+            className="auth-modal-card"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '500px', padding: '22px' }}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <MessageCircle className="w-5 h-5 text-emerald-400" />
+                <h3 className="text-base font-bold text-white m-0">
+                  Nexora AI on WhatsApp (All 5 Agents)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWhatsAppLinkModal(false)}
+                className="icon-btn"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {waLinkNotice && (
+              <div
+                className="text-xs rounded-lg p-3 mb-3"
+                style={{
+                  background: 'rgba(16,185,129,0.14)',
+                  border: '1px solid rgba(16,185,129,0.35)',
+                  color: '#a7f3d0',
+                }}
+              >
+                {waLinkNotice}
+              </div>
+            )}
+
+            <p className="text-xs text-slate-300 mb-4 leading-relaxed">
+              Use all 5 Nexora AI Agents directly from WhatsApp with voice notes, CV/photo uploads, direct PDF delivery, Investor Challenge, Paystack top-up, and your exact same synced wallet.
+            </p>
+
+            {waLinkStatus?.linked ? (
+              <div
+                className="rounded-xl p-3.5 mb-4"
+                style={{
+                  background: 'rgba(16,185,129,0.1)',
+                  border: '1px solid rgba(16,185,129,0.35)',
+                }}
+              >
+                <div className="text-xs font-bold text-emerald-300 mb-1">
+                  ✅ WhatsApp Connected &amp; Synced
+                </div>
+                <div className="text-xs text-slate-300">
+                  Linked number: <strong className="text-white">{waLinkStatus.phoneMasked || 'Verified'}</strong>
+                </div>
+                <div className="flex gap-2 mt-3">
+                  <button
+                    type="button"
+                    onClick={() => void generateWhatsAppLinkCode()}
+                    className="chat-action-btn"
+                    style={{ fontSize: '11.5px', padding: '7px 11px' }}
+                  >
+                    Link Another Number
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!currentUser?.uid) return;
+                      await apiFetch(`/api/v1/whatsapp/link?userUid=${encodeURIComponent(currentUser.uid)}`, {
+                        method: 'DELETE',
+                      });
+                      setWaLinkNotice('WhatsApp unlinked from this account.');
+                      void refreshWhatsAppLinkStatus(currentUser.uid);
+                    }}
+                    className="chat-action-btn"
+                    style={{
+                      fontSize: '11.5px',
+                      padding: '7px 11px',
+                      color: '#fca5a5',
+                      borderColor: 'rgba(239,68,68,0.35)',
+                    }}
+                  >
+                    Unlink
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {waLinkCode && (
+              <div
+                className="rounded-xl p-4 mb-4"
+                style={{
+                  background: 'rgba(15, 23, 42, 0.85)',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                }}
+              >
+                <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300 mb-1">
+                  1-Tap Account Sync Code (Valid 10 min)
+                </div>
+                <div className="flex items-center justify-between gap-2 my-2">
+                  <code className="text-lg font-extrabold tracking-widest text-emerald-300">
+                    LINK {waLinkCode.code}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(`LINK ${waLinkCode.code}`);
+                      setWaLinkNotice(`Copied "LINK ${waLinkCode.code}" — send it to Nexora on WhatsApp!`);
+                    }}
+                    className="chat-action-btn"
+                    style={{ fontSize: '11px', padding: '5px 10px' }}
+                  >
+                    Copy
+                  </button>
+                </div>
+                <a
+                  href={waLinkCode.waMeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="chat-action-btn primary flex items-center justify-center gap-2 mt-3"
+                  style={{
+                    width: '100%',
+                    textDecoration: 'none',
+                    background: 'linear-gradient(135deg, #10b981, #059669)',
+                    borderColor: '#34d399',
+                  }}
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Open WhatsApp &amp; Link Automatically</span>
+                </a>
+              </div>
+            )}
+
+            {!waLinkCode && (
+              <button
+                type="button"
+                disabled={waLinkBusy}
+                onClick={() => void generateWhatsAppLinkCode()}
+                className="chat-action-btn primary w-full justify-center mb-4"
+              >
+                {waLinkBusy ? 'Generating Code...' : 'Generate 1-Tap WhatsApp Link Code'}
+              </button>
+            )}
+
+            <div className="text-[11px] text-slate-400 space-y-1">
+              <div className="font-bold text-slate-300">Quick WhatsApp Commands:</div>
+              <div>• <strong>MENU</strong> — All 5 AI Agents (Jobs, Visas, Investors, Scholarships, AI Video Agent)</div>
+              <div>• <strong>CHALLENGE</strong> — 3-Partner AI Investor Challenge, <strong>SCORE</strong>, <strong>HARDEN</strong>, <strong>UPDATE DOCS</strong></div>
+              <div>• <strong>WALLET</strong> / <strong>TOPUP</strong> — Synced balance &amp; 1-tap Paystack checkout</div>
+              <div>• <strong>AUTOPILOT</strong> — Toggle Morning Autopilot ON/OFF per agent</div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showIcSimulator && (
         <InvestmentCommitteeSimulator
           userUid={currentUser?.uid || 'guest-user'}

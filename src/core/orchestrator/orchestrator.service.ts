@@ -1,3 +1,6 @@
+import crypto from 'crypto';
+import fs from 'fs/promises';
+import path from 'path';
 import {
   AgentType,
   ExecutionStatus,
@@ -10,15 +13,21 @@ import { agentRegistry, SpecialistAgentRegistry } from '../../agents/agent.regis
 import { ApprovalService } from '../../approvals/approval.service';
 import { WhatsAppService } from '../../channels/whatsapp/whatsapp.service';
 import { IncomingWhatsAppMessage } from '../../channels/whatsapp/whatsapp.types';
+import { whatsappAuthService } from '../../channels/whatsapp/whatsapp-auth.service';
+import { whatsappConciergeService } from '../../channels/whatsapp/whatsapp-concierge.service';
+import { formatForWhatsApp, splitWhatsAppChunks } from '../../channels/whatsapp/whatsapp.formatter';
 import { NexoraRepository } from '../../database/repository';
 import { DocumentService } from '../../documents/document.service';
 import { MemoryService } from '../../memory/memory.service';
+import { platformStore } from '../../modules/platform/platform.store';
 import { NotificationService } from '../../notifications/notification.service';
 import { OpenClawService } from '../../openclaw/openclaw.service';
 import { ProjectService } from '../../projects/project.service';
 import { QueueService } from '../../queues/queue.service';
 import { AgentTaskJobPayload } from '../../queues/queue.types';
 import { TaskService } from '../../tasks/task.service';
+import { autonomousWorkerService } from '../../tools/autonomous-worker.service';
+import { downloadFromFirebaseStorage, uploadToFirebaseStorage } from '../../tools/firebase-storage.service';
 import { logger } from '../../utils/logger';
 import { ConversationService } from '../conversation/conversation.service';
 import { CustomerService } from '../customer/customer.service';
@@ -229,6 +238,36 @@ export class OrchestratorService {
       });
     }
 
+    const isRealWhatsAppTurn = !options?.skipWhatsAppSend;
+    const waIdentity = isRealWhatsAppTurn
+      ? whatsappAuthService.resolveIdentity(incoming.senderPhoneNumber, incoming.pushName)
+      : null;
+
+    if (isRealWhatsAppTurn && waIdentity) {
+      autonomousWorkerService.registerSessionUserUid(customer.id, waIdentity.userUid);
+      autonomousWorkerService.registerSessionSubmissionMode(customer.id, 'EMAIL_ONLY');
+      autonomousWorkerService.registerSessionInvestorAttachPolicy(customer.id, {
+        includePitchDeck: true,
+        includeBusinessPlan: false,
+        includeOtherInvestorDocs: false,
+        includePitchRoom: true,
+        skipConflictingVcs: true,
+      });
+      autonomousWorkerService.registerSessionRealContact(customer.id, {
+        email: waIdentity.email || profile.email || undefined,
+        phone: waIdentity.phoneE164,
+      });
+      if (waIdentity.email && !profile.email) {
+        profile.email = waIdentity.email;
+        await this.customerService.updateProfileFromExtractedData(customer.id, {
+          email: waIdentity.email,
+        });
+      }
+      if (waIdentity.displayName && !profile.fullName) {
+        profile.fullName = waIdentity.displayName;
+      }
+    }
+
     if (!options?.skipWhatsAppSend) {
       await this.whatsappService.setTyping(incoming.senderJid, true);
     }
@@ -237,8 +276,11 @@ export class OrchestratorService {
       const conversation = await this.conversationService.getOrCreateActiveConversation(
         customer.id,
       );
+      if (isRealWhatsAppTurn) {
+        autonomousWorkerService.registerSessionConversation(customer.id, conversation.id);
+      }
 
-      // Process media attachment if present (CV, PDF, Voice Note, Image)
+      // Process media attachment if present (CV, PDF, DOCX, Voice Note, Photo OCR)
       let effectiveText = incoming.textContent;
       let mediaDocumentId: string | undefined;
       let hasUploadedCv = false;
@@ -262,10 +304,34 @@ export class OrchestratorService {
             educationSummary: processedDoc.cvMetadata.educationSummary,
             workExperience: processedDoc.cvMetadata.workExperience,
           });
+          if (isRealWhatsAppTurn && waIdentity && processedDoc.cvMetadata.email && !waIdentity.email) {
+            whatsappAuthService.updateProfileForPhone(waIdentity.phoneDigits, {
+              email: processedDoc.cvMetadata.email,
+            });
+            autonomousWorkerService.registerSessionRealContact(customer.id, {
+              email: processedDoc.cvMetadata.email,
+              phone: waIdentity.phoneE164,
+            });
+          }
+        }
+
+        // Sync WhatsApp uploaded PDF/DOCX/Image into unified Supporting Documents Vault so Web + all 5 agents can use it
+        if (isRealWhatsAppTurn && waIdentity && !incoming.media.isVoiceNote) {
+          await this.syncWhatsAppUploadToVault({
+            userUid: waIdentity.userUid,
+            fileName: incoming.media.fileName,
+            mimeType: incoming.media.mimeType,
+            buffer: incoming.media.buffer,
+            extractedText: processedDoc.extractedText,
+            isCv: hasUploadedCv,
+            pinnedAgent: whatsappConciergeService.getPinnedAgent(waIdentity.phoneDigits),
+          });
         }
 
         if (!effectiveText && processedDoc.extractedText) {
-          effectiveText = `[Attached ${processedDoc.document.documentType}: ${processedDoc.document.originalFileName}]\n${processedDoc.extractedText}`;
+          effectiveText = incoming.media.isVoiceNote
+            ? processedDoc.extractedText
+            : `[Attached ${processedDoc.document.documentType}: ${processedDoc.document.originalFileName}]\n${processedDoc.extractedText}`;
         } else if (processedDoc.extractedText) {
           effectiveText = `${effectiveText}\n\n[Extracted Document Content (${processedDoc.document.documentType})]:\n${processedDoc.extractedText}`;
         }
@@ -273,6 +339,88 @@ export class OrchestratorService {
 
       if (!effectiveText || effectiveText.trim().length === 0) {
         effectiveText = `[Received ${incoming.messageType} message]`;
+      }
+
+      // Auto-capture email address mentioned naturally in WhatsApp chat so outbound apps use the user's real email
+      if (isRealWhatsAppTurn && waIdentity && !waIdentity.email) {
+        const emailInMsg = effectiveText.match(/\b([a-zA-Z0-9._%+-]+@(?!nexora\.ai\b|example\.com\b)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/i)?.[1];
+        if (emailInMsg) {
+          whatsappAuthService.updateProfileForPhone(waIdentity.phoneDigits, { email: emailInMsg });
+          waIdentity.email = emailInMsg.toLowerCase();
+          autonomousWorkerService.registerSessionRealContact(customer.id, {
+            email: waIdentity.email,
+            phone: waIdentity.phoneE164,
+          });
+        }
+      }
+
+      // WhatsApp Full-Parity Concierge Hub (Menu, Login/Sync, Wallet/Paystack, Docs, Autopilot, Investor Challenge, Agent #5 Meeting Agent)
+      let effectivePreferredAgent = options?.preferredAgent;
+      let effectiveMaxSubmissionsOverride = options?.maxSubmissions;
+
+      if (isRealWhatsAppTurn && waIdentity) {
+        const concierge = await whatsappConciergeService.handleIncoming({
+          identity: waIdentity,
+          customerId: customer.id,
+          rawText: effectiveText,
+          hasMedia: Boolean(incoming.media && !incoming.media.isVoiceNote),
+          repository: this.repository,
+        });
+
+        if (concierge.handled && concierge.replyText) {
+          const routedForLog = concierge.routedAgent || AgentType.RESEARCH_AGENT;
+          await this.conversationService.recordInboundMessage({
+            customerId: customer.id,
+            conversationId: conversation.id,
+            externalMessageId: incoming.externalMessageId,
+            messageType: incoming.messageType as MessageType,
+            content: effectiveText,
+            mediaDocumentId,
+            detectedIntent: 'CONVERSATIONAL_FOLLOWUP',
+            routedAgentType: routedForLog,
+          });
+
+          const formattedReply = formatForWhatsApp(concierge.replyText);
+          const chunks = splitWhatsAppChunks(formattedReply);
+          let lastExtId = `wa-hub-${Date.now()}`;
+          for (let i = 0; i < chunks.length; i++) {
+            const receipt = await this.whatsappService.sendText(
+              incoming.senderJid,
+              chunks[i]!,
+              i === 0 ? incoming.externalMessageId : undefined,
+            );
+            lastExtId = receipt.externalMessageId;
+          }
+
+          await this.conversationService.recordOutboundMessage({
+            customerId: customer.id,
+            conversationId: conversation.id,
+            externalMessageId: lastExtId,
+            content: formattedReply,
+            routedAgentType: routedForLog,
+          });
+
+          return {
+            customerId: customer.id,
+            conversationId: conversation.id,
+            detectedIntent: {
+              category: 'CONVERSATIONAL_FOLLOWUP',
+              specialistAgent: routedForLog,
+              isMultiStepProject: false,
+              confidence: 1,
+            },
+            routedAgent: routedForLog,
+            responseText: formattedReply,
+          };
+        }
+
+        if (concierge.forwardToAgent) {
+          effectiveText = concierge.forwardToAgent.prompt;
+          effectivePreferredAgent = concierge.forwardToAgent.preferredAgent;
+          if (typeof concierge.forwardToAgent.maxSubmissions === 'number') {
+            effectiveMaxSubmissionsOverride = concierge.forwardToAgent.maxSubmissions;
+          }
+        }
       }
 
       // Security & Compliance Guardrail: Reject OS manipulation, unrelated file access, and certificate/gov doc edits
@@ -345,10 +493,14 @@ export class OrchestratorService {
         : null;
 
       // Step 3: Detect Intent (fast heuristic + AI semantic reasoning for indirect phrasing, typos, or native languages)
+      const pinnedWaAgent =
+        isRealWhatsAppTurn && waIdentity
+          ? whatsappConciergeService.getPinnedAgent(waIdentity.phoneDigits)
+          : undefined;
       const detected = await this.detector.detectWithAI(effectiveText, this.openclawService, {
         hasPendingApproval: pendingApprovals.length > 0,
         activeProjectAgent:
-          options?.preferredAgent ?? activeProjectBundle?.project.assignedSpecialist,
+          effectivePreferredAgent ?? pinnedWaAgent ?? activeProjectBundle?.project.assignedSpecialist,
         hasUploadedCv,
         customerId: customer.id,
       });
@@ -356,11 +508,11 @@ export class OrchestratorService {
       // When the caller explicitly pinned a specialist agent tab (e.g. Find Investors),
       // never let incidental words inside a startup/company description hijack routing to another agent!
       if (
-        options?.preferredAgent &&
+        effectivePreferredAgent &&
         detected.category !== 'APPROVAL_RESPONSE' &&
         detected.category !== 'PROJECT_STATUS_INQUIRY'
       ) {
-        detected.specialistAgent = options.preferredAgent;
+        detected.specialistAgent = effectivePreferredAgent;
         const pinnedCategoryByAgent: Partial<Record<AgentType, typeof detected.category>> = {
           [AgentType.JOB_AGENT]: 'JOB_SEARCH_AND_APPLICATION',
           [AgentType.VISA_AGENT]: 'IMMIGRATION_AND_VISA',
@@ -368,8 +520,9 @@ export class OrchestratorService {
           [AgentType.BUSINESS_AGENT]: 'BUSINESS_DEVELOPMENT',
           [AgentType.EDUCATION_AGENT]: 'EDUCATION_AND_SCHOLARSHIP',
           [AgentType.RESEARCH_AGENT]: 'GENERAL_RESEARCH',
+          [AgentType.MEETING_AGENT]: 'AI_MEETING_AGENT',
         };
-        const pinnedCategory = pinnedCategoryByAgent[options.preferredAgent];
+        const pinnedCategory = pinnedCategoryByAgent[effectivePreferredAgent];
         if (pinnedCategory) {
           detected.category = pinnedCategory;
         }
@@ -516,10 +669,20 @@ export class OrchestratorService {
 
       // Step 6: Select Specialist Agent
       const routedAgentType =
-        options?.preferredAgent ??
+        effectivePreferredAgent ??
         activeProjectBundle?.project.assignedSpecialist ??
         detected.specialistAgent;
       const specialistAgent = this.registry.getAgent(routedAgentType);
+
+      // Compute wallet-backed maxSubmissions cap on WhatsApp (exact parity with Web)
+      let resolvedMaxSubmissions = effectiveMaxSubmissionsOverride;
+      if (isRealWhatsAppTurn && waIdentity) {
+        const preWallet = await this.repository.getCustomerWallet(customer.id, waIdentity.userUid);
+        const unitCostCents = await this.repository.getAgentCostPerSubmissionCents(routedAgentType);
+        const maxAffordable =
+          unitCostCents > 0 ? Math.min(100, Math.floor(preWallet.balanceCents / unitCostCents)) : 100;
+        resolvedMaxSubmissions = Math.max(0, Math.min(effectiveMaxSubmissionsOverride ?? 5, maxAffordable));
+      }
 
       // Refresh profile & memory context
       const updatedProfile = await this.customerService.getProfileForTenant(customer.id);
@@ -547,7 +710,7 @@ export class OrchestratorService {
         conversationContext: recentContext,
         activeProject: activeProjectBundle?.project,
         activeTask: currentTask,
-        maxSubmissions: options?.maxSubmissions,
+        maxSubmissions: resolvedMaxSubmissions,
         deepThink: options?.deepThink,
       });
 
@@ -599,19 +762,78 @@ export class OrchestratorService {
         durationMs: executionOutput.durationMs,
       });
 
-      const finalResponseText =
+      let finalResponseText =
         detected.category === 'PROJECT_STATUS_INQUIRY' && activeProjectBundle
           ? `${this.projectService.formatProjectStatusSummary(activeProjectBundle)}\n\n${executionOutput.responseText}`
           : executionOutput.responseText;
 
+      // Deduct credits on WhatsApp autonomous submissions (exact 1:1 parity with Web!)
+      if (isRealWhatsAppTurn && waIdentity && executionOutput.submittedApplications?.length) {
+        const submittedCount = executionOutput.submittedApplications.filter(
+          (s) =>
+            (s as { smtpStatus?: string }).smtpStatus === 'SENT' ||
+            s.status === 'EMAIL_SENT' ||
+            s.status === 'FORM_FILLED_AND_EMAILED' ||
+            s.status === 'SUBMITTED' ||
+            s.status === 'DISPATCHED_TO_PORTAL' ||
+            Boolean((s as { browserFormProof?: { registrationCompleted?: boolean } }).browserFormProof?.registrationCompleted),
+        ).length;
+        if (submittedCount > 0) {
+          const deduction = await this.repository.deductSubmissionCredits(
+            customer.id,
+            routedAgentType,
+            submittedCount,
+            undefined,
+            waIdentity.userUid,
+          );
+          finalResponseText += `\n\n💳 *Wallet Update:* Charged $${(deduction.chargedCents / 100).toFixed(2)} for ${submittedCount} submission(s) • *Remaining Balance:* $${deduction.remainingBalanceDollars}\n_Reply *TOPUP* anytime to add credits or *MENU* to switch agents._`;
+        }
+      }
+
+      const docsToDeliver =
+        executionOutput.generatedDocuments && executionOutput.generatedDocuments.length > 0
+          ? executionOutput.generatedDocuments
+          : executionOutput.generatedDocument
+            ? [executionOutput.generatedDocument]
+            : [];
+
       let outboundExternalId = `web-${Date.now()}`;
       if (!options?.skipWhatsAppSend) {
-        const receipt = await this.whatsappService.sendText(
-          incoming.senderJid,
-          finalResponseText,
-          incoming.externalMessageId,
-        );
-        outboundExternalId = receipt.externalMessageId;
+        let waBody = formatForWhatsApp(finalResponseText);
+        if (docsToDeliver.length > 0) {
+          const nextStepHint =
+            routedAgentType === AgentType.INVESTOR_AGENT
+              ? `\n\n🔥 *Next Step (Strengthen First!):* Reply *CHALLENGE* to enter the 3-Partner AI Investor Challenge, reply with any edits, or reply *APPROVE 5* to submit to matched VCs!`
+              : `\n\n✅ *Next Step:* Review your attached PDF(s) below. Reply with any edits, or reply *APPROVE 5* (or *APPROVE*) to submit autonomously!`;
+          waBody += nextStepHint;
+        }
+
+        const chunks = splitWhatsAppChunks(waBody);
+        for (let i = 0; i < chunks.length; i++) {
+          const receipt = await this.whatsappService.sendText(
+            incoming.senderJid,
+            chunks[i]!,
+            i === 0 ? incoming.externalMessageId : undefined,
+          );
+          outboundExternalId = receipt.externalMessageId;
+        }
+
+        // Deliver every generated PDF directly as a native WhatsApp Document attachment!
+        for (const doc of docsToDeliver) {
+          try {
+            const pdfBuf = await this.loadGeneratedPdfBuffer(doc.filePath, doc.fileName);
+            if (pdfBuf && pdfBuf.byteLength > 0) {
+              await this.whatsappService.sendMedia(incoming.senderJid, {
+                buffer: pdfBuf,
+                mimeType: 'application/pdf',
+                fileName: doc.fileName,
+                caption: `📄 ${doc.docLabel || doc.fileName} (${doc.estimatedPages} page${doc.estimatedPages === 1 ? '' : 's'})`,
+              });
+            }
+          } catch (mediaErr) {
+            logger.warn({ err: mediaErr, fileName: doc.fileName }, 'Could not send PDF media attachment on WhatsApp');
+          }
+        }
       }
 
       await this.conversationService.recordOutboundMessage({
@@ -642,6 +864,94 @@ export class OrchestratorService {
       if (!options?.skipWhatsAppSend) {
         await this.whatsappService.setTyping(incoming.senderJid, false);
       }
+    }
+  }
+
+  private async loadGeneratedPdfBuffer(filePath: string, fileName: string): Promise<Buffer | null> {
+    const safeName = path.basename(fileName);
+    const candidates = [
+      filePath,
+      path.resolve(process.cwd(), 'node_modules', '.cache', 'nexora-documents', safeName),
+      path.resolve(process.cwd(), 'storage', 'documents', safeName),
+    ].filter(Boolean);
+
+    for (const p of candidates) {
+      const buf = await fs.readFile(p).catch(() => null);
+      if (buf && buf.byteLength > 0) return buf;
+    }
+
+    const remote = await downloadFromFirebaseStorage(`documents/${safeName}`).catch(() => null);
+    return remote?.buffer ?? null;
+  }
+
+  private async syncWhatsAppUploadToVault(params: {
+    userUid: string;
+    fileName: string;
+    mimeType: string;
+    buffer: Buffer;
+    extractedText: string;
+    isCv: boolean;
+    pinnedAgent?: AgentType;
+  }): Promise<void> {
+    try {
+      const lowerName = params.fileName.toLowerCase();
+      const lowerText = (params.extractedText || '').toLowerCase();
+      let agentType: 'JOB_AGENT' | 'VISA_AGENT' | 'INVESTOR_AGENT' | 'EDUCATION_AGENT' = 'JOB_AGENT';
+      let docType = 'OTHER';
+      let label = params.fileName;
+
+      if (params.isCv || /\b(cv|resume|curriculum\s+vitae)\b/.test(lowerName)) {
+        agentType = params.pinnedAgent === AgentType.VISA_AGENT ? 'VISA_AGENT' : 'JOB_AGENT';
+        docType = 'CV';
+        label = 'Curriculum Vitae (WhatsApp Upload)';
+      } else if (/\b(pitch|deck|slides)\b/.test(lowerName) || params.pinnedAgent === AgentType.INVESTOR_AGENT && /\bslide\b/.test(lowerText)) {
+        agentType = 'INVESTOR_AGENT';
+        docType = 'PITCH_DECK';
+        label = 'Pitch Deck (WhatsApp Upload)';
+      } else if (/\b(business\s*plan|executive\s+summary|financial)\b/.test(lowerName) || params.pinnedAgent === AgentType.INVESTOR_AGENT) {
+        agentType = 'INVESTOR_AGENT';
+        docType = 'BUSINESS_PLAN';
+        label = 'Business Plan (WhatsApp Upload)';
+      } else if (/\b(transcript|degree|academic|diploma|sop|motivation)\b/.test(lowerName) || params.pinnedAgent === AgentType.EDUCATION_AGENT) {
+        agentType = 'EDUCATION_AGENT';
+        docType = 'TRANSCRIPT';
+        label = 'Academic Document (WhatsApp Upload)';
+      } else if (params.pinnedAgent === AgentType.VISA_AGENT) {
+        agentType = 'VISA_AGENT';
+        docType = 'RELOCATION_DOSSIER';
+        label = 'Relocation Document (WhatsApp Upload)';
+      }
+
+      const safeStoredName = `wa_${Date.now()}_${params.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const cachePath = path.resolve(process.cwd(), 'node_modules', '.cache', 'nexora-documents', safeStoredName);
+      await fs.mkdir(path.dirname(cachePath), { recursive: true }).catch(() => undefined);
+      await fs.writeFile(cachePath, params.buffer).catch(() => undefined);
+
+      const firebaseUrl =
+        process.env.NODE_ENV !== 'test' && !process.env.VITEST
+          ? await uploadToFirebaseStorage(`documents/${safeStoredName}`, params.buffer, params.mimeType).catch(() => null)
+          : null;
+
+      const state = platformStore.getState();
+      state.supportingDocuments = state.supportingDocuments.filter(
+        (d) => !(d.userUid === params.userUid && d.agentType === agentType && d.docType === docType),
+      );
+      state.supportingDocuments.unshift({
+        id: `sdoc-${crypto.randomUUID().slice(0, 10)}`,
+        userUid: params.userUid,
+        agentType,
+        docType,
+        label,
+        fileName: params.fileName,
+        storedFileName: safeStoredName,
+        mimeType: params.mimeType,
+        fileSizeBytes: params.buffer.byteLength,
+        downloadUrl: firebaseUrl || `/api/v1/documents/download/${safeStoredName}`,
+        createdAt: new Date().toISOString(),
+      });
+      platformStore.save();
+    } catch (err) {
+      logger.warn({ err, fileName: params.fileName }, 'Non-fatal error syncing WhatsApp upload to Supporting Docs Vault');
     }
   }
 }

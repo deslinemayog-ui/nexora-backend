@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import net from 'net';
 import path from 'path';
+import zlib from 'zlib';
 import {
   GetObjectCommand,
   PutObjectCommand,
@@ -319,21 +320,128 @@ export class DocumentService {
       return this.extractPrintableAscii(buffer);
     }
 
+    if (
+      cleanMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      cleanMime === 'application/msword'
+    ) {
+      const docxText = this.extractDocxXmlText(buffer);
+      if (docxText.length > 20) return docxText;
+      return this.extractPrintableAscii(buffer);
+    }
+
     if (docType === DocumentType.VOICE_NOTE || docType === DocumentType.AUDIO) {
+      const geminiTranscript = await this.transcribeOrOcrWithGemini(
+        buffer,
+        cleanMime || 'audio/ogg',
+        'Transcribe this WhatsApp voice message accurately into clean plain text in the speaker’s language (translate into clear English if helpful, keeping all names, emails, skills, countries, and numbers exact). Return ONLY the spoken transcript text with no preamble.',
+      );
+      if (geminiTranscript && geminiTranscript.length > 2) {
+        return geminiTranscript;
+      }
       const embeddedTranscript = this.extractPrintableAscii(buffer);
       return embeddedTranscript.length > 5
         ? embeddedTranscript
-        : '[Voice note audio received and ready for transcription]';
+        : '[Voice note audio received — please also type key details if transcription was unavailable]';
     }
 
     if (docType === DocumentType.IMAGE || docType === DocumentType.PASSPORT) {
+      const geminiOcr = await this.transcribeOrOcrWithGemini(
+        buffer,
+        cleanMime || 'image/jpeg',
+        'Extract ALL visible text from this uploaded document photo (such as a CV/resume, academic transcript, certificate, or startup notes) cleanly and faithfully. Preserve names, emails, phone numbers, dates, degrees, work experience, and bullet points. Return ONLY the extracted text.',
+      );
+      if (geminiOcr && geminiOcr.length > 8) {
+        return geminiOcr;
+      }
       const ocrText = this.extractPrintableAscii(buffer);
       return ocrText.length > 5
         ? ocrText
-        : '[Image document received and queued for OCR inspection]';
+        : '[Image document received — please share text details or a clearer photo if unreadable]';
     }
 
     return buffer.toString('utf8').trim();
+  }
+
+  private extractDocxXmlText(zipBuf: Buffer): string {
+    try {
+      let offset = 0;
+      while (offset + 30 < zipBuf.length) {
+        if (zipBuf.readUInt32LE(offset) !== 0x04034b50) {
+          offset += 1;
+          continue;
+        }
+        const method = zipBuf.readUInt16LE(offset + 8);
+        const compSize = zipBuf.readUInt32LE(offset + 18);
+        const nameLen = zipBuf.readUInt16LE(offset + 26);
+        const extraLen = zipBuf.readUInt16LE(offset + 28);
+        const name = zipBuf.subarray(offset + 30, offset + 30 + nameLen).toString('utf8');
+        const dataStart = offset + 30 + nameLen + extraLen;
+        if (name === 'word/document.xml' && compSize > 0 && dataStart + compSize <= zipBuf.length) {
+          const compData = zipBuf.subarray(dataStart, dataStart + compSize);
+          const xmlBuf = method === 8 ? zlib.inflateRawSync(compData) : compData;
+          return xmlBuf
+            .toString('utf8')
+            .replace(/<\/w:p>/g, '\n')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/[ \t]+/g, ' ')
+            .replace(/\n\s+/g, '\n')
+            .trim()
+            .slice(0, 22000);
+        }
+        offset = dataStart + Math.max(1, compSize);
+      }
+    } catch {
+      // non-fatal fallback
+    }
+    return '';
+  }
+
+  private async transcribeOrOcrWithGemini(
+    buffer: Buffer,
+    mimeType: string,
+    instruction: string,
+  ): Promise<string | null> {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return null;
+    const apiKey = process.env.GEMINI_LIVE_API_KEY || process.env.GEMINI_API_KEY;
+    if (!apiKey || buffer.byteLength === 0 || buffer.byteLength > 12 * 1024 * 1024) return null;
+
+    try {
+      const model = process.env.GEMINI_TRANSCRIBE_MODEL || 'gemini-2.5-flash';
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: instruction },
+                {
+                  inline_data: {
+                    mime_type: mimeType,
+                    data: buffer.toString('base64'),
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0.1, maxOutputTokens: 2048 },
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = (json.candidates?.[0]?.content?.parts || [])
+        .map((p) => p.text || '')
+        .join('\n')
+        .trim();
+      return text || null;
+    } catch (err) {
+      logger.debug({ err, mimeType }, 'Gemini multimodal transcription/OCR fallback');
+      return null;
+    }
   }
 
   private extractPrintableAscii(buffer: Buffer): string {

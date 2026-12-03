@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { agentRegistry } from '../agents/agent.registry';
 import { ApprovalService } from '../approvals/approval.service';
 import { WhatsAppService } from '../channels/whatsapp/whatsapp.service';
+import { whatsappAuthService } from '../channels/whatsapp/whatsapp-auth.service';
 import { env } from '../config/env';
 import { ConversationService } from '../core/conversation/conversation.service';
 import { CustomerService } from '../core/customer/customer.service';
@@ -38,6 +39,7 @@ import { registerPlatformRoutes } from './platform.routes';
 import { registerHireAgentRoutes } from './hire-agent.routes';
 import { registerLiveInterviewWebSocket } from './live-interview.ws';
 import { registerPitchRoomRoutes } from './pitch-room.routes';
+import { logger } from '../utils/logger';
 
 export interface ApiServerDependencies {
   repository: NexoraRepository;
@@ -165,6 +167,141 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       ok: true,
       data: receipt,
     };
+  });
+
+  // 2a. Official Meta WhatsApp Cloud API Webhook (Verification Handshake + Live Message Receiver)
+  app.get('/api/v1/whatsapp/webhook', async (request, reply) => {
+    const q = (request.query ?? {}) as Record<string, string | undefined>;
+    const challenge = deps.whatsappService.verifyMetaWebhookChallenge(
+      q['hub.mode'],
+      q['hub.verify_token'],
+      q['hub.challenge'],
+    );
+    if (challenge) {
+      return reply.status(200).type('text/plain').send(challenge);
+    }
+    return reply.status(403).send({ ok: false, error: 'Meta WhatsApp webhook verification failed' });
+  });
+
+  app.post('/api/v1/whatsapp/webhook', async (request, reply) => {
+    const sig = request.headers['x-hub-signature-256'] as string | undefined;
+    const rawBody = JSON.stringify(request.body ?? {});
+    if (!deps.whatsappService.verifyMetaWebhookSignature(rawBody, sig)) {
+      return reply.status(401).send({ ok: false, error: 'Invalid Meta webhook signature' });
+    }
+
+    const payload = (request.body ?? {}) as Record<string, any>;
+    // Acknowledge immediately to Meta (<1s) while agents execute cleanly in the background
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+      const stats = await deps.whatsappService.ingestMetaWebhook(payload);
+      return reply.status(200).send({ ok: true, ...stats });
+    }
+
+    void deps.whatsappService.ingestMetaWebhook(payload).catch((err) => {
+      logger.error({ err }, 'Unhandled error processing Meta WhatsApp webhook event');
+    });
+    return reply.status(200).send({ ok: true });
+  });
+
+  // 2b. WhatsApp Account Linking & Web <-> WhatsApp Sync Endpoints
+  app.get('/api/v1/whatsapp/link/status', async (request) => {
+    const q = z.object({ userUid: z.string().min(1) }).parse(request.query ?? {});
+    const link = whatsappAuthService.findLinkByUserUid(q.userUid);
+    const waStatus = deps.whatsappService.getStatus();
+    const businessNumber = waStatus.connectedNumber || process.env.WHATSAPP_BUSINESS_NUMBER || '';
+    const maskedPhone = link?.phoneE164
+      ? `${link.phoneE164.slice(0, 4)}••••${link.phoneE164.slice(-4)}`
+      : undefined;
+    return {
+      ok: true,
+      data: {
+        linked: Boolean(link),
+        phoneMasked: maskedPhone,
+        phoneE164: link?.phoneE164,
+        email: link?.email,
+        linkedAt: link?.linkedAt,
+        businessNumber,
+        gatewayStatus: waStatus.status,
+      },
+    };
+  });
+
+  app.post('/api/v1/whatsapp/link/create-code', async (request) => {
+    const body = z
+      .object({
+        userUid: z.string().min(1),
+        email: z.string().optional(),
+        displayName: z.string().optional(),
+      })
+      .parse(request.body ?? {});
+    const waStatus = deps.whatsappService.getStatus();
+    const created = whatsappAuthService.createWebLinkCode({
+      userUid: body.userUid,
+      email: body.email,
+      displayName: body.displayName,
+      businessNumber: waStatus.connectedNumber || process.env.WHATSAPP_BUSINESS_NUMBER || '',
+    });
+    return {
+      ok: true,
+      data: {
+        ...created,
+        businessNumber: waStatus.connectedNumber || process.env.WHATSAPP_BUSINESS_NUMBER || '',
+        gatewayStatus: waStatus.status,
+      },
+    };
+  });
+
+  app.post('/api/v1/whatsapp/link/complete', async (request, reply) => {
+    const body = z
+      .object({
+        token: z.string().min(6),
+        userUid: z.string().min(1),
+        email: z.string().optional(),
+        displayName: z.string().optional(),
+      })
+      .parse(request.body ?? {});
+    const res = whatsappAuthService.completeMagicLoginLink(body);
+    if (!res.ok) {
+      return reply.status(400).send({ ok: false, error: res.error });
+    }
+
+    // Proactively confirm account sync straight inside the user's WhatsApp chat if gateway is connected
+    try {
+      const waStatus = deps.whatsappService.getStatus();
+      if (waStatus.status === 'CONNECTED' && res.identity.phoneDigits) {
+        const custResolved = await deps.repository.findOrCreateCustomerByWhatsApp({
+          whatsappNumber: res.identity.phoneE164,
+          whatsappJid: `${res.identity.phoneDigits}@s.whatsapp.net`,
+          displayName: res.identity.displayName,
+        });
+        const wallet = await deps.repository.getCustomerWallet(
+          custResolved.customer.id,
+          res.identity.userUid,
+        );
+        await deps.whatsappService.sendText(
+          `${res.identity.phoneDigits}@s.whatsapp.net`,
+          `✅ *Nexora AI Account Linked!*\n\n👤 ${res.identity.displayName || 'Nexora Member'} (${res.identity.email || res.identity.userUid})\n💳 *Synced Wallet:* $${wallet.balanceDollars}\n\nYour Web & WhatsApp wallet, CVs, Pitch Rooms, and all 5 AI Agents are now 100% synced. Reply *MENU* anytime!`,
+        );
+      }
+    } catch {
+      // Non-fatal if WhatsApp socket is currently offline
+    }
+
+    return {
+      ok: true,
+      data: {
+        linked: true,
+        phoneE164: res.identity.phoneE164,
+        userUid: res.identity.userUid,
+        email: res.identity.email,
+      },
+    };
+  });
+
+  app.delete('/api/v1/whatsapp/link', async (request) => {
+    const q = z.object({ userUid: z.string().min(1) }).parse(request.query ?? {});
+    const unlinked = whatsappAuthService.unlinkPhoneForUser(q.userUid);
+    return { ok: true, data: { unlinked } };
   });
 
   // 3. Customer Management Endpoints
@@ -1377,11 +1514,24 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       event.data.metadata?.customerId &&
       event.data.metadata?.creditCents
     ) {
-      await deps.repository.addWalletCredits(
+      const creditResult = await deps.repository.addWalletCredits(
         event.data.metadata.customerId,
         Number(event.data.metadata.creditCents),
         event.data.reference,
       );
+      // Proactively push payment confirmation to user's WhatsApp if connected
+      try {
+        const cust = await deps.repository.getCustomerById(event.data.metadata.customerId).catch(() => null);
+        const waStatus = deps.whatsappService.getStatus();
+        if (creditResult.credited && cust?.whatsappJid && waStatus.status === 'CONNECTED') {
+          await deps.whatsappService.sendText(
+            cust.whatsappJid,
+            `✅ *Paystack Top-Up Confirmed!*\nAdded $${(Number(event.data.metadata.creditCents) / 100).toFixed(2)} to your Nexora AI wallet.\n\n💳 *New Balance:* $${creditResult.balanceDollars}\nReply *MENU* to deploy any of your 5 AI Agents!`,
+          );
+        }
+      } catch {
+        // non-fatal
+      }
     }
 
     return { ok: true };

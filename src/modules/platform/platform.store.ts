@@ -622,6 +622,19 @@ export interface ProjectDonationRecord {
   createdAt: string;
 }
 
+export interface WhatsAppAccountLinkRecord {
+  id: string; // normalized phone digits e.g. "27821234567"
+  phoneDigits: string;
+  phoneE164: string;
+  userUid: string; // Firebase UID when linked, or "wa_<phoneDigits>" for instant-start accounts
+  isWebLinked: boolean;
+  email?: string;
+  displayName?: string;
+  preferredAgent?: string;
+  linkedAt: string;
+  updatedAt: string;
+}
+
 export interface PlatformStoreState {
   organisations: OrganisationRecord[];
   organisationUsers: OrganisationUserRecord[];
@@ -639,6 +652,7 @@ export interface PlatformStoreState {
   invoices: MonthlyInvoiceRecord[];
   pitchRooms: PitchRoomRecord[];
   projectDonations: ProjectDonationRecord[];
+  whatsappLinks: WhatsAppAccountLinkRecord[];
 }
 
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'nexora-d7346';
@@ -662,6 +676,7 @@ const COLLECTION_MAP: Array<{ key: keyof PlatformStoreState; collection: string 
   { key: 'invoices', collection: 'nexora_invoices' },
   { key: 'pitchRooms', collection: 'nexora_pitch_rooms' },
   { key: 'projectDonations', collection: 'nexora_project_donations' },
+  { key: 'whatsappLinks', collection: 'nexora_whatsapp_links' },
 ];
 
 const EMPTY_STATE: PlatformStoreState = {
@@ -681,6 +696,7 @@ const EMPTY_STATE: PlatformStoreState = {
   invoices: [],
   pitchRooms: [],
   projectDonations: [],
+  whatsappLinks: [],
 };
 
 class PlatformStore {
@@ -711,6 +727,7 @@ class PlatformStore {
       invoices: [],
       pitchRooms: [],
       projectDonations: [],
+      whatsappLinks: [],
     };
     if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       void this.syncFromFirebase();

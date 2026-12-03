@@ -1,5 +1,7 @@
+import { env } from '../../config/env';
 import { logger } from '../../utils/logger';
 import { BaileysWhatsAppClient } from './baileys.client';
+import { MetaCloudWhatsAppClient } from './meta-cloud.client';
 import { MessageDeduplicator } from './whatsapp.events';
 import {
   ConnectionStateSnapshot,
@@ -19,15 +21,44 @@ import {
  */
 export class WhatsAppService {
   private readonly provider: IWhatsAppProvider;
+  private readonly metaWebhookHelper: MetaCloudWhatsAppClient;
   private readonly serviceDeduplicator = new MessageDeduplicator();
   private readonly messageListeners: IncomingMessageHandler[] = [];
 
   constructor(provider?: IWhatsAppProvider) {
-    this.provider = provider ?? new BaileysWhatsAppClient();
+    if (provider) {
+      this.provider = provider;
+      this.metaWebhookHelper =
+        provider instanceof MetaCloudWhatsAppClient ? provider : new MetaCloudWhatsAppClient();
+    } else if ((process.env.WHATSAPP_PROVIDER || env.WHATSAPP_PROVIDER) === 'meta') {
+      const meta = new MetaCloudWhatsAppClient();
+      this.provider = meta;
+      this.metaWebhookHelper = meta;
+    } else {
+      this.provider = new BaileysWhatsAppClient();
+      this.metaWebhookHelper = new MetaCloudWhatsAppClient();
+    }
 
     this.provider.onIncomingMessage(async (msg) => {
       await this.handleProviderIncomingMessage(msg);
     });
+    if (this.metaWebhookHelper !== this.provider) {
+      this.metaWebhookHelper.onIncomingMessage(async (msg) => {
+        await this.handleProviderIncomingMessage(msg);
+      });
+    }
+  }
+
+  public verifyMetaWebhookChallenge(mode?: string, token?: string, challenge?: string): string | null {
+    return this.metaWebhookHelper.verifyWebhookChallenge(mode, token, challenge);
+  }
+
+  public verifyMetaWebhookSignature(rawBody: string, signatureHeader?: string): boolean {
+    return this.metaWebhookHelper.verifyWebhookSignature(rawBody, signatureHeader);
+  }
+
+  public async ingestMetaWebhook(payload: Record<string, any>): Promise<{ processedMessages: number }> {
+    return this.metaWebhookHelper.ingestWebhookPayload(payload);
   }
 
   public getProviderName(): string {
