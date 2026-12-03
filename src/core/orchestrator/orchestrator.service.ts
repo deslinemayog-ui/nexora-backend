@@ -863,6 +863,7 @@ export class OrchestratorService {
           : executionOutput.responseText;
 
       // Deduct credits on WhatsApp autonomous submissions (exact 1:1 parity with Web!)
+      let completedSubmissionsCount = 0;
       if (isRealWhatsAppTurn && waIdentity && executionOutput.submittedApplications?.length) {
         const submittedCount = executionOutput.submittedApplications.filter(
           (s) =>
@@ -873,6 +874,7 @@ export class OrchestratorService {
             s.status === 'DISPATCHED_TO_PORTAL' ||
             Boolean((s as { browserFormProof?: { registrationCompleted?: boolean } }).browserFormProof?.registrationCompleted),
         ).length;
+        completedSubmissionsCount = submittedCount;
         if (submittedCount > 0) {
           const deduction = await this.repository.deductSubmissionCredits(
             customer.id,
@@ -881,7 +883,7 @@ export class OrchestratorService {
             undefined,
             waIdentity.userUid,
           );
-          finalResponseText += `\n\n💳 *Wallet Update:* Charged $${(deduction.chargedCents / 100).toFixed(2)} for ${submittedCount} submission(s) • *Remaining Balance:* $${deduction.remainingBalanceDollars}\n_Reply *TOPUP* anytime to add credits or *MENU* to switch agents._`;
+          finalResponseText += `\n\n──────────────\n*Charged*  ·  \`$${(deduction.chargedCents / 100).toFixed(2)}\` (${submittedCount} submission${submittedCount === 1 ? '' : 's'})\n*Balance*  ·  \`$${deduction.remainingBalanceDollars}\``;
         }
       }
 
@@ -914,7 +916,7 @@ export class OrchestratorService {
                 buffer: pdfBuf,
                 mimeType: 'application/pdf',
                 fileName: doc.fileName,
-                caption: `📄 ${doc.docLabel || doc.fileName} (${doc.estimatedPages} page${doc.estimatedPages === 1 ? '' : 's'})`,
+                caption: `${doc.docLabel || doc.fileName} (${doc.estimatedPages} page${doc.estimatedPages === 1 ? '' : 's'})`,
               });
             }
           } catch (mediaErr) {
@@ -922,11 +924,16 @@ export class OrchestratorService {
           }
         }
 
-        // Follow generated PDFs with sleek native WhatsApp Quick-Reply Buttons instead of cluttered text hints
+        // Follow generated PDFs OR completed submissions with clean native Quick-Reply Buttons
         if (docsToDeliver.length > 0) {
           const actionButtons = whatsappConciergeService.buildPostDeliverableButtons(routedAgentType);
           await this.whatsappService.sendInteractive(incoming.senderJid, actionButtons).catch((btnErr) => {
             logger.debug({ err: btnErr }, 'Could not send post-deliverable action buttons');
+          });
+        } else if (completedSubmissionsCount > 0) {
+          const subButtons = whatsappConciergeService.buildPostSubmissionButtons(routedAgentType);
+          await this.whatsappService.sendInteractive(incoming.senderJid, subButtons).catch((btnErr) => {
+            logger.debug({ err: btnErr }, 'Could not send post-submission action buttons');
           });
         }
       }

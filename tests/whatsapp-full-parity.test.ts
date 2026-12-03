@@ -922,6 +922,94 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     expect(lastPrompt).toContain('Senior Engineer Job Search');
     expect(lastPrompt).toContain('Matched 5 verified remote roles');
 
+    // 8. Brand intro on HI includes what Nexora does + direct Web link + hairline borders
+    const hiIntro = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.hi.intro',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'hi',
+    });
+    expect(hiIntro.responseText).toContain('Nexora AI builds your documents and applies autonomously');
+    expect(hiIntro.responseText).toContain('https://nexora.empirelabs.digital');
+    expect(hiIntro.responseText).toContain('──────────────');
+
+    // 9. Web-only feature redirect (proctored assessment / company dashboard) returns native CTA URL button
+    const webOnlyRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.webonly.1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'I want to take my proctored skill assessment test',
+    });
+    expect(webOnlyRes.responseText).toContain('Proctored Skill Assessments');
+    const webOnlyGraph = graphPayloads
+      .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
+      .pop();
+    expect(webOnlyGraph?.body?.interactive?.type).toBe('cta_url');
+
+    // 10. AI Redesign option + Submission Count selector work across ALL 4 submission agencies!
+    const jobAgentPick = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.job.opts',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'AI Job Agent',
+      interactiveId: 'NAV_AGENT_JOB',
+    });
+    expect(jobAgentPick.responseText).toContain('Redesign CV (AI)');
+
+    const startRedesign = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.job.redesign.start',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Redesign CV (AI)',
+      interactiveId: 'AI_REDESIGN:JOB_AGENT',
+    });
+    expect(startRedesign.responseText).toContain('Auto-Redesign Now');
+
+    const runRedesign = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.job.redesign.run',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Auto-Redesign Now',
+      interactiveId: 'REDESIGN_RUN',
+    });
+    expect(runRedesign.routedAgent).toBe(AgentType.JOB_AGENT);
+
+    // Verify Submission Count Picker dropdown works across Jobs, Visas, Investors & Scholarships
+    for (const ag of ['JOB_AGENT', 'VISA_AGENT', 'INVESTOR_AGENT', 'EDUCATION_AGENT'] as const) {
+      const pickerRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+        externalMessageId: `wamid.ui.subpick.${ag}`,
+        senderJid: jid,
+        senderPhoneNumber: `+${phoneDigits}`,
+        pushName: 'Lameck',
+        timestamp: new Date(),
+        messageType: 'TEXT',
+        textContent: 'Select Submissions',
+        interactiveId: `SUBMIT_PICK:${ag}`,
+      });
+      expect(pickerRes.responseText).toContain('1 Submission');
+      expect(pickerRes.responseText).toContain('10 Submissions');
+      const pickerGraph = graphPayloads
+        .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
+        .pop();
+      expect(pickerGraph?.body?.interactive?.type).toBe('list');
+      expect(pickerGraph?.body?.interactive?.action?.button).toBe('Select Count');
+    }
+
     whatsappAccountSyncService.clearTestAccountData();
   });
 });

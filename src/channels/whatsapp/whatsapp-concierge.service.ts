@@ -19,7 +19,13 @@ import {
   whatsappAuthService,
   type ResolvedWhatsAppIdentity,
 } from './whatsapp-auth.service';
-import { formatForWhatsApp } from './whatsapp.formatter';
+import {
+  formatForWhatsApp,
+  WA_RULE,
+  waBorderedRows,
+  waCallout,
+  waCardSections,
+} from './whatsapp.formatter';
 import type { WhatsAppInteractiveMessage, WhatsAppListRow } from './whatsapp.types';
 
 export interface ConciergeMediaPayload {
@@ -86,7 +92,19 @@ interface ActiveMeetingWizardSession {
   updatedAtMs: number;
 }
 
-type ActiveWhatsAppSession = ActiveInvestorChallengeSession | ActiveMeetingWizardSession;
+interface ActiveRedesignBriefSession {
+  kind: 'REDESIGN_BRIEF';
+  agentType: AgentType;
+  subMode?: 'DECK' | 'PLAN' | 'BOTH';
+  sourceDocName?: string;
+  sourceDocText?: string;
+  updatedAtMs: number;
+}
+
+type ActiveWhatsAppSession =
+  | ActiveInvestorChallengeSession
+  | ActiveMeetingWizardSession
+  | ActiveRedesignBriefSession;
 
 const SESSION_TTL_MS = 45 * 60 * 1000;
 const WORKSPACE_CONTEXT_TTL_MS = 90 * 60 * 1000;
@@ -130,21 +148,48 @@ function formatDateTime(iso?: string): string {
   });
 }
 
-function agentBadge(agentType: string): string {
+function agentLabel(agentType: string): string {
   switch (agentType) {
     case 'JOB_AGENT':
-      return '💼 Jobs';
+      return 'AI Job Agent';
     case 'VISA_AGENT':
-      return '✈️ Visa';
+      return 'Visa & Relocation';
     case 'INVESTOR_AGENT':
-      return '📈 Investor';
+      return 'Investor Studio';
     case 'EDUCATION_AGENT':
-      return '🎓 Scholarship';
+      return 'Scholarship Agent';
     case 'MEETING_AGENT':
-      return '🎥 AI Meeting';
+      return 'AI Video Agent';
     default:
-      return '🤖 Nexora';
+      return 'Nexora AI';
   }
+}
+
+function agentTargetNoun(agentType: AgentType): string {
+  switch (agentType) {
+    case AgentType.JOB_AGENT:
+      return 'verified job openings';
+    case AgentType.VISA_AGENT:
+      return 'visa-sponsored roles & relocation portals';
+    case AgentType.INVESTOR_AGENT:
+      return 'matched VCs & investors (IP-safe Pitch Deck only)';
+    case AgentType.EDUCATION_AGENT:
+      return 'matched scholarships & admissions portals';
+    default:
+      return 'verified opportunities';
+  }
+}
+
+function redesignDocTitle(agentType: AgentType, subMode?: 'DECK' | 'PLAN' | 'BOTH'): string {
+  if (agentType === AgentType.JOB_AGENT) return 'ATS CV';
+  if (agentType === AgentType.VISA_AGENT) return 'Relocation & Visa Dossier + International CV';
+  if (agentType === AgentType.EDUCATION_AGENT) return 'Statement of Purpose & Academic CV';
+  if (agentType === AgentType.INVESTOR_AGENT) {
+    if (subMode === 'DECK') return '12-Slide Investor Pitch Deck';
+    if (subMode === 'PLAN') return 'Investor Business Plan';
+    return 'Pitch Deck & Business Plan';
+  }
+  return 'Document';
 }
 
 function mapStringToAgentType(agentType?: string): AgentType {
@@ -237,8 +282,8 @@ export class WhatsAppConciergeService {
   }
 
   /**
-   * Builds the clean, native WhatsApp Dropdown Selector (`interactive.list`) for the Main Menu.
-   * Uses all 10 Meta list rows cleanly grouped into 2 sections: "AI Agents" (5) + "My Workspace" (5).
+   * Executive-minimal Main Menu Dropdown with crisp hairline borders, brand introduction,
+   * live workspace telemetry, direct Web App link, and subtle Web-only feature guidance.
    */
   public async buildMainMenuInteractive(
     identity: ResolvedWhatsAppIdentity,
@@ -262,24 +307,31 @@ export class WhatsAppConciergeService {
     this.cachedTasksByPhone.set(identity.phoneDigits, overview.tasks);
 
     const hourlyRate = pricing?.tavusHourlyRateUsd ?? 15;
-    const accountLine = identity.isWebLinked
-      ? `✅ *Synced:* ${identity.email || identity.displayName || identity.userUid}`
+    const webBase = getPublicWebBaseUrl();
+    const accountSummary = identity.isWebLinked
+      ? `Synced · ${identity.email || identity.displayName || identity.userUid}`
       : identity.email
-        ? `⚡ *Instant:* ${identity.email} _(tap Account & Sync to link Web)_`
-        : `⚡ *Instant Account* _(sync Web anytime to load existing CVs & tasks)_`;
+        ? `Instant · ${identity.email}`
+        : `Instant · Tap Account & Sync to link Web`;
 
-    const body = [
-      accountLine,
-      `💳 *$${wallet.balanceDollars}*  •  📂 *${overview.documents.length} Docs*  •  📋 *${overview.tasks.length} Tasks*`,
-      ``,
-      `Tap *Open Nexora Menu* below to pick an AI agent, access your CVs & documents, or view past tasks.`,
-    ].join('\n');
+    const body = waCardSections([
+      waCallout(
+        'Nexora AI builds your documents and applies autonomously across jobs, visas, investors, scholarships, and live AI video meetings.',
+      ),
+      waBorderedRows([
+        ['Account', accountSummary],
+        ['Wallet', `\`$${wallet.balanceDollars}\``],
+        ['Workspace', `\`${overview.documents.length} docs\`  ·  \`${overview.tasks.length} tasks\``],
+        ['Web App', webBase],
+      ]),
+      `_Proctored assessments, live webcam interviews, avatar training & employer portals run on the Web App._`,
+    ]);
 
     return {
       kind: 'list',
       header: 'Nexora AI Workforce',
       body,
-      footer: 'Text, voice notes, PDFs & photos supported',
+      footer: 'Voice notes, PDFs & photos supported',
       buttonLabel: 'Open Nexora Menu',
       sections: [
         {
@@ -288,7 +340,7 @@ export class WhatsAppConciergeService {
             {
               id: 'NAV_AGENT_JOB',
               title: 'AI Job Agent',
-              description: 'Build/tailor CV, match live roles & auto-apply',
+              description: 'Redesign CV, match live roles & auto-apply',
             },
             {
               id: 'NAV_AGENT_VISA',
@@ -298,17 +350,17 @@ export class WhatsAppConciergeService {
             {
               id: 'NAV_AGENT_INVESTOR',
               title: 'Investor & Pitch Studio',
-              description: 'Investor Agent & Pitch Studio: Deck, Plan & IC Challenge',
+              description: 'Investor Agent & Pitch Studio: Deck, Plan & IC',
             },
             {
               id: 'NAV_AGENT_EDU',
               title: 'Scholarship Agent',
-              description: 'Statement of Purpose, Academic CV & global scholarships',
+              description: 'Statement of Purpose, Academic CV & scholarships',
             },
             {
               id: 'NAV_AGENT_MEETING',
               title: 'AI Video Meeting Agent',
-              description: `Get an AI Video Agent for Meet, Zoom & Teams ($${hourlyRate}/hr)`,
+              description: `Get an AI Video Agent for Meet/Zoom ($${hourlyRate}/hr)`,
             },
           ],
         },
@@ -320,33 +372,33 @@ export class WhatsAppConciergeService {
               title: 'My CVs & Documents',
               description:
                 overview.documents.length > 0
-                  ? `${overview.documents.length} saved file(s) — view, download or reuse`
-                  : 'View, download & reuse your uploaded CVs and PDFs',
+                  ? `${overview.documents.length} file(s) · download, reuse or redesign`
+                  : 'View, download & reuse your saved CVs and PDFs',
             },
             {
               id: 'NAV_TASKS',
               title: 'My Tasks & History',
               description:
                 overview.tasks.length > 0
-                  ? `${overview.tasks.length} task(s) — read messages & continue anytime`
+                  ? `${overview.tasks.length} task(s) · read messages & continue`
                   : 'Review past tasks, messages & submissions',
             },
             {
               id: 'NAV_WALLET',
               title: 'Wallet & Top Up',
-              description: `Balance: $${wallet.balanceDollars} • Add Paystack credits`,
+              description: `Balance $${wallet.balanceDollars} · Paystack credits`,
             },
             {
               id: 'NAV_AUTOPILOT',
               title: 'Morning Autopilot',
-              description: 'Configure daily autonomous applications ON/OFF',
+              description: 'Configure daily autonomous applications',
             },
             {
               id: 'NAV_LOGIN',
               title: 'Account & Web Sync',
               description: identity.isWebLinked
-                ? `Linked to ${shortLabel(identity.email || 'Web Account', 40)}`
-                : 'Login to load existing CVs, docs, tasks & wallet',
+                ? `Synced · ${shortLabel(identity.email || 'Web Account', 40)}`
+                : 'Sign in to sync CVs, docs, tasks & wallet',
             },
           ],
         },
@@ -355,8 +407,7 @@ export class WhatsAppConciergeService {
   }
 
   /**
-   * Builds the clean Welcome Back interactive card sent immediately after linking/logging into an existing Web account.
-   * Hydrates profile, lists counts of synced CVs/documents/tasks/Pitch Rooms, and provides 1-tap buttons!
+   * Clean bordered Welcome Back card sent immediately after linking/logging into an existing Web account.
    */
   public async buildAccountSyncedWelcomeCard(params: {
     identity: ResolvedWhatsAppIdentity;
@@ -388,26 +439,32 @@ export class WhatsAppConciergeService {
     const cvDoc = overview.documents.find((d) => d.docType === 'CV');
     const latestTask = overview.tasks[0];
 
-    const bodyLines = [
-      headline,
-      ``,
-      `👤 *${overview.profile?.displayName || identity.displayName || 'Nexora Member'}*`,
-      identity.email ? `📧 ${identity.email}` : '',
-      `💳 *Synced Wallet:* $${wallet.balanceDollars}`,
-      ``,
-      `*Synced from your Nexora Account:*`,
-      `• 📂 *${overview.documents.length} Saved Doc(s)*${cvDoc ? ` (incl. ${shortLabel(cvDoc.fileName, 28)})` : ''}`,
-      `• 📋 *${overview.tasks.length} Task(s)*${latestTask ? ` (latest: ${shortLabel(latestTask.title, 28)})` : ''}`,
-      overview.pitchRoomsCount > 0 ? `• 📊 *${overview.pitchRoomsCount} Investor Pitch Room(s)*` : '',
-      ``,
-      `No need to start from scratch — tap below to open your saved documents, read past task messages, or launch an agent.`,
-    ].filter(Boolean);
+    const rows: Array<[string, string]> = [
+      ['Member', overview.profile?.displayName || identity.displayName || 'Nexora Member'],
+      ...(identity.email ? [['Email', identity.email] as [string, string]] : []),
+      ['Wallet', `\`$${wallet.balanceDollars}\``],
+      [
+        'Saved Docs',
+        `\`${overview.documents.length}\`${cvDoc ? `  (${shortLabel(cvDoc.fileName, 26)})` : ''}`,
+      ],
+      [
+        'Tasks',
+        `\`${overview.tasks.length}\`${latestTask ? `  (${shortLabel(latestTask.title, 26)})` : ''}`,
+      ],
+      ...(overview.pitchRoomsCount > 0
+        ? [['Pitch Rooms', `\`${overview.pitchRoomsCount}\``] as [string, string]]
+        : []),
+    ];
 
     return {
       kind: 'buttons',
       header: headerTitle,
-      body: bodyLines.join('\n'),
-      footer: 'Web & WhatsApp stay 100% synced',
+      body: waCardSections([
+        headline,
+        waBorderedRows(rows),
+        `_Your existing CVs, documents, tasks & wallet are ready — no need to start from scratch._`,
+      ]),
+      footer: 'Web & WhatsApp stay synced in real time',
       buttons: [
         { id: 'NAV_DOCS', title: 'My CVs & Docs' },
         { id: 'NAV_TASKS', title: 'My Tasks' },
@@ -417,18 +474,24 @@ export class WhatsAppConciergeService {
   }
 
   /**
-   * Builds clean post-deliverable action buttons shown right after a specialist agent generates PDFs.
+   * Clean action buttons shown right after a specialist agent generates reviewable PDFs.
+   * Always includes a live Submission Count selector AND AI Redesign / Investor Challenge!
    */
   public buildPostDeliverableButtons(routedAgent: AgentType): WhatsAppInteractiveMessage {
     if (routedAgent === AgentType.INVESTOR_AGENT) {
       return {
         kind: 'buttons',
         header: 'Pitch Package Ready',
-        body: `Your Investor PDFs are attached above. Strengthen your pitch with our 3-Partner AI Investor Challenge first, or approve submission to matched VCs.`,
-        footer: 'Or reply with edits to refine your deck',
+        body: waCardSections([
+          `Your Investor PDFs are attached above.`,
+          waCallout(
+            'Strengthen your pitch with our 3-Partner AI Investor Challenge first, or choose how many matched VCs to submit to.',
+          ),
+        ]),
+        footer: 'Reply directly to request any edits',
         buttons: [
           { id: 'INV_CHALLENGE', title: 'Investor Challenge' },
-          { id: 'APPROVE_SUBMIT:5', title: 'Approve & Submit 5' },
+          { id: `SUBMIT_PICK:${routedAgent}`, title: 'Select Submissions' },
           { id: 'NAV_MENU', title: 'Main Menu' },
         ],
       };
@@ -436,19 +499,176 @@ export class WhatsAppConciergeService {
 
     return {
       kind: 'buttons',
-      header: 'Documents Ready',
-      body: `Review your attached PDF(s) above. Tap *Approve & Submit 5* to apply autonomously right away, or reply with any edits.`,
-      footer: 'Type APPROVE <number> for a custom count',
+      header: 'Document Ready',
+      body: waCardSections([
+        `Your generated PDF is attached above.`,
+        waCallout(
+          'Tap Select Submissions to pick how many targets to apply to, Redesign (AI) for upgrades, or reply with edits.',
+        ),
+      ]),
+      footer: 'Or reply APPROVE <number> anytime',
       buttons: [
-        { id: 'APPROVE_SUBMIT:5', title: 'Approve & Submit 5' },
-        { id: 'NAV_DOCS', title: 'My Documents' },
+        { id: `SUBMIT_PICK:${routedAgent}`, title: 'Select Submissions' },
+        { id: `AI_REDESIGN:${routedAgent}`, title: 'Redesign (AI)' },
         { id: 'NAV_MENU', title: 'Main Menu' },
       ],
     };
   }
 
   /**
-   * Main Concierge router — handles interactive dropdowns/buttons (`interactiveId`) AND natural text commands cleanly.
+   * Clean action bar shown right after an agent completes live autonomous submissions.
+   */
+  public buildPostSubmissionButtons(routedAgent: AgentType): WhatsAppInteractiveMessage {
+    return {
+      kind: 'buttons',
+      header: 'Submissions Complete',
+      body: waCardSections([
+        `All receipts have been logged to your synced account.`,
+        `_Check your inbox for employer/portal confirmations or view full logs on ${getPublicWebBaseUrl()}/app_`,
+      ]),
+      buttons: [
+        { id: `SUBMIT_PICK:${routedAgent}`, title: 'Submit More' },
+        { id: 'NAV_TASKS:0', title: 'My Tasks' },
+        { id: 'NAV_MENU', title: 'Main Menu' },
+      ],
+    };
+  }
+
+  /**
+   * Detects features that cannot be executed inside WhatsApp (webcam interviews, proctored exams,
+   * custom avatar training, employer portal, crowdfunding portal) and routes the user cleanly to Web.
+   */
+  private detectWebOnlyFeatureRequest(text: string): ConciergeHandlingResult | null {
+    const lower = text.toLowerCase();
+    const webBase = getPublicWebBaseUrl();
+
+    if (
+      /\b(?:proctor(?:ed)?|take\s+(?:an?\s+)?(?:assessment|assignment|exam|test)|my\s+assignments?|skill\s+test|mcq\s+test)\b/i.test(
+        lower,
+      )
+    ) {
+      return interactiveResult({
+        kind: 'cta_url',
+        header: 'Web Workspace Required',
+        body: waCardSections([
+          waCallout('Proctored Skill Assessments require fullscreen browser monitoring and an interactive timer.'),
+          waBorderedRows([
+            ['Feature', 'Proctored Assignments & Transcripts'],
+            ['Where', 'Nexora Web App'],
+          ]),
+        ]),
+        footer: 'Results sync back to your WhatsApp vault',
+        displayText: 'Open Assignments',
+        url: `${webBase}/app`,
+      });
+    }
+
+    if (
+      /\b(?:take\s+(?:my\s+|an?\s+)?(?:live\s+)?interview|ai\s+interview\s+studio|webcam\s+interview|practice\s+interview|my\s+interviews?)\b/i.test(
+        lower,
+      )
+    ) {
+      return interactiveResult({
+        kind: 'cta_url',
+        header: 'Web Workspace Required',
+        body: waCardSections([
+          waCallout('Live AI Video & Voice Interviews use your camera and microphone inside the Nexora Interview Studio.'),
+          waBorderedRows([
+            ['Feature', 'AI Interview Studio'],
+            ['Where', 'Nexora Web App'],
+          ]),
+        ]),
+        footer: 'Interview recordings stay synced to your account',
+        displayText: 'Open Interviews',
+        url: `${webBase}/app`,
+      });
+    }
+
+    if (
+      /\b(?:train\s+(?:my\s+)?(?:custom\s+)?avatar|create\s+(?:my\s+)?(?:digital\s+)?twin|voice\s+clone|clone\s+my\s+voice|upload\s+avatar\s+video)\b/i.test(
+        lower,
+      )
+    ) {
+      return interactiveResult({
+        kind: 'cta_url',
+        header: 'Web Workspace Required',
+        body: waCardSections([
+          waCallout('Training a custom photorealistic avatar or voice clone requires video upload & consent capture on Web.'),
+          waBorderedRows([
+            ['Feature', 'Custom Avatar & Voice Training'],
+            ['Where', 'Nexora Web App'],
+          ]),
+          `_Once trained on Web, your custom avatar appears automatically in your WhatsApp AI Video Agent dropdown._`,
+        ]),
+        displayText: 'Train on Web',
+        url: `${webBase}/app`,
+      });
+    }
+
+    if (
+      /\b(?:company\s+(?:dashboard|portal)|employer\s+(?:dashboard|portal)|post\s+(?:a\s+)?(?:job|vacancy)|manage\s+(?:vacancies|applicants|payroll|timesheets)|hire\s+candidates?)\b/i.test(
+        lower,
+      )
+    ) {
+      return interactiveResult({
+        kind: 'cta_url',
+        header: 'Employer Portal (Web)',
+        body: waCardSections([
+          waCallout('Posting vacancies, screening applicants, scheduling interviews, and managing EOR payroll run in the Employer Portal.'),
+          waBorderedRows([
+            ['Portal', 'Nexora Company Dashboard'],
+            ['Link', `${webBase}/company/dashboard`],
+          ]),
+        ]),
+        displayText: 'Open Company Portal',
+        url: `${webBase}/company/dashboard`,
+      });
+    }
+
+    if (
+      /\b(?:crowdfund(?:ing)?|back\s+(?:a\s+)?project|donate\s+to\s+(?:a\s+)?(?:startup|project)|projects?\s+portal|browse\s+startups?)\b/i.test(
+        lower,
+      )
+    ) {
+      return interactiveResult({
+        kind: 'cta_url',
+        header: 'Projects & Backing Portal',
+        body: waCardSections([
+          waCallout('Browsing verified startup Pitch Rooms, signing NDAs, and backing projects runs on our Web Portal.'),
+          waBorderedRows([
+            ['Portal', 'Projects & Backing'],
+            ['Link', `${webBase}/projects`],
+          ]),
+        ]),
+        displayText: 'Explore Projects',
+        url: `${webBase}/projects`,
+      });
+    }
+
+    if (
+      /\b(?:delete\s+(?:all\s+)?(?:my\s+)?(?:tasks?|docs?|documents?|account)|sign\s+(?:an?\s+)?nda|visual\s+deck\s+editor)\b/i.test(
+        lower,
+      )
+    ) {
+      return interactiveResult({
+        kind: 'cta_url',
+        header: 'Manage on Web App',
+        body: waCardSections([
+          waCallout('Account deletions, NDA signatures, and visual deck editing are secured inside the Nexora Web Workspace.'),
+          waBorderedRows([
+            ['Workspace', `${webBase}/app`],
+          ]),
+        ]),
+        displayText: 'Open Web App',
+        url: `${webBase}/app`,
+      });
+    }
+
+    return null;
+  }
+
+  /**
+   * Main Concierge router — handles interactive buttons/dropdowns (`interactiveId`) AND natural commands.
    */
   public async handleIncoming(params: {
     identity: ResolvedWhatsAppIdentity;
@@ -464,7 +684,7 @@ export class WhatsAppConciergeService {
     const lower = text.toLowerCase();
     const phone = identity.phoneDigits;
 
-    // 0. Native Interactive Button / Dropdown Actions (`actionId`) — instant zero-ambiguity routing!
+    // 0. Native Interactive Button / Dropdown Actions (`actionId`)
     if (actionId) {
       const handledAction = await this.handleInteractiveAction({
         actionId,
@@ -475,8 +695,13 @@ export class WhatsAppConciergeService {
       if (handledAction) return handledAction;
     }
 
-    // 1. Global Main Menu / Greeting (opens clean Dropdown Selector!)
-    if (!hasMedia && /^(?:menu|help|start|hi|hello|hey|0|commands?|home|main\s+menu)$/i.test(text)) {
+    // 1. Global Main Menu / Greeting (`hi`, `hello`, `hey`, `good morning`, `menu`, `start`)
+    if (
+      !hasMedia &&
+      /^(?:menu|help|start|hi|hello|hey|yo|hie|howzit|good\s+(?:morning|afternoon|evening)|0|commands?|home|main\s+menu)$/i.test(
+        text,
+      )
+    ) {
       this.activeSessions.delete(phone);
       const menu = await this.buildMainMenuInteractive(identity, customerId, repository);
       return interactiveResult(menu, AgentType.RESEARCH_AGENT);
@@ -488,8 +713,11 @@ export class WhatsAppConciergeService {
         return interactiveResult(
           {
             kind: 'buttons',
-            header: 'Mode Exited',
-            body: `Exited current session cleanly. Where would you like to go next?`,
+            header: 'Session Closed',
+            body: waCardSections([
+              `Exited current mode cleanly.`,
+              `_Choose where to go next below._`,
+            ]),
             buttons: [
               { id: 'NAV_MENU', title: 'Main Menu' },
               { id: 'NAV_DOCS', title: 'My CVs & Docs' },
@@ -510,7 +738,7 @@ export class WhatsAppConciergeService {
           {
             kind: 'buttons',
             header: 'Link Code Expired',
-            body: `⚠️ ${res.error}`,
+            body: waCardSections([waCallout(res.error)]),
             buttons: [
               { id: 'NAV_LOGIN', title: 'Get Fresh Login' },
               { id: 'NAV_MENU', title: 'Main Menu' },
@@ -524,7 +752,7 @@ export class WhatsAppConciergeService {
         customerId,
         repository,
         headerTitle: 'Account Synced',
-        headline: '✅ *WhatsApp Successfully Linked to Your Nexora Account!*',
+        headline: '*WhatsApp Successfully Linked*',
       });
       return interactiveResult(welcome, AgentType.RESEARCH_AGENT);
     }
@@ -537,7 +765,7 @@ export class WhatsAppConciergeService {
           {
             kind: 'buttons',
             header: 'Email Login Issue',
-            body: `⚠️ ${res.error}`,
+            body: waCardSections([waCallout(res.error || 'Could not send code.')]),
             buttons: [
               { id: 'NAV_LOGIN', title: '1-Tap Web Sign In' },
               { id: 'NAV_MENU', title: 'Main Menu' },
@@ -550,8 +778,13 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Verification Code Sent',
-          body: `📧 We sent a 6-digit code to *${res.email}*.\n\nReply here with:\n*VERIFY 123456*\n_(replacing with your code)_`,
-          footer: 'Expires in 10 minutes',
+          body: waCardSections([
+            waBorderedRows([
+              ['Recipient', res.email],
+              ['Next Step', 'Reply `VERIFY 123456` with your code'],
+            ]),
+            `_Expires in 10 minutes._`,
+          ]),
           buttons: [
             { id: 'NAV_LOGIN', title: 'Use Web Link' },
             { id: 'NAV_MENU', title: 'Main Menu' },
@@ -569,7 +802,7 @@ export class WhatsAppConciergeService {
           {
             kind: 'buttons',
             header: 'Verification Failed',
-            body: `⚠️ ${res.error}`,
+            body: waCardSections([waCallout(res.error)]),
             buttons: [
               { id: 'NAV_LOGIN', title: 'Try Login Again' },
               { id: 'NAV_MENU', title: 'Main Menu' },
@@ -584,8 +817,8 @@ export class WhatsAppConciergeService {
         repository,
         headerTitle: res.matchedWebAccount ? 'Web Account Linked' : 'Email Verified',
         headline: res.matchedWebAccount
-          ? '✅ *Email Verified & Existing Nexora Web Account Linked!*'
-          : '✅ *Email Verified!*',
+          ? '*Email Verified & Existing Web Account Linked*'
+          : '*Email Verified*',
       });
       return interactiveResult(welcome, AgentType.RESEARCH_AGENT);
     }
@@ -597,7 +830,12 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Email Saved',
-          body: `✅ Saved *${updated.email}* for your applications and receipts.\n\nWant to load existing CVs & tasks from a Web account? Reply *LOGIN ${updated.email}* or tap *Sync Web Account* below.`,
+          body: waCardSections([
+            waBorderedRows([
+              ['Active Email', updated.email || 'Saved'],
+              ['Sync Existing Account', `Reply \`LOGIN ${updated.email}\` or tap below`],
+            ]),
+          ]),
           buttons: [
             { id: 'NAV_LOGIN', title: 'Sync Web Account' },
             { id: 'NAV_MENU', title: 'Main Menu' },
@@ -643,8 +881,11 @@ export class WhatsAppConciergeService {
       return this.handleAutopilotCommand(identity, (autopilotMatch[1] || '').trim().toLowerCase());
     }
 
-    // 6. Active Interactive Sessions (Investor Challenge / Meeting Wizard)
+    // 6. Active Interactive Sessions (Redesign Brief / Investor Challenge / Meeting Wizard)
     const activeSession = this.getSession(phone);
+    if (activeSession?.kind === 'REDESIGN_BRIEF') {
+      return this.executeAiRedesign(activeSession, identity, text);
+    }
     if (activeSession?.kind === 'INVESTOR_CHALLENGE') {
       return this.handleInvestorChallengeTurn(activeSession, identity, text);
     }
@@ -652,7 +893,13 @@ export class WhatsAppConciergeService {
       return this.handleMeetingWizardTurn(activeSession, identity, customerId, text, repository);
     }
 
-    // 7. Investor Challenge & Conflict Shield direct commands
+    // 7. Web-Only Feature Redirect (proctored tests, webcam interviews, avatar training, employer/crowdfunding portals)
+    if (!hasMedia) {
+      const webOnly = this.detectWebOnlyFeatureRequest(text);
+      if (webOnly) return webOnly;
+    }
+
+    // 8. Investor Challenge & Conflict Shield direct commands
     if (
       !hasMedia &&
       /^(?:challenge|investor\s+challenge|grill|pitch\s+studio|mock\s+panel|score|harden|conflict\s+shield|update\s+docs?)$/i.test(
@@ -662,7 +909,7 @@ export class WhatsAppConciergeService {
       return this.startOrRunInvestorStudioAction(identity, text);
     }
 
-    // 8. Agent #5 (`MEETING_AGENT`)
+    // 9. Agent #5 (`MEETING_AGENT`)
     if (!hasMedia && /^(?:my\s+meetings|meetings)$/i.test(text)) {
       return this.listMeetingsForWhatsApp(identity);
     }
@@ -683,7 +930,7 @@ export class WhatsAppConciergeService {
       return this.startMeetingAgentWizard(identity, customerId, text, repository);
     }
 
-    // 9. Quick Numbered Agent Switches (`1`, `2`, `3`, `4`)
+    // 10. Quick Numbered Agent Switches (`1`, `2`, `3`, `4`)
     if (!hasMedia && text === '1') {
       return this.selectSpecialistAgent(identity, customerId, AgentType.JOB_AGENT, repository);
     }
@@ -697,11 +944,23 @@ export class WhatsAppConciergeService {
       return this.selectSpecialistAgent(identity, customerId, AgentType.EDUCATION_AGENT, repository);
     }
 
-    // 10. Explicit submission count approvals (`APPROVE 5`, `SUBMIT 10`)
+    // 11. Submission Count Selector trigger (`SUBMIT`, `SELECT SUBMISSIONS`, `APPROVE 5`, `APPLY 10`)
+    if (!hasMedia && /^(?:select\s+submissions?|submit\s+count|how\s+many\s+submissions?)$/i.test(text)) {
+      const activeAg =
+        this.pinnedAgentByPhone.get(phone) ||
+        mapStringToAgentType(identity.preferredAgent) ||
+        AgentType.JOB_AGENT;
+      return this.buildSubmissionCountPicker(identity, customerId, activeAg, repository);
+    }
+
     const approveCountMatch = text.match(/^(?:approve|approved|submit|apply|proceed)\s+(\d{1,2})$/i);
     if (!hasMedia && approveCountMatch?.[1]) {
       const count = Math.max(1, Math.min(50, Number(approveCountMatch[1])));
-      return this.forwardApprovalToAgent(identity, count);
+      const activeAg =
+        this.pinnedAgentByPhone.get(phone) ||
+        (identity.preferredAgent as AgentType | undefined) ||
+        AgentType.JOB_AGENT;
+      return this.handleSubmissionCountPick(identity, customerId, activeAg, count, repository);
     }
 
     return { handled: false };
@@ -742,17 +1001,90 @@ export class WhatsAppConciergeService {
       this.activeSessions.delete(phone);
       return this.startMeetingAgentWizard(identity, customerId, '', repository);
     }
-    if (actionId === 'NAV_WALLET') {
-      return this.buildWalletView(identity, customerId, repository);
+    if (actionId === 'NAV_WALLET') return this.buildWalletView(identity, customerId, repository);
+    if (actionId === 'NAV_TOPUP') return this.buildTopupPackagesList();
+    if (actionId === 'NAV_AUTOPILOT') return this.handleAutopilotCommand(identity, '');
+    if (actionId === 'NAV_LOGIN') return this.buildLoginFlow(identity);
+
+    // Agent More-Options Dropdowns
+    if (actionId.startsWith('AGENT_OPTS:')) {
+      const ag = mapStringToAgentType(actionId.split(':')[1]);
+      return this.buildAgentOptionsDropdown(identity, ag);
     }
-    if (actionId === 'NAV_TOPUP') {
-      return this.buildTopupPackagesList();
+    if (actionId === 'NEW_VENTURE') {
+      this.activeSessions.delete(phone);
+      this.pinnedAgentByPhone.set(phone, AgentType.INVESTOR_AGENT);
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: 'New Investor Venture',
+          body: waCardSections([
+            `Share your startup details (text or voice note) or attach a Business Plan PDF:`,
+            waBorderedRows([
+              ['Required', 'Startup Name · Industry · Stage · Target Raise'],
+              ['Details', 'Problem solved, current traction & your email'],
+            ]),
+          ]),
+          footer: 'We generate Deck PDF, Business Plan & Pitch Room',
+          buttons: [
+            { id: 'NAV_DOCS:0', title: 'My Documents' },
+            { id: 'NAV_MENU', title: 'Main Menu' },
+          ],
+        },
+        AgentType.INVESTOR_AGENT,
+      );
     }
-    if (actionId === 'NAV_AUTOPILOT') {
-      return this.handleAutopilotCommand(identity, '');
+
+    // AI Redesign Flows across ALL 4 document agencies
+    if (actionId.startsWith('AI_REDESIGN:')) {
+      const parts = actionId.split(':');
+      const ag = mapStringToAgentType(parts[1]);
+      const subMode = (parts[2] as 'DECK' | 'PLAN' | 'BOTH' | undefined) || undefined;
+      return this.startAiRedesignFlow(identity, customerId, ag, repository, subMode);
     }
-    if (actionId === 'NAV_LOGIN') {
-      return this.buildLoginFlow(identity);
+    if (actionId.startsWith('DOC_REDESIGN:')) {
+      const idx = Number(actionId.split(':')[1]);
+      const docs = await this.ensureDocsCache(identity, customerId, repository, false);
+      const doc = docs[idx];
+      if (!doc) return this.buildDocumentsList(identity, customerId, repository, 0);
+      const ag = mapStringToAgentType(doc.agentType);
+      const extracted = await whatsappAccountSyncService.loadDocumentText(doc);
+      this.setActiveDocumentContext(phone, doc, extracted);
+      const subMode =
+        doc.docType === 'PITCH_DECK'
+          ? 'DECK'
+          : doc.docType === 'BUSINESS_PLAN'
+            ? 'PLAN'
+            : undefined;
+      return this.startAiRedesignFlow(identity, customerId, ag, repository, subMode, doc, extracted);
+    }
+    if (actionId === 'REDESIGN_RUN') {
+      const session = this.getSession(phone);
+      if (session?.kind === 'REDESIGN_BRIEF') {
+        return this.executeAiRedesign(session, identity, '');
+      }
+      const ag = this.pinnedAgentByPhone.get(phone) || AgentType.JOB_AGENT;
+      return this.startAiRedesignFlow(identity, customerId, ag, repository);
+    }
+
+    // Submission Count Selector across ALL 4 submission agencies
+    if (actionId.startsWith('SUBMIT_PICK:')) {
+      const ag = mapStringToAgentType(actionId.split(':')[1]);
+      return this.buildSubmissionCountPicker(identity, customerId, ag, repository);
+    }
+    if (actionId.startsWith('APPROVE_SUBMIT:')) {
+      const parts = actionId.split(':');
+      if (parts.length >= 3) {
+        const ag = mapStringToAgentType(parts[1]);
+        const count = Math.max(1, Math.min(50, Number(parts[2]) || 5));
+        return this.handleSubmissionCountPick(identity, customerId, ag, count, repository);
+      }
+      const count = Math.max(1, Math.min(50, Number(parts[1]) || 5));
+      const ag =
+        this.pinnedAgentByPhone.get(phone) ||
+        (identity.preferredAgent as AgentType | undefined) ||
+        AgentType.JOB_AGENT;
+      return this.handleSubmissionCountPick(identity, customerId, ag, count, repository);
     }
 
     // Documents Vault pagination & actions
@@ -865,31 +1197,15 @@ export class WhatsAppConciergeService {
       }
     }
 
-    // Quick Agent Prompts / Approval buttons
-    if (actionId.startsWith('APPROVE_SUBMIT:')) {
-      const count = Math.max(1, Math.min(50, Number(actionId.split(':')[1]) || 5));
-      return this.forwardApprovalToAgent(identity, count);
-    }
+    // Quick Build CV from scratch
     if (actionId === 'JOB_BUILD_CV') {
+      this.activeSessions.delete(phone);
       this.pinnedAgentByPhone.set(phone, AgentType.JOB_AGENT);
       return {
         handled: false,
         forwardToAgent: {
-          prompt: "I don't have a CV yet. Please interview me step-by-step and build a recruiter-ready ATS CV PDF.",
-          preferredAgent: AgentType.JOB_AGENT,
-        },
-      };
-    }
-    if (actionId === 'JOB_FIND_NOW') {
-      const ctx = this.getWorkspaceContext(phone);
-      const docName = ctx?.activeDocument?.doc.fileName;
-      this.pinnedAgentByPhone.set(phone, AgentType.JOB_AGENT);
-      return {
-        handled: false,
-        forwardToAgent: {
-          prompt: docName
-            ? `Using my saved CV (${docName}), please analyze my profile, tailor my CV if needed, and match live verified jobs for me.`
-            : 'Please match live verified jobs for my profile and tell me if anything else is needed.',
+          prompt:
+            "I don't have a CV yet. Please interview me step-by-step and build a recruiter-ready ATS CV PDF.",
           preferredAgent: AgentType.JOB_AGENT,
         },
       };
@@ -898,26 +1214,302 @@ export class WhatsAppConciergeService {
     return null;
   }
 
-  private forwardApprovalToAgent(
+  // ============================================================================
+  // AI Document Redesign Workflow (Works for Jobs, Visa, Investor & Scholarships)
+  // ============================================================================
+
+  private async startAiRedesignFlow(
     identity: ResolvedWhatsAppIdentity,
-    count: number,
-  ): ConciergeHandlingResult {
-    const pinned =
-      this.pinnedAgentByPhone.get(identity.phoneDigits) ||
-      (identity.preferredAgent as AgentType | undefined);
-    const isInv = pinned === AgentType.INVESTOR_AGENT;
+    customerId: string,
+    agentType: AgentType,
+    repository: NexoraRepository,
+    subMode?: 'DECK' | 'PLAN' | 'BOTH',
+    explicitDoc?: SyncedUserDocument,
+    explicitText?: string,
+  ): Promise<ConciergeHandlingResult> {
+    const phone = identity.phoneDigits;
+    this.pinnedAgentByPhone.set(phone, agentType);
+    whatsappAuthService.updateProfileForPhone(phone, { preferredAgent: agentType });
+
+    let sourceDoc = explicitDoc || this.getWorkspaceContext(phone)?.activeDocument?.doc;
+    let sourceText = explicitText ?? this.getWorkspaceContext(phone)?.activeDocument?.extractedText;
+
+    if (!sourceDoc) {
+      const docs = await this.ensureDocsCache(identity, customerId, repository, true);
+      sourceDoc =
+        (agentType === AgentType.INVESTOR_AGENT
+          ? docs.find((d) =>
+              subMode === 'PLAN'
+                ? d.docType === 'BUSINESS_PLAN'
+                : d.docType === 'PITCH_DECK' || d.docType === 'BUSINESS_PLAN',
+            )
+          : agentType === AgentType.EDUCATION_AGENT
+            ? docs.find((d) => d.docType === 'ACADEMIC_DOC' || d.docType === 'CV')
+            : docs.find((d) => d.docType === 'CV')) || docs[0];
+      if (sourceDoc) {
+        sourceText = await whatsappAccountSyncService.loadDocumentText(sourceDoc).catch(() => '');
+        this.setActiveDocumentContext(phone, sourceDoc, sourceText);
+      }
+    }
+
+    const docLabel = redesignDocTitle(agentType, subMode);
+    this.activeSessions.set(phone, {
+      kind: 'REDESIGN_BRIEF',
+      agentType,
+      subMode,
+      sourceDocName: sourceDoc?.fileName,
+      sourceDocText: sourceText,
+      updatedAtMs: Date.now(),
+    });
+
+    return interactiveResult(
+      {
+        kind: 'buttons',
+        header: `Redesign ${shortLabel(docLabel, 48)}`,
+        body: waCardSections([
+          waBorderedRows([
+            ['Agency', agentLabel(agentType)],
+            ['Source File', sourceDoc ? sourceDoc.fileName : 'Profile & Chat Context'],
+            ['Output', `Upgraded ${docLabel} PDF`],
+          ]),
+          waCallout(
+            'Reply with your target role, country, or upgrades to emphasize — or tap Auto-Redesign Now to rebuild immediately.',
+          ),
+        ]),
+        footer: 'No facts fabricated · ATS & committee ready',
+        buttons: [
+          { id: 'REDESIGN_RUN', title: 'Auto-Redesign Now' },
+          { id: 'NAV_DOCS:0', title: 'Pick Different Doc' },
+          { id: 'NAV_MENU', title: 'Main Menu' },
+        ],
+      },
+      agentType,
+    );
+  }
+
+  private async executeAiRedesign(
+    session: ActiveRedesignBriefSession,
+    identity: ResolvedWhatsAppIdentity,
+    customNotes: string,
+  ): Promise<ConciergeHandlingResult> {
+    this.activeSessions.delete(identity.phoneDigits);
+    this.pinnedAgentByPhone.set(identity.phoneDigits, session.agentType);
+
+    const tagByAgent: Record<string, string> = {
+      [AgentType.JOB_AGENT]: '[REDESIGN_WITH_AI] [DRAFT_CV]',
+      [AgentType.VISA_AGENT]: '[REDESIGN_WITH_AI] [DRAFT_RELOCATION_DOSSIER]',
+      [AgentType.EDUCATION_AGENT]: '[REDESIGN_WITH_AI] [DRAFT_SOP]',
+      [AgentType.INVESTOR_AGENT]:
+        session.subMode === 'DECK'
+          ? '[REDESIGN_WITH_AI] [DRAFT_PITCH_DECK]'
+          : session.subMode === 'PLAN'
+            ? '[REDESIGN_WITH_AI] [DRAFT_BUSINESS_PLAN]'
+            : '[REDESIGN_WITH_AI] [UPDATE_INVESTOR_DOCUMENTS]',
+    };
+    const tag = tagByAgent[session.agentType] || '[REDESIGN_WITH_AI]';
+    const docLabel = redesignDocTitle(session.agentType, session.subMode);
+
+    const promptParts = [
+      tag,
+      `Please redesign and upgrade my ${docLabel} into a crisp, modern, publication-grade PDF using my verified background${session.sourceDocName ? ` from "${session.sourceDocName}"` : ''}.`,
+      customNotes.trim()
+        ? `Target Goals & Requested Changes: ${customNotes.trim()}`
+        : 'Optimize layout, executive positioning, impact phrasing, and keyword alignment without fabricating any facts.',
+    ];
+
+    if (session.sourceDocText && session.sourceDocText.trim().length > 20) {
+      promptParts.push(
+        `[Existing Saved Document Content — ${session.sourceDocName || 'Saved File'}]:\n${session.sourceDocText.slice(0, 6500)}`,
+      );
+    }
+
     return {
       handled: false,
       forwardToAgent: {
-        prompt: `Approved. Please submit ${isInv ? 'my investor pitches' : 'the applications'} now.`,
-        preferredAgent: pinned || AgentType.JOB_AGENT,
-        maxSubmissions: count,
+        prompt: promptParts.join('\n\n'),
+        preferredAgent: session.agentType,
       },
     };
   }
 
   // ============================================================================
-  // Account Login & Web Sync (Clean CTA URL Button + Email OTP)
+  // Live-Priced Submission Count Selector (ALL 4 Submission Agencies!)
+  // ============================================================================
+
+  public async buildSubmissionCountPicker(
+    identity: ResolvedWhatsAppIdentity,
+    customerId: string,
+    agentType: AgentType,
+    repository: NexoraRepository,
+  ): Promise<ConciergeHandlingResult> {
+    this.pinnedAgentByPhone.set(identity.phoneDigits, agentType);
+
+    const [wallet, unitCostCents] = await Promise.all([
+      repository.getCustomerWallet(customerId, identity.userUid),
+      repository.getAgentCostPerSubmissionCents(agentType),
+    ]);
+
+    const safeUnit = Math.max(1, unitCostCents || 100);
+    const unitUsd = (safeUnit / 100).toFixed(2);
+    const maxAffordable = Math.min(100, Math.floor(wallet.balanceCents / safeUnit));
+
+    const presets = [1, 3, 5, 10, 20, 30, 50];
+    const rows: WhatsAppListRow[] = presets.map((n) => {
+      const totalUsd = ((n * safeUnit) / 100).toFixed(2);
+      const canAfford = n <= maxAffordable;
+      return {
+        id: `APPROVE_SUBMIT:${agentType}:${n}`,
+        title: `${n} ${n === 1 ? 'Submission' : 'Submissions'}`,
+        description: canAfford
+          ? `Est. $${totalUsd} · within your $${wallet.balanceDollars} balance`
+          : `Est. $${totalUsd} · top-up needed (max ${maxAffordable})`,
+      };
+    });
+
+    return interactiveResult(
+      {
+        kind: 'list',
+        header: 'Select Submissions',
+        body: waCardSections([
+          waBorderedRows([
+            ['Agency', agentLabel(agentType)],
+            ['Targets', agentTargetNoun(agentType)],
+            ['Unit Rate', `\`$${unitUsd} / submission\``],
+            ['Wallet', `\`$${wallet.balanceDollars}\`  ·  Up to \`${maxAffordable}\` affordable`],
+          ]),
+          `_Pick how many targets to apply to below, or reply APPROVE <number> for a custom count._`,
+        ]),
+        footer: 'Charged only for verified submissions',
+        buttonLabel: 'Select Count',
+        sections: [
+          { title: 'Submission Quantity', rows },
+          {
+            title: 'Wallet & Menu',
+            rows: [
+              { id: 'NAV_TOPUP', title: 'Top Up Wallet', description: 'Add Paystack credits instantly' },
+              { id: 'NAV_MENU', title: 'Main Menu', description: 'Return to Nexora Menu' },
+            ],
+          },
+        ],
+      },
+      agentType,
+    );
+  }
+
+  private async handleSubmissionCountPick(
+    identity: ResolvedWhatsAppIdentity,
+    customerId: string,
+    agentType: AgentType,
+    count: number,
+    repository: NexoraRepository,
+  ): Promise<ConciergeHandlingResult> {
+    this.pinnedAgentByPhone.set(identity.phoneDigits, agentType);
+
+    const [wallet, unitCostCents] = await Promise.all([
+      repository.getCustomerWallet(customerId, identity.userUid),
+      repository.getAgentCostPerSubmissionCents(agentType),
+    ]);
+
+    const safeUnit = Math.max(0, unitCostCents || 0);
+    const neededCents = safeUnit * count;
+    const maxAffordable = safeUnit > 0 ? Math.floor(wallet.balanceCents / safeUnit) : count;
+
+    if (safeUnit > 0 && wallet.balanceCents < neededCents) {
+      const neededUsd = (neededCents / 100).toFixed(2);
+      const buttons = [
+        { id: 'NAV_TOPUP', title: 'Top Up Credits' },
+        ...(maxAffordable >= 1
+          ? [{ id: `APPROVE_SUBMIT:${agentType}:${maxAffordable}`, title: `Submit Max (${maxAffordable})` }]
+          : []),
+        { id: 'NAV_MENU', title: 'Main Menu' },
+      ];
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: 'Insufficient Credits',
+          body: waCardSections([
+            waBorderedRows([
+              ['Requested', `${count} × $${(safeUnit / 100).toFixed(2)} = \`$${neededUsd}\``],
+              ['Wallet Balance', `\`$${wallet.balanceDollars}\``],
+              ['Max Affordable', `\`${maxAffordable} submission(s)\``],
+            ]),
+            `_Top up your wallet via Paystack or proceed with your current affordable limit._`,
+          ]),
+          buttons: buttons.slice(0, 3),
+        },
+        agentType,
+      );
+    }
+
+    const isInv = agentType === AgentType.INVESTOR_AGENT;
+    return {
+      handled: false,
+      forwardToAgent: {
+        prompt: `Approved. Please submit ${isInv ? 'my investor pitches' : 'the applications'} now.`,
+        preferredAgent: agentType,
+        maxSubmissions: count,
+      },
+    };
+  }
+
+  private buildAgentOptionsDropdown(
+    identity: ResolvedWhatsAppIdentity,
+    agentType: AgentType,
+  ): ConciergeHandlingResult {
+    const rows: WhatsAppListRow[] = [
+      {
+        id: `SUBMIT_PICK:${agentType}`,
+        title: 'Select Submissions',
+        description: 'Choose exact count (1–50) with live pricing',
+      },
+      {
+        id: `AI_REDESIGN:${agentType}`,
+        title: 'Redesign Doc (AI)',
+        description: `Upgrade your ${shortLabel(redesignDocTitle(agentType), 40)}`,
+      },
+      {
+        id: 'NAV_DOCS:0',
+        title: 'Pick Different Doc',
+        description: 'Choose another saved file from your vault',
+      },
+      ...(agentType === AgentType.JOB_AGENT
+        ? [
+            {
+              id: 'JOB_BUILD_CV',
+              title: 'Build CV From Scratch',
+              description: 'Step-by-step AI interview to draft a new CV',
+            },
+          ]
+        : []),
+      {
+        id: 'NAV_TASKS:0',
+        title: 'My Past Tasks',
+        description: 'Read messages & continue an earlier session',
+      },
+      {
+        id: 'NAV_MENU',
+        title: 'Main Menu',
+        description: 'Switch agency or view workspace',
+      },
+    ];
+
+    return interactiveResult(
+      {
+        kind: 'list',
+        header: `${agentLabel(agentType)} Options`,
+        body: waCardSections([
+          waCallout(`Choose how you want ${agentLabel(agentType)} to proceed.`),
+          `_Account: ${identity.isWebLinked ? identity.email || 'Synced' : 'Instant WhatsApp'}_`,
+        ]),
+        buttonLabel: 'Select Action',
+        sections: [{ title: 'Actions', rows }],
+      },
+      agentType,
+    );
+  }
+
+  // ============================================================================
+  // Account Login & Web Sync (Clean Bordered Card + Native CTA URL)
   // ============================================================================
 
   private buildLoginFlow(identity: ResolvedWhatsAppIdentity): ConciergeHandlingResult {
@@ -926,9 +1518,22 @@ export class WhatsAppConciergeService {
     const cta: WhatsAppInteractiveMessage = {
       kind: 'cta_url',
       header: identity.isWebLinked ? 'Account Synced' : 'Login & Sync Account',
-      body: identity.isWebLinked
-        ? `✅ Currently synced with *${identity.email || identity.userUid}*.\n\nTap below to open your Web Workspace or switch accounts.`
-        : `Sign in once to bring over all your existing *CVs, documents, past tasks, messages, Pitch Rooms & wallet credits* directly into WhatsApp.\n\nPrefer staying inside WhatsApp? Just reply:\n*LOGIN your@email.com*`,
+      body: waCardSections([
+        identity.isWebLinked
+          ? waBorderedRows([
+              ['Status', 'Synced with Web Workspace'],
+              ['Account', identity.email || identity.userUid],
+            ])
+          : waCallout(
+              'Sign in once to bring your existing CVs, documents, past tasks, messages, Pitch Rooms & wallet directly into WhatsApp.',
+            ),
+        !identity.isWebLinked
+          ? waBorderedRows([
+              ['Browser Sign-In', 'Tap Sign In & Sync below'],
+              ['Inside WhatsApp', 'Reply `LOGIN your@email.com` for 6-digit OTP'],
+            ])
+          : `_Tap below to open your Web Workspace or switch accounts._`,
+      ]),
       footer: 'Magic link expires in 10 minutes',
       displayText: identity.isWebLinked ? 'Open Web App' : 'Sign In & Sync',
       url: magic.url,
@@ -938,7 +1543,7 @@ export class WhatsAppConciergeService {
   }
 
   // ============================================================================
-  // My CVs & Documents (Native Dropdown -> Download PDF or Use With Agent)
+  // My CVs & Documents (Native Dropdown -> Download, Use, or Redesign with AI)
   // ============================================================================
 
   private async ensureDocsCache(
@@ -972,17 +1577,19 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'My CVs & Documents',
-          body: identity.isWebLinked
-            ? `You don't have any saved documents yet.\n\nAttach a *CV (PDF/DOCX/photo)*, Business Plan, or Transcript right here and I'll save it to your vault automatically!`
-            : `No documents found on this instant WhatsApp session yet.\n\nAlready uploaded CVs on the Nexora Web App? Tap *Login & Sync* to bring them all over!`,
+          body: waCardSections([
+            identity.isWebLinked
+              ? waCallout('No documents saved yet. Attach a CV (PDF, DOCX, or photo), Business Plan, or Transcript here to save it.')
+              : waCallout('No documents found on this instant session. Already uploaded CVs on Web? Tap Login & Sync.'),
+          ]),
           buttons: identity.isWebLinked
             ? [
-                { id: 'JOB_BUILD_CV', title: 'Build CV For Me' },
+                { id: 'JOB_BUILD_CV', title: 'Build CV (AI)' },
                 { id: 'NAV_MENU', title: 'Main Menu' },
               ]
             : [
                 { id: 'NAV_LOGIN', title: 'Login & Sync' },
-                { id: 'JOB_BUILD_CV', title: 'Build CV For Me' },
+                { id: 'JOB_BUILD_CV', title: 'Build CV (AI)' },
                 { id: 'NAV_MENU', title: 'Main Menu' },
               ],
         },
@@ -1010,7 +1617,7 @@ export class WhatsAppConciergeService {
         : `${prefix}${d.fileName}`;
       const sizeStr = formatBytes(d.fileSizeBytes);
       const dateStr = formatShortDate(d.createdAt);
-      const desc = [agentBadge(d.agentType), sizeStr, dateStr].filter(Boolean).join(' • ');
+      const desc = [agentLabel(d.agentType), sizeStr, dateStr].filter(Boolean).join(' · ');
       return {
         id: `DOC_VIEW:${globalIdx}`,
         title: shortLabel(rawTitle, 24),
@@ -1022,31 +1629,37 @@ export class WhatsAppConciergeService {
     if (safePage + 1 < totalPages) {
       navRows.push({
         id: `NAV_DOCS:${safePage + 1}`,
-        title: 'Next Page →',
-        description: `View page ${safePage + 2} of ${totalPages}`,
+        title: 'Next Page',
+        description: `Page ${safePage + 2} of ${totalPages}`,
       });
     } else if (safePage > 0) {
       navRows.push({
-        id: `NAV_DOCS:0`,
-        title: '← First Page',
-        description: 'Back to page 1 of your documents',
+        id: 'NAV_DOCS:0',
+        title: 'First Page',
+        description: 'Back to page 1',
       });
     }
     navRows.push({
       id: 'NAV_MENU',
       title: 'Main Menu',
-      description: 'Return to Nexora AI agents & workspace',
+      description: 'Return to Nexora Menu',
     });
 
     return interactiveResult(
       {
         kind: 'list',
         header: 'My CVs & Documents',
-        body: `📂 *${docs.length} saved document(s)* synced with your account${totalPages > 1 ? ` (Page ${safePage + 1}/${totalPages})` : ''}.\n\nSelect any document below to download it as a file or load it directly into an AI agent.`,
-        footer: 'Attach any new PDF/DOCX anytime to add',
+        body: waCardSections([
+          waBorderedRows([
+            ['Total Files', `\`${docs.length} saved\``],
+            ...(totalPages > 1 ? [['Page', `\`${safePage + 1} / ${totalPages}\``] as [string, string]] : []),
+          ]),
+          `_Select any file below to download, load into an agent, or redesign with AI._`,
+        ]),
+        footer: 'Attach any PDF/DOCX anytime to upload',
         buttonLabel: 'Select Document',
         sections: [
-          { title: 'Your Saved Files', rows },
+          { title: 'Saved Files', rows },
           { title: 'Navigation', rows: navRows },
         ],
       },
@@ -1062,9 +1675,7 @@ export class WhatsAppConciergeService {
   ): Promise<ConciergeHandlingResult> {
     const docs = await this.ensureDocsCache(identity, customerId, repository, false);
     const doc = docs[idx];
-    if (!doc) {
-      return this.buildDocumentsList(identity, customerId, repository, 0);
-    }
+    if (!doc) return this.buildDocumentsList(identity, customerId, repository, 0);
 
     const sizeStr = formatBytes(doc.fileSizeBytes);
     const dateStr = formatShortDate(doc.createdAt);
@@ -1072,30 +1683,31 @@ export class WhatsAppConciergeService {
       doc.source === 'PITCH_ROOM'
         ? 'Pitch Studio'
         : doc.source === 'TASK_GENERATED'
-          ? 'Generated Deliverable'
+          ? 'Generated PDF'
           : doc.source === 'WHATSAPP'
             ? 'WhatsApp Upload'
             : 'Nexora Vault';
 
-    const bodyLines = [
-      `📄 *${doc.fileName}*`,
-      `• *Type:* ${doc.docType.replace(/_/g, ' ')}  (${agentBadge(doc.agentType)})`,
-      sizeStr ? `• *Size:* ${sizeStr}` : '',
-      dateStr ? `• *Saved:* ${dateStr} (${sourceLabel})` : `• *Source:* ${sourceLabel}`,
-      ``,
-      `Choose what you want to do with this document:`,
-    ].filter(Boolean);
+    const rows: Array<[string, string]> = [
+      ['File', doc.fileName],
+      ['Category', `${doc.docType.replace(/_/g, ' ')} · ${agentLabel(doc.agentType)}`],
+      ...(sizeStr ? [['Size', `\`${sizeStr}\``] as [string, string]] : []),
+      ['Source', dateStr ? `${sourceLabel} · ${dateStr}` : sourceLabel],
+    ];
 
     return interactiveResult(
       {
         kind: 'buttons',
         header: shortLabel(doc.title || doc.fileName, 58),
-        body: bodyLines.join('\n'),
-        footer: 'No need to re-upload saved files',
+        body: waCardSections([
+          waBorderedRows(rows),
+          `_Download the original file, use it as-is, or redesign it with AI._`,
+        ]),
+        footer: 'To delete files, use the Web App',
         buttons: [
           { id: `DOC_SEND:${idx}`, title: 'Download File' },
           { id: `DOC_USE:${idx}`, title: 'Use With Agent' },
-          { id: 'NAV_DOCS:0', title: 'All Documents' },
+          { id: `DOC_REDESIGN:${idx}`, title: 'Redesign (AI)' },
         ],
       },
       mapStringToAgentType(doc.agentType),
@@ -1114,14 +1726,15 @@ export class WhatsAppConciergeService {
 
     const loaded = await whatsappAccountSyncService.loadDocumentBuffer(doc);
     if (!loaded) {
-      // If binary is only accessible via external URL, offer CTA button
       if (doc.downloadUrl && /^https?:\/\//i.test(doc.downloadUrl)) {
         return interactiveResult(
           {
             kind: 'cta_url',
             header: shortLabel(doc.fileName, 58),
-            body: `Tap below to download *${doc.fileName}* directly from your Nexora Vault.`,
-            displayText: 'Download Document',
+            body: waCardSections([
+              waCallout(`Tap below to download ${doc.fileName} from your Nexora Vault.`),
+            ]),
+            displayText: 'Download File',
             url: doc.downloadUrl,
           },
           mapStringToAgentType(doc.agentType),
@@ -1131,10 +1744,13 @@ export class WhatsAppConciergeService {
       return interactiveResult(
         {
           kind: 'buttons',
-          header: 'File Preview Only',
-          body: `⚠️ *${doc.fileName}* is registered on your profile, but its raw PDF file wasn't uploaded to cloud storage yet.\n\nYou can still tap *Use With Agent* or attach a fresh copy here to sync it.`,
+          header: 'Profile Reference Only',
+          body: waCardSections([
+            waCallout(`${doc.fileName} is registered on your profile, but its binary PDF has not been synced to cloud storage yet.`),
+            `_Tap Redesign (AI) to build a fresh PDF copy, or attach the file directly here._`,
+          ]),
           buttons: [
-            { id: `DOC_USE:${idx}`, title: 'Use With Agent' },
+            { id: `DOC_REDESIGN:${idx}`, title: 'Redesign (AI)' },
             { id: 'NAV_DOCS:0', title: 'All Documents' },
             { id: 'NAV_MENU', title: 'Main Menu' },
           ],
@@ -1145,24 +1761,27 @@ export class WhatsAppConciergeService {
 
     const followUp: WhatsAppInteractiveMessage = {
       kind: 'buttons',
-      header: 'Document Sent',
-      body: `✅ Sent *${doc.fileName}* above. Want to put it straight to work with an AI agent?`,
+      header: 'Document Delivered',
+      body: waCardSections([
+        `Delivered *${doc.fileName}* above.`,
+        `_Choose your next action below._`,
+      ]),
       buttons: [
         { id: `DOC_USE:${idx}`, title: 'Use With Agent' },
+        { id: `DOC_REDESIGN:${idx}`, title: 'Redesign (AI)' },
         { id: 'NAV_DOCS:0', title: 'All Documents' },
-        { id: 'NAV_MENU', title: 'Main Menu' },
       ],
     };
 
     return {
       handled: true,
-      replyText: `📄 Sent ${doc.fileName}\n\n${renderInteractiveAsFallbackText(followUp)}`,
+      replyText: `Delivered ${doc.fileName}\n\n${renderInteractiveAsFallbackText(followUp)}`,
       mediaToSend: [
         {
           buffer: loaded.buffer,
           mimeType: loaded.mimeType,
           fileName: loaded.fileName,
-          caption: `📄 ${doc.title || doc.fileName}`,
+          caption: doc.title || doc.fileName,
         },
       ],
       followUpInteractive: followUp,
@@ -1179,9 +1798,7 @@ export class WhatsAppConciergeService {
     const docs = await this.ensureDocsCache(identity, customerId, repository, false);
     const doc = docs[idx];
     if (!doc) return this.buildDocumentsList(identity, customerId, repository, 0);
-
-    const targetAgent = mapStringToAgentType(doc.agentType);
-    return this.attachDocAndPrompt(identity, doc, targetAgent);
+    return this.attachDocAndPrompt(identity, doc, mapStringToAgentType(doc.agentType));
   }
 
   private async activateBestDocumentForAgent(
@@ -1198,10 +1815,7 @@ export class WhatsAppConciergeService {
           ? docs.find((d) => d.docType === 'ACADEMIC_DOC' || d.docType === 'CV')
           : docs.find((d) => d.docType === 'CV')) || docs[0];
 
-    if (!preferredDoc) {
-      return this.buildDocumentsList(identity, customerId, repository, 0);
-    }
-
+    if (!preferredDoc) return this.buildDocumentsList(identity, customerId, repository, 0);
     return this.attachDocAndPrompt(identity, preferredDoc, targetAgent);
   }
 
@@ -1215,31 +1829,24 @@ export class WhatsAppConciergeService {
     this.pinnedAgentByPhone.set(identity.phoneDigits, targetAgent);
     whatsappAuthService.updateProfileForPhone(identity.phoneDigits, { preferredAgent: targetAgent });
 
-    const previewLine = extracted
-      ? `_Read ${extracted.length.toLocaleString()} characters from your saved file._`
-      : `_Linked ${doc.fileName} to your active session._`;
-
-    const actionBtn =
-      targetAgent === AgentType.JOB_AGENT
-        ? { id: 'JOB_FIND_NOW', title: 'Find Jobs Now' }
-        : targetAgent === AgentType.INVESTOR_AGENT
-          ? { id: 'INV_CHALLENGE', title: 'Investor Challenge' }
-          : { id: 'NAV_TASKS:0', title: 'My Tasks' };
-
     return interactiveResult(
       {
         kind: 'buttons',
-        header: 'Saved Document Loaded',
-        body: [
-          `✅ Loaded *${doc.fileName}* into *${agentBadge(targetAgent)}*!`,
-          previewLine,
-          ``,
-          `Tell me what you'd like to do next (text or 🎙️ voice note) — e.g. your target role, country, or edits — no need to re-upload!`,
-        ].join('\n'),
+        header: 'Document Loaded',
+        body: waCardSections([
+          waBorderedRows([
+            ['Active File', doc.fileName],
+            ['Agency', agentLabel(targetAgent)],
+            ['Status', extracted ? `Parsed \`${extracted.length.toLocaleString()} chars\`` : 'Ready on file'],
+          ]),
+          waCallout(
+            'Tap Select Submissions to apply right away, Redesign (AI) to upgrade this document first, or reply with your target role & country.',
+          ),
+        ]),
         buttons: [
-          actionBtn,
+          { id: `SUBMIT_PICK:${targetAgent}`, title: 'Select Submissions' },
+          { id: `AI_REDESIGN:${targetAgent}`, title: 'Redesign (AI)' },
           { id: 'NAV_DOCS:0', title: 'Switch Doc' },
-          { id: 'NAV_MENU', title: 'Main Menu' },
         ],
       },
       targetAgent,
@@ -1247,7 +1854,7 @@ export class WhatsAppConciergeService {
   }
 
   // ============================================================================
-  // My Tasks & Message History (Native Dropdown -> Read Messages / Continue Task)
+  // My Tasks & Message History (Bordered Cards + Paginated Clean Transcript)
   // ============================================================================
 
   private async ensureTasksCache(
@@ -1281,9 +1888,11 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'My Tasks & History',
-          body: identity.isWebLinked
-            ? `You don't have any saved tasks yet.\n\nOpen the *Main Menu* to start a Job search, Visa plan, Investor Pitch Studio, Scholarship pack, or AI Meeting!`
-            : `No tasks on this WhatsApp session yet.\n\nAlready have tasks on the Nexora Web App? Tap *Login & Sync* to view & continue all of them here!`,
+          body: waCardSections([
+            identity.isWebLinked
+              ? waCallout('No saved tasks yet. Open Main Menu to launch any of our 5 AI Agents.')
+              : waCallout('No tasks on this instant session. Already have tasks on Web? Tap Login & Sync.'),
+          ]),
           buttons: identity.isWebLinked
             ? [
                 { id: 'NAV_MENU', title: 'Main Menu' },
@@ -1306,9 +1915,9 @@ export class WhatsAppConciergeService {
     const rows: WhatsAppListRow[] = slice.map((t, localIdx) => {
       const globalIdx = start + localIdx;
       const dateStr = formatShortDate(t.updatedAt);
-      const msgStr = t.messageCount > 0 ? `${t.messageCount} msg${t.messageCount === 1 ? '' : 's'}` : t.status;
+      const msgStr = t.messageCount > 0 ? `${t.messageCount} msgs` : t.status;
       const subStr = t.submissionsCount > 0 ? `${t.submissionsCount} sent` : '';
-      const desc = [agentBadge(t.agentType), msgStr, subStr, dateStr].filter(Boolean).join(' • ');
+      const desc = [agentLabel(t.agentType), msgStr, subStr, dateStr].filter(Boolean).join(' · ');
       return {
         id: `TASK_VIEW:${globalIdx}`,
         title: shortLabel(t.title, 24),
@@ -1320,28 +1929,34 @@ export class WhatsAppConciergeService {
     if (safePage + 1 < totalPages) {
       navRows.push({
         id: `NAV_TASKS:${safePage + 1}`,
-        title: 'Next Page →',
-        description: `View page ${safePage + 2} of ${totalPages}`,
+        title: 'Next Page',
+        description: `Page ${safePage + 2} of ${totalPages}`,
       });
     } else if (safePage > 0) {
       navRows.push({
         id: 'NAV_TASKS:0',
-        title: '← First Page',
-        description: 'Back to page 1 of your tasks',
+        title: 'First Page',
+        description: 'Back to page 1',
       });
     }
     navRows.push({
       id: 'NAV_MENU',
       title: 'Main Menu',
-      description: 'Return to Nexora AI agents & workspace',
+      description: 'Return to Nexora Menu',
     });
 
     return interactiveResult(
       {
         kind: 'list',
         header: 'My Tasks & History',
-        body: `📋 *${tasks.length} synced task(s)* across Web & WhatsApp${totalPages > 1 ? ` (Page ${safePage + 1}/${totalPages})` : ''}.\n\nSelect any task below to read its messages, download its PDFs, or pick up right where you left off.`,
-        footer: 'Synced live with your Nexora account',
+        body: waCardSections([
+          waBorderedRows([
+            ['Synced Tasks', `\`${tasks.length}\``],
+            ...(totalPages > 1 ? [['Page', `\`${safePage + 1} / ${totalPages}\``] as [string, string]] : []),
+          ]),
+          `_Select any task to read its messages, download its PDFs, or continue where you left off._`,
+        ]),
+        footer: 'Synced live across Web & WhatsApp',
         buttonLabel: 'Select Task',
         sections: [
           { title: 'Recent Tasks', rows },
@@ -1363,26 +1978,26 @@ export class WhatsAppConciergeService {
     if (!task) return this.buildTasksList(identity, customerId, repository, 0);
 
     const dateStr = formatDateTime(task.updatedAt);
-    const snippetClean = formatForWhatsApp(task.lastMessageSnippet || '').slice(0, 240);
+    const snippetClean = formatForWhatsApp(task.lastMessageSnippet || '').slice(0, 220);
 
-    const subsPreview =
+    const rows: Array<[string, string]> = [
+      ['Agency', agentLabel(task.agentType)],
+      ['Status', `\`${task.status}\``],
+      ...(dateStr ? [['Updated', dateStr] as [string, string]] : []),
+      [
+        'Activity',
+        `\`${task.messageCount} msgs\` · \`${task.attachedFiles.length} files\`${task.submissionsCount > 0 ? ` · \`${task.submissionsCount} sent\`` : ''}`,
+      ],
+    ];
+
+    const subsSection =
       task.submissions.length > 0
-        ? `\n*Submissions (${task.submissionsCount}):*\n` +
+        ? `*Submissions*\n` +
           task.submissions
             .slice(0, 3)
-            .map((s) => `• ${s.targetName} (${s.status})`)
+            .map((s) => `▸ ${s.targetName} (\`${s.status}\`)`)
             .join('\n')
         : '';
-
-    const body = [
-      `${agentBadge(task.agentType)}  •  *${task.status}*`,
-      dateStr ? `🕒 Updated: ${dateStr}` : '',
-      `💬 *${task.messageCount}* message(s)  •  📎 *${task.attachedFiles.length}* file(s)${task.submissionsCount > 0 ? `  •  📨 *${task.submissionsCount}* sent` : ''}`,
-      subsPreview,
-      snippetClean ? `\n*Latest Update:*\n_${snippetClean}_` : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
 
     const buttons = [
       { id: `TASK_MSGS:${idx}:0`, title: 'Read Messages' },
@@ -1396,8 +2011,12 @@ export class WhatsAppConciergeService {
       {
         kind: 'buttons',
         header: shortLabel(task.title, 58),
-        body,
-        footer: 'Continue right here without starting over',
+        body: waCardSections([
+          waBorderedRows(rows),
+          subsSection,
+          snippetClean ? waCallout(snippetClean) : '',
+        ]),
+        footer: 'Continue here without starting over',
         buttons,
       },
       mapStringToAgentType(task.agentType),
@@ -1420,7 +2039,10 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: shortLabel(task.title, 58),
-          body: `No stored chat messages on this task yet.\n\n*Summary:* ${formatForWhatsApp(task.lastMessageSnippet || 'Ready to continue.')}`,
+          body: waCardSections([
+            `No stored messages on this task yet.`,
+            waCallout(formatForWhatsApp(task.lastMessageSnippet || 'Ready to continue.')),
+          ]),
           buttons: [
             { id: `TASK_RESUME:${idx}`, title: 'Continue Task' },
             { id: `TASK_VIEW:${idx}`, title: 'Back to Task' },
@@ -1431,7 +2053,6 @@ export class WhatsAppConciergeService {
       );
     }
 
-    // Page 0 shows the most recent messages; page 1+ walks backward into older messages!
     const total = task.messages.length;
     const totalPages = Math.max(1, Math.ceil(total / TASK_MSGS_PAGE_SIZE));
     const safePage = Math.max(0, Math.min(page, totalPages - 1));
@@ -1440,15 +2061,15 @@ export class WhatsAppConciergeService {
     const pageSlice = task.messages.slice(startIdx, endIdx);
 
     const blocks = pageSlice.map((m) => {
-      const who = m.role === 'USER' ? '👤 *You*' : '🤖 *Nexora*';
+      const who = m.role === 'USER' ? '*YOU*' : '*NEXORA*';
       const ts = formatDateTime(m.createdAt);
-      const cleanContent = formatForWhatsApp(m.content || '').slice(0, 210);
-      const suffix = (m.content || '').length > 210 ? '…' : '';
-      const filesTag = m.files?.length ? `\n📎 ${m.files.map((f) => f.fileName).join(', ')}` : '';
-      return `${who}${ts ? ` _(${ts})_` : ''}\n${cleanContent}${suffix}${filesTag}`;
+      const cleanContent = formatForWhatsApp(m.content || '').slice(0, 195);
+      const suffix = (m.content || '').length > 195 ? '…' : '';
+      const filesTag = m.files?.length ? `\n_File: ${m.files.map((f) => f.fileName).join(', ')}_` : '';
+      return `${who}${ts ? `  ·  _${ts}_` : ''}\n${cleanContent}${suffix}${filesTag}`;
     });
 
-    const headerRange = `Messages ${startIdx + 1}–${endIdx} of ${total}`;
+    const footerRange = `Messages ${startIdx + 1}–${endIdx} of ${total}`;
     const buttons: Array<{ id: string; title: string }> = [];
     if (safePage + 1 < totalPages) {
       buttons.push({ id: `TASK_MSGS:${idx}:${safePage + 1}`, title: 'Older Messages' });
@@ -1461,9 +2082,9 @@ export class WhatsAppConciergeService {
     return interactiveResult(
       {
         kind: 'buttons',
-        header: shortLabel(`${task.title}`, 58),
-        body: blocks.join('\n\n'),
-        footer: headerRange,
+        header: shortLabel(task.title, 58),
+        body: blocks.join(`\n${WA_RULE}\n`),
+        footer: footerRange,
         buttons: buttons.slice(0, 3),
       },
       mapStringToAgentType(task.agentType),
@@ -1485,13 +2106,11 @@ export class WhatsAppConciergeService {
     this.pinnedAgentByPhone.set(identity.phoneDigits, agentType);
     whatsappAuthService.updateProfileForPhone(identity.phoneDigits, { preferredAgent: agentType });
 
-    // Also auto-load the user's best matching saved CV/document if none is loaded yet!
     const existingCtx = this.getWorkspaceContext(identity.phoneDigits);
     if (!existingCtx?.activeDocument) {
       const docs = await this.ensureDocsCache(identity, customerId, repository, false);
       const matchingDoc =
-        docs.find((d) => d.agentType === task.agentType) ||
-        docs.find((d) => d.docType === 'CV');
+        docs.find((d) => d.agentType === task.agentType) || docs.find((d) => d.docType === 'CV');
       if (matchingDoc) {
         const text = await whatsappAccountSyncService.loadDocumentText(matchingDoc).catch(() => '');
         this.setActiveDocumentContext(identity.phoneDigits, matchingDoc, text);
@@ -1499,25 +2118,32 @@ export class WhatsAppConciergeService {
     }
 
     const activeDocName = this.getWorkspaceContext(identity.phoneDigits)?.activeDocument?.doc.fileName;
+    const isSubmissionAgent = agentType !== AgentType.MEETING_AGENT;
+
     return interactiveResult(
       {
         kind: 'buttons',
         header: 'Task Resumed',
-        body: [
-          `✅ Resumed *${task.title}* (${agentBadge(task.agentType)})`,
-          `• Loaded *${task.messageCount}* previous message(s) into memory`,
-          activeDocName ? `• Attached saved file: *${activeDocName}*` : '',
-          ``,
-          `Send your next message, follow-up, or 🎙️ voice note right now to continue where you left off!`,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        footer: 'Replies sync back to your Web workspace',
-        buttons: [
-          { id: `TASK_MSGS:${idx}:0`, title: 'Read Messages' },
-          { id: 'NAV_DOCS:0', title: 'My CVs & Docs' },
-          { id: 'NAV_MENU', title: 'Main Menu' },
-        ],
+        body: waCardSections([
+          waBorderedRows([
+            ['Task', task.title],
+            ['Agency', agentLabel(task.agentType)],
+            ['History Loaded', `\`${task.messageCount} message(s)\``],
+            ...(activeDocName ? [['Active File', activeDocName] as [string, string]] : []),
+          ]),
+          waCallout('Send your next message or voice note to continue — replies sync back to Web.'),
+        ]),
+        buttons: isSubmissionAgent
+          ? [
+              { id: `SUBMIT_PICK:${agentType}`, title: 'Select Submissions' },
+              { id: `AI_REDESIGN:${agentType}`, title: 'Redesign (AI)' },
+              { id: `TASK_MSGS:${idx}:0`, title: 'Read Messages' },
+            ]
+          : [
+              { id: `TASK_MSGS:${idx}:0`, title: 'Read Messages' },
+              { id: 'NAV_DOCS:0', title: 'My CVs & Docs' },
+              { id: 'NAV_MENU', title: 'Main Menu' },
+            ],
       },
       agentType,
     );
@@ -1552,7 +2178,7 @@ export class WhatsAppConciergeService {
           buffer: loaded.buffer,
           mimeType: loaded.mimeType,
           fileName: loaded.fileName,
-          caption: `📄 ${f.docLabel || f.fileName}`,
+          caption: f.docLabel || f.fileName,
         });
       }
     }
@@ -1562,7 +2188,13 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Task Files',
-          body: `Files on *${task.title}*: ${task.attachedFiles.map((f) => f.fileName).join(', ') || 'None'}\n\nTap *My CVs & Docs* to view all downloadable files in your vault.`,
+          body: waCardSections([
+            waBorderedRows([
+              ['Task', task.title],
+              ['Files', task.attachedFiles.map((f) => f.fileName).join(', ') || 'None'],
+            ]),
+            `_Open My CVs & Docs to access all downloadable files._`,
+          ]),
           buttons: [
             { id: 'NAV_DOCS:0', title: 'My CVs & Docs' },
             { id: `TASK_VIEW:${idx}`, title: 'Back to Task' },
@@ -1576,7 +2208,7 @@ export class WhatsAppConciergeService {
     const followUp: WhatsAppInteractiveMessage = {
       kind: 'buttons',
       header: 'Task Files Sent',
-      body: `✅ Delivered *${mediaToSend.length}* file(s) from *${task.title}* above.`,
+      body: waCardSections([`Delivered *${mediaToSend.length}* file(s) from *${task.title}* above.`]),
       buttons: [
         { id: `TASK_RESUME:${idx}`, title: 'Continue Task' },
         { id: `TASK_MSGS:${idx}:0`, title: 'Read Messages' },
@@ -1586,7 +2218,7 @@ export class WhatsAppConciergeService {
 
     return {
       handled: true,
-      replyText: `📄 Sent ${mediaToSend.length} task file(s)\n\n${renderInteractiveAsFallbackText(followUp)}`,
+      replyText: `Sent ${mediaToSend.length} task file(s)\n\n${renderInteractiveAsFallbackText(followUp)}`,
       mediaToSend,
       followUpInteractive: followUp,
       routedAgent: mapStringToAgentType(task.agentType),
@@ -1594,7 +2226,7 @@ export class WhatsAppConciergeService {
   }
 
   // ============================================================================
-  // Smart Agent Selector (Reuses Existing Saved CVs / Pitch Rooms — Zero Scratch!)
+  // Smart Agency Starters (ALL 4 Document Agencies Offer Saved Doc + AI Redesign + Submission Count!)
   // ============================================================================
 
   private async selectSpecialistAgent(
@@ -1607,12 +2239,14 @@ export class WhatsAppConciergeService {
     this.pinnedAgentByPhone.set(phone, agentType);
     whatsappAuthService.updateProfileForPhone(phone, { preferredAgent: agentType });
 
-    const [docs, tasks] = await Promise.all([
+    const [docs, tasks, unitCostCents] = await Promise.all([
       this.ensureDocsCache(identity, customerId, repository, true),
       this.ensureTasksCache(identity, customerId, repository, false),
+      repository.getAgentCostPerSubmissionCents(agentType).catch(() => 100),
     ]);
 
     const savedCv = docs.find((d) => d.docType === 'CV');
+    const unitUsd = (Math.max(1, unitCostCents) / 100).toFixed(2);
     const agentTasksCount = tasks.filter((t) => t.agentType === agentType).length;
 
     if (agentType === AgentType.JOB_AGENT) {
@@ -1620,21 +2254,22 @@ export class WhatsAppConciergeService {
         return interactiveResult(
           {
             kind: 'buttons',
-            header: 'AI Job Agent Active',
-            body: [
-              `💼 Ready to match & apply!`,
-              ``,
-              `I found your saved CV: *${savedCv.fileName}*${docs.length > 1 ? ` (+${docs.length - 1} other doc(s))` : ''}.`,
-              agentTasksCount > 0 ? `You also have *${agentTasksCount}* previous Job task(s).` : '',
-              ``,
-              `Tap *Use Saved CV* to start immediately without re-uploading, or send a new CV / voice note.`,
-            ]
-              .filter(Boolean)
-              .join('\n'),
+            header: 'AI Job Agent',
+            body: waCardSections([
+              waBorderedRows([
+                ['Saved CV', savedCv.fileName],
+                ['Rate', `\`$${unitUsd} / submission\``],
+                ...(agentTasksCount > 0 ? [['Past Tasks', `\`${agentTasksCount}\``] as [string, string]] : []),
+              ]),
+              waCallout(
+                'Use your saved CV as-is, redesign & upgrade it with AI, or tap More Options to pick a submission count.',
+              ),
+            ]),
+            footer: 'Or attach a new CV / send a voice note',
             buttons: [
               { id: 'DOC_USE_BEST:JOB_AGENT', title: 'Use Saved CV' },
-              { id: 'NAV_DOCS:0', title: 'My CVs & Docs' },
-              { id: 'NAV_TASKS:0', title: 'Past Tasks' },
+              { id: 'AI_REDESIGN:JOB_AGENT', title: 'Redesign CV (AI)' },
+              { id: 'AGENT_OPTS:JOB_AGENT', title: 'More Options' },
             ],
           },
           AgentType.JOB_AGENT,
@@ -1644,23 +2279,28 @@ export class WhatsAppConciergeService {
       return interactiveResult(
         {
           kind: 'buttons',
-          header: 'AI Job Agent Active',
-          body: [
-            `💼 Send your *CV (PDF, DOCX, or photo)* with your target role & country — or tap *Build CV For Me* if you need one drafted.`,
-            !identity.isWebLinked ? `\nAlready uploaded a CV on Web? Tap *Login & Sync*!` : '',
-          ]
-            .filter(Boolean)
-            .join('\n'),
+          header: 'AI Job Agent',
+          body: waCardSections([
+            waBorderedRows([
+              ['Rate', `\`$${unitUsd} / submission\``],
+              ['Action', 'Attach your CV (PDF, DOCX, or photo) + target role & country'],
+            ]),
+            waCallout(
+              identity.isWebLinked
+                ? 'Need a recruiter-ready CV? Tap Build CV (AI) and I will interview you step-by-step.'
+                : 'Already uploaded a CV on Web? Tap Login & Sync, or tap Build CV (AI) to create one now.',
+            ),
+          ]),
           footer: 'Example: "Senior Developer in Cape Town"',
           buttons: identity.isWebLinked
             ? [
-                { id: 'JOB_BUILD_CV', title: 'Build CV For Me' },
-                { id: 'NAV_TASKS:0', title: 'My Tasks' },
+                { id: 'JOB_BUILD_CV', title: 'Build CV (AI)' },
+                { id: 'SUBMIT_PICK:JOB_AGENT', title: 'Select Submissions' },
                 { id: 'NAV_MENU', title: 'Main Menu' },
               ]
             : [
                 { id: 'NAV_LOGIN', title: 'Login & Sync' },
-                { id: 'JOB_BUILD_CV', title: 'Build CV For Me' },
+                { id: 'JOB_BUILD_CV', title: 'Build CV (AI)' },
                 { id: 'NAV_MENU', title: 'Main Menu' },
               ],
         },
@@ -1673,22 +2313,29 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Visa & Relocation Agent',
-          body: [
-            `✈️ *Visa & Relocation Agent Active*`,
-            ``,
-            savedCv
-              ? `Found your saved CV (*${savedCv.fileName}*). Tap *Use Saved CV* or tell me your target country & profession!`
-              : `Tell me your *target country, profession & qualifications* (or attach your CV / voice note) and I'll build your *Relocation Dossier PDF* & match visa-sponsored roles.`,
-          ].join('\n'),
+          body: waCardSections([
+            `*Visa & Relocation Agent Active*`,
+            waBorderedRows([
+              ...(savedCv ? [['Saved CV', savedCv.fileName] as [string, string]] : []),
+              ['Rate', `\`$${unitUsd} / submission\``],
+              ['Deliverables', 'Relocation & Visa Pathway Dossier + International CV'],
+            ]),
+            waCallout(
+              savedCv
+                ? 'Use your saved CV, redesign a full Relocation Dossier with AI, or tell me your target country.'
+                : 'Share your target country, profession & qualifications (or attach your CV / voice note).',
+            ),
+          ]),
           footer: 'Example: "Relocate from SA to Germany"',
           buttons: savedCv
             ? [
                 { id: 'DOC_USE_BEST:VISA_AGENT', title: 'Use Saved CV' },
-                { id: 'NAV_DOCS:0', title: 'My Documents' },
-                { id: 'NAV_MENU', title: 'Main Menu' },
+                { id: 'AI_REDESIGN:VISA_AGENT', title: 'Redesign Dossier' },
+                { id: 'AGENT_OPTS:VISA_AGENT', title: 'More Options' },
               ]
             : [
-                ...(identity.isWebLinked ? [{ id: 'NAV_TASKS:0', title: 'My Tasks' }] : [{ id: 'NAV_LOGIN', title: 'Login & Sync' }]),
+                { id: 'AI_REDESIGN:VISA_AGENT', title: 'Draft Dossier (AI)' },
+                { id: 'SUBMIT_PICK:VISA_AGENT', title: 'Select Submissions' },
                 { id: 'NAV_MENU', title: 'Main Menu' },
               ],
         },
@@ -1699,45 +2346,73 @@ export class WhatsAppConciergeService {
     if (agentType === AgentType.INVESTOR_AGENT) {
       const myRooms = pitchRoomService.listFounderPitchRooms(identity.userUid);
       const room = myRooms[0];
-      if (room) {
-        return interactiveResult(
-          {
-            kind: 'buttons',
-            header: 'Investor & Pitch Studio',
-            body: [
-              `📈 *Active Project:* ${room.companyName} (${room.targetRaise})`,
-              `🏆 *IC Score:* ${room.icEvaluation ? `${room.icEvaluation.score}/100` : 'Unscored'}`,
-              ``,
-              `Stress-test your pitch with 3 AI VC Partners, scan investors for portfolio conflicts, or attach an updated Business Plan / send details for a new venture.`,
-            ].join('\n'),
-            buttons: [
-              { id: 'INV_CHALLENGE', title: 'Investor Challenge' },
-              { id: 'INV_CONFLICT', title: 'Conflict Shield' },
-              { id: 'NAV_DOCS:0', title: 'My Pitch Docs' },
-            ],
-          },
-          AgentType.INVESTOR_AGENT,
-        );
-      }
+      const rows: WhatsAppListRow[] = [
+        {
+          id: 'AI_REDESIGN:INVESTOR_AGENT:DECK',
+          title: 'Redesign Pitch Deck',
+          description: 'Build or upgrade your 12-Slide Pitch Deck PDF',
+        },
+        {
+          id: 'AI_REDESIGN:INVESTOR_AGENT:PLAN',
+          title: 'Redesign Business Plan',
+          description: 'Build or upgrade your full Business Plan PDF',
+        },
+        {
+          id: 'INV_CHALLENGE',
+          title: 'Investor Challenge',
+          description: '3-Partner AI VC stress test, score & harden',
+        },
+        {
+          id: 'INV_CONFLICT',
+          title: 'Conflict Shield',
+          description: 'Scan VCs for competitor portfolio overlaps',
+        },
+        {
+          id: 'SUBMIT_PICK:INVESTOR_AGENT',
+          title: 'Select Submissions',
+          description: `Choose VC count ($${unitUsd}/VC · IP-safe deck only)`,
+        },
+        {
+          id: 'NAV_DOCS:0',
+          title: 'My Pitch Documents',
+          description: 'View & download saved decks and plans',
+        },
+        {
+          id: 'NEW_VENTURE',
+          title: 'Start New Venture',
+          description: 'Draft deck & Pitch Room for a new startup',
+        },
+        {
+          id: 'NAV_MENU',
+          title: 'Main Menu',
+          description: 'Return to Nexora Menu',
+        },
+      ];
 
       return interactiveResult(
         {
-          kind: 'buttons',
+          kind: 'list',
           header: 'Investor & Pitch Studio',
-          body: [
-            `📈 Attach your *Business Plan / Pitch Deck* OR tell me your startup name, industry, stage, target raise & traction.`,
-            `I'll build your *12-Slide Pitch Deck PDF*, *Business Plan PDF*, and *Interactive AI Pitch Room*!`,
-          ].join('\n'),
-          buttons: identity.isWebLinked
-            ? [
-                { id: 'NAV_DOCS:0', title: 'My Documents' },
-                { id: 'NAV_TASKS:0', title: 'My Tasks' },
-                { id: 'NAV_MENU', title: 'Main Menu' },
-              ]
-            : [
-                { id: 'NAV_LOGIN', title: 'Login & Sync' },
-                { id: 'NAV_MENU', title: 'Main Menu' },
-              ],
+          body: waCardSections([
+            room
+              ? waBorderedRows([
+                  ['Active Project', `${room.companyName} · ${room.targetRaise}`],
+                  ['IC Score', room.icEvaluation ? `\`${room.icEvaluation.score}/100\`` : '`Unscored`'],
+                  ['Outreach Rate', `\`$${unitUsd} / VC\``],
+                ])
+              : waBorderedRows([
+                  ['Deliverables', '12-Slide Deck · Business Plan · AI Pitch Room'],
+                  ['Outreach Rate', `\`$${unitUsd} / VC\``],
+                ]),
+            waCallout(
+              room
+                ? 'Choose an Investor Studio action below, or attach an updated Business Plan.'
+                : 'Select an action below, or share your startup name, stage, raise & traction.',
+            ),
+          ]),
+          footer: `Visual deck editing & NDAs: ${getPublicWebBaseUrl()}/app`,
+          buttonLabel: 'Investor Actions',
+          sections: [{ title: 'Pitch Studio', rows }],
         },
         AgentType.INVESTOR_AGENT,
       );
@@ -1748,21 +2423,28 @@ export class WhatsAppConciergeService {
       {
         kind: 'buttons',
         header: 'Scholarship Agent',
-        body: [
-          `🎓 *Scholarship Agent Active*`,
-          ``,
-          savedCv
-            ? `Found your saved document (*${savedCv.fileName}*). Tap *Use Saved Doc* or tell me your study level, field & target country!`
-            : `Attach your *Transcript / CV* OR tell me your study level (Bachelor's/Master's/PhD), field, GPA & target country. I'll draft your *Statement of Purpose PDF* & match global scholarships!`,
-        ].join('\n'),
+        body: waCardSections([
+          `*Scholarship Agent Active*`,
+          waBorderedRows([
+            ...(savedCv ? [['Saved Doc', savedCv.fileName] as [string, string]] : []),
+            ['Rate', `\`$${unitUsd} / submission\``],
+            ['Deliverables', 'Statement of Purpose PDF + Academic CV PDF'],
+          ]),
+          waCallout(
+            savedCv
+              ? 'Use your saved document, redesign your SOP & Academic CV with AI, or pick a submission count.'
+              : 'Share your study level, field, GPA & target country (or attach your transcript/CV).',
+          ),
+        ]),
         buttons: savedCv
           ? [
               { id: 'DOC_USE_BEST:EDUCATION_AGENT', title: 'Use Saved Doc' },
-              { id: 'NAV_DOCS:0', title: 'My Documents' },
-              { id: 'NAV_MENU', title: 'Main Menu' },
+              { id: 'AI_REDESIGN:EDUCATION_AGENT', title: 'Redesign SOP & CV' },
+              { id: 'AGENT_OPTS:EDUCATION_AGENT', title: 'More Options' },
             ]
           : [
-              ...(identity.isWebLinked ? [{ id: 'NAV_TASKS:0', title: 'My Tasks' }] : [{ id: 'NAV_LOGIN', title: 'Login & Sync' }]),
+              { id: 'AI_REDESIGN:EDUCATION_AGENT', title: 'Draft SOP & CV' },
+              { id: 'SUBMIT_PICK:EDUCATION_AGENT', title: 'Select Submissions' },
               { id: 'NAV_MENU', title: 'Main Menu' },
             ],
       },
@@ -1771,7 +2453,7 @@ export class WhatsAppConciergeService {
   }
 
   // ============================================================================
-  // Wallet & Paystack Top-Up (Dropdown Packages + Clean CTA Checkout Button)
+  // Wallet & Paystack Top-Up
   // ============================================================================
 
   private async buildWalletView(
@@ -1783,19 +2465,22 @@ export class WhatsAppConciergeService {
       repository.getCustomerWallet(customerId, identity.userUid),
       getLivePricingConfig().catch(() => null),
     ]);
-    const subCost = pricing?.jobAgentPerSubmissionUsd ?? 1.0;
+    const jobCost = pricing?.jobAgentPerSubmissionUsd ?? 0.25;
     const hourlyRate = pricing?.tavusHourlyRateUsd ?? 15;
 
     return interactiveResult(
       {
         kind: 'buttons',
         header: 'Unified Nexora AI Wallet',
-        body: [
-          `💳 *Available Balance:* $${wallet.balanceDollars}`,
-          `👤 *Account:* ${identity.isWebLinked ? `Web-Synced (${identity.email || identity.userUid})` : 'Instant WhatsApp Account'}`,
-          `• *Autonomous Submissions:* ~$${subCost.toFixed(2)} each`,
-          `• *Live AI Video Agent:* $${hourlyRate}/hr (billed/min)`,
-        ].join('\n'),
+        body: waCardSections([
+          waBorderedRows([
+            ['Balance', `\`$${wallet.balanceDollars}\``],
+            ['Account', identity.isWebLinked ? identity.email || 'Web-Synced' : 'Instant WhatsApp'],
+            ['Job Submissions', `\`$${jobCost.toFixed(2)} / app\``],
+            ['AI Video Agent', `\`$${hourlyRate} / hr\` (billed per minute)`],
+          ]),
+        ]),
+        footer: 'Credits never expire · synced with Web',
         buttons: [
           { id: 'NAV_TOPUP', title: 'Top Up Credits' },
           { id: 'NAV_LOGIN', title: 'Sync Account' },
@@ -1816,8 +2501,8 @@ export class WhatsAppConciergeService {
           : `${charge.currency} ${(charge.amountSubunits / 100).toFixed(0)} ($${p.creditDollars})`;
       return {
         id: `TOPUP_PICK:${idx}`,
-        title: shortLabel(`${p.name}${p.popular ? ' ⭐' : ''}`, 24),
-        description: shortLabel(`${localStr} • ${p.submissionsEstimate}`, 72),
+        title: shortLabel(`${p.name}${p.popular ? ' (Popular)' : ''}`, 24),
+        description: shortLabel(`${localStr} · ${p.submissionsEstimate}`, 72),
       };
     });
     rows.push({ id: 'NAV_MENU', title: 'Main Menu', description: 'Return to Nexora Menu' });
@@ -1826,7 +2511,9 @@ export class WhatsAppConciergeService {
       {
         kind: 'list',
         header: 'Top Up Credits (Paystack)',
-        body: `💳 Choose a Paystack credit bundle below to get your secure 1-tap checkout button.`,
+        body: waCardSections([
+          waCallout('Choose a Paystack credit bundle below to receive your secure 1-tap checkout button.'),
+        ]),
         footer: 'Credits sync instantly across Web & WhatsApp',
         buttonLabel: 'Select Bundle',
         sections: [{ title: 'Paystack Bundles', rows }],
@@ -1850,7 +2537,9 @@ export class WhatsAppConciergeService {
         {
           kind: 'cta_url',
           header: 'Top Up on Web',
-          body: `Paystack WhatsApp checkout is being finalized. Tap below to top up instantly in the Nexora Web App.`,
+          body: waCardSections([
+            waCallout('Paystack WhatsApp checkout is being finalized. Tap below to top up instantly in the Web App.'),
+          ]),
           displayText: 'Open Billing',
           url: `${getPublicWebBaseUrl()}/app`,
         },
@@ -1869,8 +2558,13 @@ export class WhatsAppConciergeService {
         {
           kind: 'cta_url',
           header: `${chosen.name} ($${chosen.creditDollars})`,
-          body: `💳 Your secure Paystack checkout is ready.\n\nAfter paying, credits arrive automatically — or reply *VERIFY PAY ${init.reference}* to credit immediately.`,
-          footer: `Ref: ${init.reference}`,
+          body: waCardSections([
+            waBorderedRows([
+              ['Bundle', `${chosen.name} · \`$${chosen.creditDollars}\``],
+              ['Reference', `\`${init.reference}\``],
+            ]),
+            `_After paying, credits sync automatically — or reply \`VERIFY PAY ${init.reference}\`._`,
+          ]),
           displayText: 'Pay with Paystack',
           url: init.authorizationUrl,
         },
@@ -1881,7 +2575,7 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Checkout Issue',
-          body: `⚠️ Could not start Paystack checkout: ${err?.message || 'Unknown error'}.`,
+          body: waCardSections([waCallout(err?.message || 'Could not initialize Paystack checkout.')]),
           buttons: [
             { id: 'NAV_TOPUP', title: 'Try Again' },
             { id: 'NAV_MENU', title: 'Main Menu' },
@@ -1905,7 +2599,13 @@ export class WhatsAppConciergeService {
           {
             kind: 'buttons',
             header: 'Payment Pending',
-            body: `⏳ Payment *${ref}* is not completed yet (status: ${verified.status}). Finish checkout and reply *VERIFY PAY ${ref}* again.`,
+            body: waCardSections([
+              waBorderedRows([
+                ['Reference', `\`${ref}\``],
+                ['Status', `\`${verified.status}\``],
+              ]),
+              `_Complete checkout and reply \`VERIFY PAY ${ref}\` again._`,
+            ]),
             buttons: [
               { id: 'NAV_WALLET', title: 'Check Wallet' },
               { id: 'NAV_MENU', title: 'Main Menu' },
@@ -1924,7 +2624,12 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Payment Confirmed',
-          body: `✅ Added *$${((verified.creditCents || 500) / 100).toFixed(2)}* to your Nexora wallet!\n\n💳 *New Balance:* $${wallet.balanceDollars}`,
+          body: waCardSections([
+            waBorderedRows([
+              ['Credited', `\`$${((verified.creditCents || 500) / 100).toFixed(2)}\``],
+              ['New Balance', `\`$${wallet.balanceDollars}\``],
+            ]),
+          ]),
           buttons: [
             { id: 'NAV_MENU', title: 'Main Menu' },
             { id: 'NAV_TASKS:0', title: 'My Tasks' },
@@ -1937,7 +2642,7 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Verification Error',
-          body: `⚠️ Could not verify payment: ${err?.message || 'Invalid reference'}`,
+          body: waCardSections([waCallout(err?.message || 'Invalid payment reference.')]),
           buttons: [
             { id: 'NAV_WALLET', title: 'My Wallet' },
             { id: 'NAV_MENU', title: 'Main Menu' },
@@ -1964,7 +2669,7 @@ export class WhatsAppConciergeService {
         enabled: arg === 'on',
         status: arg === 'on' ? 'ACTIVE' : 'PAUSED',
       });
-      statusBanner = `✅ Morning Autopilot is now *${current.enabled ? '🟢 ON' : '⚪ OFF'}* (${current.agentTypes.join(', ') || 'None'}).\n\n`;
+      statusBanner = `Morning Autopilot updated to *${current.enabled ? 'ACTIVE' : 'PAUSED'}*.`;
     } else if (arg) {
       const mapArg: Record<string, AutopilotAgentType> = {
         job: 'JOB_AGENT',
@@ -1989,18 +2694,26 @@ export class WhatsAppConciergeService {
           status: nextList.length > 0 ? 'ACTIVE' : 'PAUSED',
           agentTypes: nextList,
         });
-        statusBanner = `✅ Updated Autopilot! Active: *${current.agentTypes.join(', ') || 'None (Paused)'}*.\n\n`;
+        statusBanner = `Updated active agents: *${current.agentTypes.join(', ') || 'None'}*.`;
       }
     }
 
     const isOn = (ag: AutopilotAgentType) =>
-      current.enabled && current.agentTypes.includes(ag) ? '🟢 ON' : '⚪ OFF';
+      current.enabled && current.agentTypes.includes(ag) ? 'ON' : 'OFF';
 
     return interactiveResult(
       {
         kind: 'list',
         header: 'Morning Autopilot',
-        body: `${statusBanner}🤖 *Status:* ${current.enabled ? '🟢 ACTIVE' : '⚪ PAUSED'}  •  *Daily Limit:* ${current.dailyLimit}\n*Active Agents:* ${current.agentTypes.join(', ') || 'None'}\n\nTap *Toggle Settings* below to switch any agent ON or OFF.`,
+        body: waCardSections([
+          statusBanner,
+          waBorderedRows([
+            ['Status', `\`${current.enabled ? 'ACTIVE' : 'PAUSED'}\``],
+            ['Daily Limit', `\`${current.dailyLimit} targets\``],
+            ['Active Agents', current.agentTypes.join(', ') || 'None'],
+          ]),
+          `_Tap Toggle Settings below to enable or pause any agency._`,
+        ]),
         buttonLabel: 'Toggle Settings',
         sections: [
           {
@@ -2009,17 +2722,17 @@ export class WhatsAppConciergeService {
               {
                 id: 'AP_TOGGLE_ALL',
                 title: current.enabled ? 'Pause Autopilot' : 'Enable Autopilot',
-                description: current.enabled ? 'Turn all daily runs OFF' : 'Turn daily runs ON',
+                description: current.enabled ? 'Pause all daily runs' : 'Resume daily runs',
               },
             ],
           },
           {
-            title: 'Agents',
+            title: 'Agencies',
             rows: [
-              { id: 'AP_JOB', title: `Jobs (${isOn('JOB_AGENT')})`, description: 'Toggle JOB_AGENT daily applications' },
-              { id: 'AP_VISA', title: `Visas (${isOn('VISA_AGENT')})`, description: 'Toggle VISA_AGENT sponsored runs' },
-              { id: 'AP_INVESTOR', title: `Investors (${isOn('INVESTOR_AGENT')})`, description: 'Toggle INVESTOR_AGENT VC outreach' },
-              { id: 'AP_EDU', title: `Scholarships (${isOn('EDUCATION_AGENT')})`, description: 'Toggle EDUCATION_AGENT matching' },
+              { id: 'AP_JOB', title: `Jobs · ${isOn('JOB_AGENT')}`, description: 'Toggle JOB_AGENT daily runs' },
+              { id: 'AP_VISA', title: `Visas · ${isOn('VISA_AGENT')}`, description: 'Toggle VISA_AGENT daily runs' },
+              { id: 'AP_INVESTOR', title: `Investors · ${isOn('INVESTOR_AGENT')}`, description: 'Toggle INVESTOR_AGENT daily runs' },
+              { id: 'AP_EDU', title: `Scholarships · ${isOn('EDUCATION_AGENT')}`, description: 'Toggle EDUCATION_AGENT daily runs' },
               { id: 'NAV_MENU', title: 'Main Menu', description: 'Return to Nexora Menu' },
             ],
           },
@@ -2030,7 +2743,7 @@ export class WhatsAppConciergeService {
   }
 
   // ============================================================================
-  // Investor Challenge & Conflict Shield (Quick Reply Buttons Every Turn)
+  // Investor Challenge & Conflict Shield
   // ============================================================================
 
   private async startOrRunInvestorStudioAction(
@@ -2045,9 +2758,12 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Investor Challenge',
-          body: `🔥 You don't have an Investor Pitch Room yet.\n\nLaunch the *Investor Agent* to generate your Pitch Deck, Business Plan & Pitch Room — or sync your existing Web account!`,
+          body: waCardSections([
+            waCallout('No Investor Pitch Room found in your account yet.'),
+            `_Launch Investor Studio to generate your Pitch Deck & Pitch Room, or sync an existing Web account._`,
+          ]),
           buttons: [
-            { id: 'NAV_AGENT_INVESTOR', title: 'Investor Agent' },
+            { id: 'NAV_AGENT_INVESTOR', title: 'Investor Studio' },
             { id: 'NAV_LOGIN', title: 'Login & Sync' },
             { id: 'NAV_MENU', title: 'Main Menu' },
           ],
@@ -2088,7 +2804,7 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Investor Challenge',
-          body: '⚠️ Could not start Investor Challenge right now.',
+          body: waCardSections([waCallout('Could not start Investor Challenge right now.')]),
           buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
         },
         AgentType.INVESTOR_AGENT,
@@ -2109,15 +2825,11 @@ export class WhatsAppConciergeService {
       {
         kind: 'buttons',
         header: `Investor Challenge — ${shortLabel(room.companyName, 36)}`,
-        body: [
-          `🔥 *Investor Challenge Started — ${room.companyName}*`,
-          ``,
-          `🎙️ *${turn.partner.name}* (${turn.partner.role}):`,
-          turn.question,
-          turn.weaknessFlag ? `\n⚠️ *Deck Gap:* ${turn.weaknessFlag}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n'),
+        body: waCardSections([
+          `*Investor Challenge Started — ${room.companyName}*`,
+          `*${turn.partner.name}*  ·  _${turn.partner.role}_\n${turn.question}`,
+          turn.weaknessFlag ? waCallout(`Deck Gap: ${turn.weaknessFlag}`) : '',
+        ]),
         footer: 'Reply by text or voice note to defend',
         buttons: [
           { id: 'INV_SCORE', title: 'Get IC Score' },
@@ -2147,19 +2859,22 @@ export class WhatsAppConciergeService {
         })),
       );
       if (!ev) {
-        return { handled: true, replyText: '⚠️ Could not compute score right now.', routedAgent: AgentType.INVESTOR_AGENT };
+        return { handled: true, replyText: 'Could not compute score right now.', routedAgent: AgentType.INVESTOR_AGENT };
       }
       const bd = ev.breakdown;
       return interactiveResult(
         {
           kind: 'buttons',
           header: `IC Audit — ${shortLabel(session.companyName, 44)}`,
-          body: [
-            `🏆 *Score:* *${ev.score}/100* — ${ev.verdict}`,
-            `Market ${bd.market} • Moat ${bd.moat} • Unit Econ ${bd.unitEconomics} • Traction ${bd.traction} • GTM ${bd.gtm}`,
-            ``,
-            ...(ev.dealKillers || []).slice(0, 4).map((dk) => `⚠️ ${dk}`),
-          ].join('\n'),
+          body: waCardSections([
+            waBorderedRows([
+              ['Fundability Score', `\`${ev.score}/100\` · ${ev.verdict}`],
+              ['Breakdown', `Market ${bd.market} · Moat ${bd.moat} · Econ ${bd.unitEconomics} · Traction ${bd.traction} · GTM ${bd.gtm}`],
+            ]),
+            (ev.dealKillers || []).length > 0
+              ? `*Priority Fixes*\n` + (ev.dealKillers || []).slice(0, 4).map((dk) => `▸ ${dk}`).join('\n')
+              : '',
+          ]),
           footer: 'Tap Auto-Harden or Update PDFs',
           buttons: [
             { id: 'INV_HARDEN', title: 'Auto-Harden' },
@@ -2178,21 +2893,23 @@ export class WhatsAppConciergeService {
         .join('\n');
       const res = await pitchRoomService.autoHardenPitchRoom(session.pitchRoomId, defenses || undefined);
       if (!res) {
-        return { handled: true, replyText: '⚠️ Could not harden Pitch Room right now.', routedAgent: AgentType.INVESTOR_AGENT };
+        return { handled: true, replyText: 'Could not harden Pitch Room right now.', routedAgent: AgentType.INVESTOR_AGENT };
       }
       return interactiveResult(
         {
           kind: 'buttons',
           header: 'Pitch Room Hardened',
-          body: [
-            `⚡ *Pitch Room Hardened — ${session.companyName}!*`,
-            `🏆 *Updated Score:* *${res.newScore}/100*`,
-            `✅ Added IC-Hardened Diligence Slide & upgraded your 24/7 AI Founder Twin.`,
-            `🔗 ${getPublicWebBaseUrl()}/pitch-room/${res.room.slug}`,
-          ].join('\n'),
+          body: waCardSections([
+            `*Pitch Room Hardened — ${session.companyName}*`,
+            waBorderedRows([
+              ['Updated Score', `\`${res.newScore}/100\``],
+              ['Upgrades', 'Added IC Diligence Slide & upgraded AI Twin'],
+              ['Pitch Room', `${getPublicWebBaseUrl()}/pitch-room/${res.room.slug}`],
+            ]),
+          ]),
           buttons: [
             { id: 'INV_UPDATE_DOCS', title: 'Update PDFs' },
-            { id: 'APPROVE_SUBMIT:5', title: 'Submit to 5 VCs' },
+            { id: 'SUBMIT_PICK:INVESTOR_AGENT', title: 'Select Submissions' },
             { id: 'INV_EXIT', title: 'Main Menu' },
           ],
         },
@@ -2245,7 +2962,6 @@ export class WhatsAppConciergeService {
       };
     }
 
-    // Founder's defense -> next AI VC Partner question
     session.history.push({ role: 'founder', content: text });
     const turn = await pitchRoomService.runIcGrillTurn({
       pitchRoomId: session.pitchRoomId,
@@ -2263,7 +2979,7 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Partner Panel Paused',
-          body: 'Choose your next step:',
+          body: waCardSections([`Choose your next step below.`]),
           buttons: [
             { id: 'INV_SCORE', title: 'Get IC Score' },
             { id: 'INV_UPDATE_DOCS', title: 'Update PDFs' },
@@ -2287,14 +3003,12 @@ export class WhatsAppConciergeService {
     return interactiveResult(
       {
         kind: 'buttons',
-        header: shortLabel(`${turn.partner.name} (${turn.partner.role})`, 58),
-        body: [
+        header: shortLabel(`${turn.partner.name} · ${turn.partner.role}`, 58),
+        body: waCardSections([
           turn.question,
-          turn.weaknessFlag ? `\n⚠️ *Deck Gap:* ${turn.weaknessFlag}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        footer: `${defensesCount} defense(s) logged • Reply to defend`,
+          turn.weaknessFlag ? waCallout(`Deck Gap: ${turn.weaknessFlag}`) : '',
+        ]),
+        footer: `${defensesCount} defense(s) logged · Reply to defend`,
         buttons: [
           { id: 'INV_SCORE', title: 'Get IC Score' },
           { id: 'INV_HARDEN', title: 'Auto-Harden' },
@@ -2341,21 +3055,22 @@ export class WhatsAppConciergeService {
       enableLiveScrape: false,
     });
 
-    const lines = vcs.map((v) => {
+    const rows: Array<[string, string]> = vcs.map((v) => {
       const ev = evalMap.get(v.name);
       const status = ev?.conflictStatus || 'CLEAR';
-      const icon = status === 'HIGH' ? '🚫' : status === 'MEDIUM' ? '⚠️' : '🛡️';
-      return `${icon} *${v.name}* — ${ev?.conflictReason || 'Clear to pitch'}`;
+      return [v.name, `\`${status}\` · ${shortLabel(ev?.conflictReason || 'Clear to pitch', 48)}`];
     });
 
     return interactiveResult(
       {
         kind: 'buttons',
         header: `Conflict Shield — ${shortLabel(room.companyName, 36)}`,
-        body: lines.join('\n').slice(0, 950),
-        footer: 'HIGH-conflict VCs are auto-skipped on submit',
+        body: waCardSections([
+          waBorderedRows(rows),
+          `_HIGH-conflict investors are automatically skipped during submission._`,
+        ]).slice(0, 960),
         buttons: [
-          { id: 'APPROVE_SUBMIT:5', title: 'Submit Clear VCs' },
+          { id: 'SUBMIT_PICK:INVESTOR_AGENT', title: 'Select Submissions' },
           { id: 'INV_CHALLENGE', title: 'Investor Challenge' },
           { id: 'NAV_MENU', title: 'Main Menu' },
         ],
@@ -2365,7 +3080,7 @@ export class WhatsAppConciergeService {
   }
 
   // ============================================================================
-  // Agent #5 (`MEETING_AGENT`) — Dropdown Face Picker + Native Wizard Buttons
+  // Agent #5 (`MEETING_AGENT`) — Clean Bordered Wizard + Dropdowns
   // ============================================================================
 
   private async startMeetingAgentWizard(
@@ -2420,8 +3135,15 @@ export class WhatsAppConciergeService {
       {
         kind: 'list',
         header: 'AI Video Meeting Agent',
-        body: `🎥 Send a photorealistic AI twin to Google Meet, Zoom, Teams or a Nexora Room ($${hourlyRate}/hr • Wallet: $${wallet.balanceDollars}).\n\n*Step 1 of 4:* Choose your AI Agent's face from the dropdown below.`,
-        footer: 'Unused minutes auto-refund when call ends',
+        body: waCardSections([
+          waBorderedRows([
+            ['Rate', `\`$${hourlyRate}/hr\` (billed per minute)`],
+            ['Wallet', `\`$${wallet.balanceDollars}\``],
+            ['Step 1 of 4', 'Choose your AI Agent face below'],
+          ]),
+          `_To train a custom avatar/voice clone, open ${getPublicWebBaseUrl()}/app._`,
+        ]),
+        footer: 'Unused minutes refund automatically',
         buttonLabel: 'Choose AI Face',
         sections: [
           { title: 'Available AI Faces', rows: faceRows },
@@ -2459,7 +3181,7 @@ export class WhatsAppConciergeService {
           {
             kind: 'buttons',
             header: 'Step 1 of 4',
-            body: `Please choose a face from the list (1–${session.faces.length}) or tap Cancel.`,
+            body: waCardSections([`Select an AI face from the dropdown (1–${session.faces.length}) or cancel.`]),
             buttons: [
               { id: 'NAV_AGENT_MEETING', title: 'Show Faces Again' },
               { id: 'MEET_CANCEL', title: 'Cancel' },
@@ -2478,7 +3200,13 @@ export class WhatsAppConciergeService {
           {
             kind: 'buttons',
             header: 'Step 3 of 4 — Brief Agent',
-            body: `✅ Selected *${chosen.faceName}*\n🔗 Link: ${session.meetingUrl}\n\nSend a text or 🎙️ voice note with the agenda & talking points for *${chosen.faceName}*.`,
+            body: waCardSections([
+              waBorderedRows([
+                ['Selected Face', chosen.faceName],
+                ['Meeting Link', session.meetingUrl],
+              ]),
+              waCallout(`Send a text or voice note with the agenda & goals for ${chosen.faceName}.`),
+            ]),
             buttons: [{ id: 'MEET_CANCEL', title: 'Cancel' }],
           },
           AgentType.MEETING_AGENT,
@@ -2490,7 +3218,10 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Step 2 of 4 — Meeting Link',
-          body: `✅ Selected *${chosen.faceName}*!\n\nPaste your *Google Meet, Zoom, or Teams* link — or tap *Instant Nexora Room* below.`,
+          body: waCardSections([
+            waBorderedRows([['Selected Face', chosen.faceName]]),
+            waCallout('Paste your Google Meet, Zoom, or Teams link — or tap Instant Nexora Room below.'),
+          ]),
           buttons: [
             { id: 'MEET_NEW_ROOM', title: 'Instant Nexora Room' },
             { id: 'MEET_CANCEL', title: 'Cancel' },
@@ -2510,7 +3241,7 @@ export class WhatsAppConciergeService {
             {
               kind: 'buttons',
               header: 'Step 2 of 4 — Meeting Link',
-              body: `Paste a valid meeting URL (starting with https://...) or tap *Instant Nexora Room*.`,
+              body: waCardSections([waCallout('Paste a valid https:// meeting URL or tap Instant Nexora Room.')]),
               buttons: [
                 { id: 'MEET_NEW_ROOM', title: 'Instant Nexora Room' },
                 { id: 'MEET_CANCEL', title: 'Cancel' },
@@ -2527,7 +3258,13 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Step 3 of 4 — Brief Agent',
-          body: `✅ ${session.meetingUrl ? 'Meeting link saved!' : 'Instant Nexora Video Room selected!'}\n\nTell *${session.selectedFaceName}* what the meeting is about & what goals to cover (text or 🎙️ voice note).`,
+          body: waCardSections([
+            waBorderedRows([
+              ['Face', session.selectedFaceName || 'AI Twin'],
+              ['Venue', session.meetingUrl || 'Instant Nexora Video Room'],
+            ]),
+            waCallout(`Tell ${session.selectedFaceName} what this meeting is about and what to accomplish (text or voice note).`),
+          ]),
           buttons: [{ id: 'MEET_CANCEL', title: 'Cancel' }],
         },
         AgentType.MEETING_AGENT,
@@ -2538,7 +3275,7 @@ export class WhatsAppConciergeService {
       if (text.length < 5) {
         return {
           handled: true,
-          replyText: `Please share a short brief describing what ${session.selectedFaceName} should cover in the meeting.`,
+          replyText: `Please share a brief sentence describing what ${session.selectedFaceName} should cover.`,
           routedAgent: AgentType.MEETING_AGENT,
         };
       }
@@ -2552,7 +3289,13 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Step 4 of 4 — Max Duration',
-          body: `✅ Agenda saved!\n\nChoose a max call duration below (or reply with any number of minutes 5–240).\n_~$${perMinUsd}/min • Unused minutes auto-refund._`,
+          body: waCardSections([
+            waBorderedRows([
+              ['Agenda', shortLabel(text, 80)],
+              ['Rate', `\`~$${perMinUsd}/min\` (unused minutes auto-refund)`],
+            ]),
+            `_Pick a max call duration below or reply with any number of minutes (5–240)._`,
+          ]),
           buttons: [
             { id: 'MEET_DUR:15', title: '15 Minutes' },
             { id: 'MEET_DUR:30', title: '30 Minutes' },
@@ -2570,7 +3313,7 @@ export class WhatsAppConciergeService {
           {
             kind: 'buttons',
             header: 'Step 4 of 4 — Max Duration',
-            body: `Pick a duration below or reply with a number between 5 and 240 minutes.`,
+            body: waCardSections([`Pick a duration below or reply with 5–240 minutes.`]),
             buttons: [
               { id: 'MEET_DUR:15', title: '15 Minutes' },
               { id: 'MEET_DUR:30', title: '30 Minutes' },
@@ -2591,13 +3334,15 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Confirm AI Video Agent Dispatch',
-          body: [
-            `• *Agent:* ${session.selectedFaceName}`,
-            `• *Venue:* ${session.meetingUrl || 'Instant Nexora Video Room'}`,
-            `• *Duration:* Up to ${mins} min (~$${(estCents / 100).toFixed(2)} max)`,
-            `• *Wallet:* $${wallet.balanceDollars}`,
-            `• *Agenda:* ${shortLabel(session.instructions || '', 160)}`,
-          ].join('\n'),
+          body: waCardSections([
+            waBorderedRows([
+              ['Agent', session.selectedFaceName || 'AI Twin'],
+              ['Venue', session.meetingUrl || 'Instant Nexora Video Room'],
+              ['Max Duration', `\`${mins} min\` · Est. \`$${(estCents / 100).toFixed(2)}\``],
+              ['Wallet', `\`$${wallet.balanceDollars}\``],
+              ['Agenda', shortLabel(session.instructions || '', 120)],
+            ]),
+          ]),
           buttons: [
             { id: 'MEET_DISPATCH', title: 'Dispatch Live Now' },
             { id: 'MEET_CANCEL', title: 'Cancel' },
@@ -2613,7 +3358,7 @@ export class WhatsAppConciergeService {
           {
             kind: 'buttons',
             header: 'Confirm Dispatch',
-            body: `Ready to dispatch *${session.selectedFaceName}* live?`,
+            body: waCardSections([`Ready to dispatch *${session.selectedFaceName}* live?`]),
             buttons: [
               { id: 'MEET_DISPATCH', title: 'Dispatch Live Now' },
               { id: 'MEET_CANCEL', title: 'Cancel' },
@@ -2656,13 +3401,14 @@ export class WhatsAppConciergeService {
           {
             kind: 'cta_url',
             header: 'AI Video Agent Dispatched Live',
-            body: [
-              `🚀 *${meeting.agentName}* is live!`,
-              `• *Meeting ID:* \`${meeting.id}\``,
-              `• *Status:* ${meeting.status}`,
-              ``,
-              `Reply *END MEETING* anytime to wrap up early & auto-refund unused minutes.`,
-            ].join('\n'),
+            body: waCardSections([
+              waBorderedRows([
+                ['Agent', meeting.agentName],
+                ['Meeting ID', `\`${meeting.id}\``],
+                ['Status', `\`${meeting.status}\``],
+              ]),
+              `_Reply \`END MEETING\` anytime to wrap up early & auto-refund unused minutes._`,
+            ]),
             displayText: 'Open Video Room',
             url: roomLink,
           },
@@ -2674,7 +3420,7 @@ export class WhatsAppConciergeService {
           {
             kind: 'buttons',
             header: 'Could Not Dispatch',
-            body: `⚠️ ${err?.message || 'Insufficient credits or service error'}.`,
+            body: waCardSections([waCallout(err?.message || 'Insufficient credits or service error.')]),
             buttons: [
               { id: 'NAV_TOPUP', title: 'Top Up Credits' },
               { id: 'NAV_MENU', title: 'Main Menu' },
@@ -2700,7 +3446,7 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Your AI Video Meetings',
-          body: `🎥 You haven't dispatched any AI Video Meetings yet.`,
+          body: waCardSections([waCallout('You have not dispatched any AI Video Meetings yet.')]),
           buttons: [
             { id: 'NAV_AGENT_MEETING', title: 'Book AI Agent' },
             { id: 'NAV_MENU', title: 'Main Menu' },
@@ -2710,16 +3456,16 @@ export class WhatsAppConciergeService {
       );
     }
 
-    const lines = meetings.slice(0, 4).map((m: any) => {
-      const summary = m.summary ? `\n   _${shortLabel(String(m.summary), 110)}_` : '';
-      return `• *${shortLabel(m.title, 34)}* (${m.status})\n   ${m.agentName} • \`${m.id}\`${summary}`;
+    const blocks = meetings.slice(0, 4).map((m: any) => {
+      const summary = m.summary ? `\n_${shortLabel(String(m.summary), 100)}_` : '';
+      return `*${shortLabel(m.title, 34)}*  ·  \`${m.status}\`\n${m.agentName} · \`${m.id}\`${summary}`;
     });
 
     return interactiveResult(
       {
         kind: 'buttons',
         header: `Your AI Video Meetings (${meetings.length})`,
-        body: lines.join('\n\n').slice(0, 950),
+        body: blocks.join(`\n${WA_RULE}\n`).slice(0, 950),
         buttons: [
           { id: 'NAV_AGENT_MEETING', title: 'Book New Agent' },
           { id: 'MEET_END', title: 'End Active Call' },
@@ -2746,7 +3492,7 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'No Active Meeting',
-          body: `No active or scheduled AI meeting found to end.`,
+          body: waCardSections([waCallout('No active or scheduled AI meeting found to end.')]),
           buttons: [
             { id: 'MEET_LIST', title: 'My Meetings' },
             { id: 'NAV_MENU', title: 'Main Menu' },
@@ -2762,7 +3508,13 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Meeting Ended',
-          body: `✅ Ended *${updated.title}* (\`${updated.id}\`).\nStatus: *${updated.status}* — unused minutes automatically refunded!`,
+          body: waCardSections([
+            waBorderedRows([
+              ['Meeting', updated.title],
+              ['ID', `\`${updated.id}\``],
+              ['Status', `\`${updated.status}\` · unused minutes refunded`],
+            ]),
+          ]),
           buttons: [
             { id: 'NAV_WALLET', title: 'Check Wallet' },
             { id: 'NAV_MENU', title: 'Main Menu' },
@@ -2775,7 +3527,7 @@ export class WhatsAppConciergeService {
         {
           kind: 'buttons',
           header: 'Could Not End Meeting',
-          body: `⚠️ ${err?.message || 'Unknown error'}`,
+          body: waCardSections([waCallout(err?.message || 'Unknown error')]),
           buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
         },
         AgentType.MEETING_AGENT,

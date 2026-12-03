@@ -1,10 +1,116 @@
 /**
- * Converts Web Markdown into crisp native WhatsApp formatting
- * (*bold*, _italic_, `code`, clean plain URLs) and safely chunks long replies
- * so messages stay under WhatsApp's display/delivery limits without breaking words.
+ * Nexora AI WhatsApp Typography & Card Layout System.
+ * Produces clean, executive-minimal WhatsApp formatting using native
+ * *bold*, _italic_, `monospace`, > blockquotes, and crisp hairline borders
+ * without decorative emoji clutter.
  */
 
 const MAX_WHATSAPP_CHUNK_CHARS = 3750;
+
+export const WA_RULE = '──────────────';
+export const WA_RULE_STRONG = '━━━━━━━━━━━━━━';
+
+/**
+ * Formats a clean key-value block with subtle hairline bottom borders between rows.
+ */
+export function waBorderedRows(rows: Array<[string, string]>, useCodeValue = false): string {
+  const cleanRows = rows.filter(([k, v]) => Boolean(k?.trim()) && Boolean(v?.trim()));
+  return cleanRows
+    .map(([label, value]) => {
+      const formattedVal = useCodeValue ? `\`${value.trim()}\`` : value.trim();
+      return `*${label.trim()}*  ·  ${formattedVal}`;
+    })
+    .join(`\n${WA_RULE}\n`);
+}
+
+/**
+ * Formats a clean native WhatsApp blockquote callout (`> line`).
+ */
+export function waCallout(text: string): string {
+  return String(text || '')
+    .trim()
+    .split('\n')
+    .map((line) => `> ${line.trim()}`)
+    .join('\n');
+}
+
+/**
+ * Joins major card sections with a crisp horizontal border rule.
+ */
+export function waCardSections(sections: Array<string | undefined | null | false>): string {
+  return sections
+    .map((s) => (typeof s === 'string' ? s.trim() : ''))
+    .filter(Boolean)
+    .join(`\n${WA_RULE}\n`);
+}
+
+/**
+ * Strips excessive decorative emojis from LLM/agent outputs while preserving
+ * clean structural markers (checkmarks, bullets, arrows, dots).
+ */
+function toneDownDecorativeEmojis(text: string): string {
+  return text
+    .replace(
+      /[\u{1F300}-\u{1F9FF}\u{1FA70}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]\uFE0F?/gu,
+      (match) => {
+        if (match.startsWith('✅') || match.startsWith('✓')) return '✓';
+        if (match.startsWith('⚠')) return '!';
+        return '';
+      },
+    )
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/^ +/gm, (m) => (m.length <= 2 ? '' : m));
+}
+
+/**
+ * Converts Markdown pipe tables into crisp bordered WhatsApp key-value rows
+ * so tabular data never renders as broken pipes on mobile.
+ */
+function convertMarkdownTables(text: string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i] || '';
+    const next = lines[i + 1] || '';
+    const isTableHeader =
+      line.includes('|') &&
+      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(next);
+
+    if (isTableHeader) {
+      const headers = line
+        .split('|')
+        .map((c) => c.replace(/\*\*/g, '').trim())
+        .filter(Boolean);
+      i += 2; // skip header + separator
+      while (i < lines.length && (lines[i] || '').includes('|')) {
+        const cols = (lines[i] || '')
+          .split('|')
+          .map((c) => c.trim())
+          .filter(Boolean);
+        if (cols.length > 0) {
+          if (headers.length >= 2 && cols.length >= 2) {
+            const pairs = cols
+              .map((val, idx) => (headers[idx] ? `*${headers[idx]}:* ${val}` : val))
+              .join('  ·  ');
+            out.push(`▸ ${pairs}`);
+          } else {
+            out.push(`▸ ${cols.join('  ·  ')}`);
+          }
+        }
+        i += 1;
+      }
+      out.push(WA_RULE);
+      continue;
+    }
+
+    out.push(line);
+    i += 1;
+  }
+
+  return out.join('\n');
+}
 
 export function formatForWhatsApp(rawMarkdown: string): string {
   if (!rawMarkdown) return '';
@@ -13,9 +119,12 @@ export function formatForWhatsApp(rawMarkdown: string): string {
 
   // Remove internal system markers / thinking blocks if any slipped through
   text = text.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '').trim();
-  text = text.replace(/\[(?:DRAFT_PITCH_DECK|DRAFT_BUSINESS_PLAN|UPDATE_INVESTOR_DOCUMENTS|INTERVIEW_FIRST|DRAFT_SOP|DRAFT_ACADEMIC_CV|DRAFT_RELOCATION_DOSSIER|DRAFT_CV|DO_NOT_DRAFT_NEW_DOCUMENT)\]/gi, '');
+  text = text.replace(
+    /\[(?:REDESIGN_WITH_AI|DRAFT_PITCH_DECK|DRAFT_BUSINESS_PLAN|UPDATE_INVESTOR_DOCUMENTS|INTERVIEW_FIRST|DRAFT_SOP|DRAFT_ACADEMIC_CV|DRAFT_RELOCATION_DOSSIER|DRAFT_CV|DO_NOT_DRAFT_NEW_DOCUMENT)\]/gi,
+    '',
+  );
 
-  // Convert Markdown links [Label](https://url) -> Label: https://url (or just URL if label == URL)
+  // Convert Markdown links [Label](https://url) -> Label: https://url
   text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label: string, url: string) => {
     const cleanLabel = label.trim();
     if (!cleanLabel || cleanLabel === url) return url;
@@ -33,22 +142,35 @@ export function formatForWhatsApp(rawMarkdown: string): string {
     (_m, relPath: string) => `${webBase}${relPath}`,
   );
 
-  // Convert Markdown headings (# Heading) -> *HEADING*
+  // Convert Markdown pipe tables before heading/bullet transforms
+  text = convertMarkdownTables(text);
+
+  // Convert Markdown headings (# Heading) -> crisp bordered section title
   text = text.replace(/^#{1,6}\s+(.+)$/gm, (_m, heading: string) => {
     const cleaned = heading.replace(/\*\*/g, '').trim();
-    return `*${cleaned}*`;
+    return `*${cleaned}*\n${WA_RULE}`;
   });
 
   // Convert **bold** -> *bold* (WhatsApp native bold)
   text = text.replace(/\*\*([^*]+)\*\*/g, '*$1*');
 
-  // Clean horizontal rules (--- or ***) into subtle divider
-  text = text.replace(/^\s*(?:[-*_]){3,}\s*$/gm, '──────────────');
+  // Clean horizontal rules (--- or ***) into hairline divider
+  text = text.replace(/^\s*(?:[-*_]){3,}\s*$/gm, WA_RULE);
 
-  // Convert Markdown bullet `- ` at line start to clean `• `
+  // Convert Markdown bullets `- ` at line start to clean `• `
   text = text.replace(/^\s*[-*]\s+/gm, '• ');
 
-  // Collapse 3+ consecutive blank lines
+  // Replace web-only phrasing inside agent responses cleanly
+  text = text.replace(
+    /\bclick\s+\*?Approve\s*(?:&|and)\s*Submit\*?/gi,
+    'tap *Select Submissions* below',
+  );
+
+  // Remove decorative emoji overload while preserving crisp symbols
+  text = toneDownDecorativeEmojis(text);
+
+  // Collapse duplicate adjacent rules and 3+ blank lines
+  text = text.replace(new RegExp(`(?:${WA_RULE}\\n){2,}`, 'g'), `${WA_RULE}\n`);
   text = text.replace(/\n{3,}/g, '\n\n').trim();
 
   return text;

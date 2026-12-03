@@ -318,7 +318,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           customerId: custResolved.customer.id,
           repository: deps.repository,
           headerTitle: 'Nexora AI Account Linked',
-          headline: '✅ *Nexora AI Account Linked!*',
+          headline: '*Nexora AI Account Linked*',
         });
         await deps.whatsappService.sendInteractive(
           `${res.identity.phoneDigits}@s.whatsapp.net`,

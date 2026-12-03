@@ -199,8 +199,17 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         : '';
 
     const uploadedCvDoc = supportingDocs.find((d) => d.docType === 'CV');
+    const requestedAiRedesign =
+      /\[(?:REDESIGN_WITH_AI|DRAFT_CV|DRAFT_RELOCATION_DOSSIER|DRAFT_SOP|DRAFT_ACADEMIC_CV|DRAFT_PITCH_DECK|DRAFT_BUSINESS_PLAN|UPDATE_INVESTOR_DOCUMENTS)\]/i.test(
+        context.userMessage || '',
+      ) ||
+      /\b(?:redesign|rebuild|revamp|overhaul|upgrade|rewrite|recreate|polish|tailor|create\s+(?:a\s+)?new|draft\s+(?:a\s+)?new)\b[^\n]{0,45}\b(?:cv|resume|dossier|statement\s+of\s+purpose|sop|motivation\s+letter|pitch\s+deck|business\s+plan|document|pdf)\b/i.test(
+        context.userMessage || '',
+      );
     const cvRuleBlock = uploadedCvDoc
-      ? `USER ALREADY UPLOADED OWN CV (${uploadedCvDoc.fileName}): DO NOT draft, rewrite, or generate a new CV! Use their uploaded CV as-is.`
+      ? requestedAiRedesign
+        ? `USER EXPLICITLY REQUESTED AN AI REDESIGN OF THEIR SAVED DOCUMENT (${uploadedCvDoc.fileName}): Keep every real employer, role, date, metric, and qualification 100% factual (never fabricate), elevate layout/clarity/ATS keyword alignment, and output the COMPLETE publication-grade Markdown deliverable (${domainGuide.template}) so Nexora compiles their newly redesigned PDF!`
+        : `USER ALREADY UPLOADED OWN CV (${uploadedCvDoc.fileName}): DO NOT draft, rewrite, or generate a new CV unless the user explicitly asks to redesign or tailor it. Use their uploaded CV as-is.`
       : '';
 
     return [
@@ -226,8 +235,13 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
   protected needsReviewBeforeSubmit(userMessage: string, context?: AgentExecutionContext): boolean {
     const lower = (userMessage || '').toLowerCase();
 
-    // 0. Explicit document draft / update commands ALWAYS stay in review mode (never dispatch to investors/employers)
+    // 0. Explicit document draft / redesign / update commands ALWAYS stay in review mode (never dispatch to investors/employers)
     if (
+      lower.includes('[redesign_with_ai]') ||
+      lower.includes('[draft_cv]') ||
+      lower.includes('[draft_relocation_dossier]') ||
+      lower.includes('[draft_sop]') ||
+      lower.includes('[draft_academic_cv]') ||
       lower.includes('[update_investor_documents]') ||
       lower.includes('[draft_pitch_deck]') ||
       lower.includes('[draft_business_plan]')
@@ -797,7 +811,10 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
           /\[attached/i.test(context.userMessage) ||
           (context.conversationContext || []).some((m) => m.role === 'user' && /\.pdf\b|\[attached/i.test(m.content)));
       const explicitlyRequestedNewDoc =
-        /\b(?:create|draft|rewrite|generate|make)\s+(?:a\s+|me\s+a\s+)?(?:new\s+)?(?:cv|resume|pitch\s+deck|motivation\s+letter|dossier|document|pdf)\b/i.test(
+        /\[(?:REDESIGN_WITH_AI|DRAFT_CV|DRAFT_RELOCATION_DOSSIER|DRAFT_SOP|DRAFT_ACADEMIC_CV|DRAFT_PITCH_DECK|DRAFT_BUSINESS_PLAN|UPDATE_INVESTOR_DOCUMENTS)\]/i.test(
+          context.userMessage || '',
+        ) ||
+        /\b(?:create|draft|rewrite|redesign|rebuild|revamp|upgrade|overhaul|polish|tailor|generate|make)\s+(?:a\s+|me\s+a\s+|my\s+)?(?:new\s+|redesigned\s+|upgraded\s+|tailored\s+|modern\s+)?(?:cv|resume|pitch\s+deck|business\s+plan|motivation\s+letter|statement\s+of\s+purpose|sop|relocation\s+dossier|dossier|document|pdf)\b/i.test(
           context.userMessage,
         );
 
