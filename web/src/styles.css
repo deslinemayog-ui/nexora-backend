@@ -181,6 +181,10 @@ body {
 .gpt-sidebar {
   width: 260px;
   min-width: 260px;
+  height: 100%;
+  max-height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
   background-color: var(--bg-sidebar);
   display: flex;
   flex-direction: column;
@@ -199,6 +203,19 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.sidebar-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 12px;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
 }
 
 .brand-toggle-btn {
@@ -238,6 +255,7 @@ body {
 .sidebar-action-btn {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 10px;
   padding: 8px 14px;
   margin: 2px 10px;
@@ -265,13 +283,13 @@ body {
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.5px;
+  flex-shrink: 0;
 }
 
 .sidebar-recents {
-  flex: 1;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   padding: 2px 0;
 }
 
@@ -279,6 +297,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   padding: 7px 14px 7px 40px;
   margin: 1px 10px;
   border-radius: 8px;
@@ -320,6 +339,7 @@ body {
   padding: 10px 12px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-sidebar);
+  flex-shrink: 0;
 }
 .user-pill {
   display: flex;

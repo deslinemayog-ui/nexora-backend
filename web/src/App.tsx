@@ -3679,17 +3679,19 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* New Task Button */}
-        <button
-          onClick={() => {
-            setActiveMainView('chat');
-            handleNewConversation();
-          }}
-          className="sidebar-action-btn mt-2 font-bold"
-        >
-          <Plus className="w-4 h-4 text-slate-300" />
-          <span>New task</span>
-        </button>
+        {/* Scrollable Sidebar Body (Nav items + Previous tasks scroll smoothly together) */}
+        <div className="sidebar-scroll-body">
+          {/* New Task Button */}
+          <button
+            onClick={() => {
+              setActiveMainView('chat');
+              handleNewConversation();
+            }}
+            className="sidebar-action-btn mt-2 font-bold"
+          >
+            <Plus className="w-4 h-4 text-slate-300" />
+            <span>New task</span>
+          </button>
 
         {/* Assignments, Interviews & Company Dashboard */}
         <div className="flex flex-col mt-1 gap-0.5">
@@ -4043,9 +4045,8 @@ export const App: React.FC = () => {
               )}
             </div>
           </>
-        ) : (
-          <div style={{ flex: 1 }} />
-        )}
+        ) : null}
+        </div>
 
         {/* Sidebar Footer / User Profile */}
         <div className="sidebar-user-footer">
