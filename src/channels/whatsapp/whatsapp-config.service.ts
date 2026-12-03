@@ -20,8 +20,8 @@ let cachedConfig: { config: WhatsAppRuntimeConfig; fetchedAt: number } | null = 
 function buildFallbackConfig(): WhatsAppRuntimeConfig {
   return {
     whatsAppInDev: process.env.WHATSAPP_IN_DEV === 'true',
-    livePhoneNumberId: (process.env.META_WHATSAPP_PHONE_NUMBER_ID || '1508433429015175').trim(),
-    liveBusinessNumber: (process.env.WHATSAPP_BUSINESS_NUMBER || '+15558822110').trim(),
+    livePhoneNumberId: (process.env.META_WHATSAPP_PHONE_NUMBER_ID || '1392027207338135').trim(),
+    liveBusinessNumber: (process.env.WHATSAPP_BUSINESS_NUMBER || '+27105102699').trim(),
     devPhoneNumberId: (process.env.META_WHATSAPP_DEV_PHONE_NUMBER_ID || '1438809645986960').trim(),
     devBusinessNumber: (process.env.WHATSAPP_DEV_BUSINESS_NUMBER || '+15551453975').trim(),
     devAllowedPhones: (process.env.WHATSAPP_DEV_ALLOWED_PHONES || '27658016132')
