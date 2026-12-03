@@ -15,6 +15,7 @@ import {
   GraduationCap,
   Lock,
   Mail,
+  MessageCircle,
   Mic,
   Plane,
   Radio,
@@ -31,6 +32,8 @@ import { loadOrSeedFirestoreAgents } from '../firebase';
 
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL || '';
+const NEXORA_WHATSAPP_NUMBER_DISPLAY = '+27 10 510 2699';
+const NEXORA_WHATSAPP_WA_ME = 'https://wa.me/27105102699?text=Hi';
 
 interface LandingPageProps {
   onNavigate: (path: string) => void;
@@ -188,6 +191,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </a>
             <a href="#agents" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
               Agents
+            </a>
+            <a href="#whatsapp" style={{ color: '#34d399', textDecoration: 'none', fontWeight: 700 }}>
+              WhatsApp
             </a>
             <a
               href="/projects"
@@ -399,6 +405,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               >
                 <Video className="w-4 h-4 text-violet-300" />
                 <span>Get an AI Agent ({fmtHourly(livePricing.hireAgentHourlyRateUsd)})</span>
+              </a>
+              <a
+                href={NEXORA_WHATSAPP_WA_ME}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '13px 22px',
+                  borderRadius: '12px',
+                  background: 'rgba(16, 185, 129, 0.12)',
+                  border: '1px solid rgba(52, 211, 153, 0.42)',
+                  color: '#6ee7b7',
+                  textDecoration: 'none',
+                  fontWeight: 700,
+                  fontSize: '14px',
+                }}
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>Chat on WhatsApp</span>
               </a>
             </div>
 
@@ -1425,6 +1452,395 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           </div>
         </section>
 
+        {/* ==================== 5B. NEXORA AI ON WHATSAPP ==================== */}
+        <section id="whatsapp" style={{ maxWidth: '1200px', margin: '0 auto', padding: '24px 20px 64px' }}>
+          <div
+            style={{
+              borderRadius: '24px',
+              padding: 'clamp(24px, 4vw, 44px)',
+              background:
+                'linear-gradient(145deg, rgba(6, 78, 59, 0.28) 0%, rgba(15, 23, 34, 0.94) 48%, rgba(14, 165, 233, 0.12) 100%)',
+              border: '1px solid rgba(16, 185, 129, 0.34)',
+              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.48)',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))',
+              gap: '36px',
+              alignItems: 'center',
+            }}
+          >
+            {/* Left: Feature Overview & CTAs */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  alignSelf: 'flex-start',
+                  padding: '6px 14px',
+                  borderRadius: '999px',
+                  background: 'rgba(16, 185, 129, 0.14)',
+                  border: '1px solid rgba(52, 211, 153, 0.38)',
+                  color: '#6ee7b7',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  letterSpacing: '0.04em',
+                  textTransform: 'uppercase',
+                }}
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>LIVE ON OFFICIAL WHATSAPP • {NEXORA_WHATSAPP_NUMBER_DISPLAY}</span>
+              </div>
+
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: 'clamp(24px, 3.2vw, 34px)',
+                  fontWeight: 800,
+                  lineHeight: 1.15,
+                  color: '#ffffff',
+                  letterSpacing: '-0.5px',
+                }}
+              >
+                Interact with Nexora AI Directly on{' '}
+                <span style={{ color: '#34d399' }}>WhatsApp</span>
+              </h2>
+
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: '14.5px',
+                  lineHeight: 1.68,
+                  color: '#cbd5e1',
+                }}
+              >
+                Prefer chatting on your phone? Message our verified company number{' '}
+                <strong style={{ color: '#ffffff' }}>{NEXORA_WHATSAPP_NUMBER_DISPLAY}</strong> to access all 5
+                autonomous AI agents with interactive dropdown menus, voice notes, CV &amp; photo uploads,
+                direct PDF delivery, and full real-time sync with your Web account.
+              </p>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                  gap: '12px',
+                  marginTop: '4px',
+                }}
+              >
+                {[
+                  {
+                    title: 'All 5 AI Agents via Dropdown',
+                    desc: 'Jobs, Visas, Investor Pitch Studio, Scholarships & AI Video Meetings from one clean WhatsApp menu.',
+                  },
+                  {
+                    title: 'Reuse or Redesign CVs with AI',
+                    desc: 'Access saved Web CVs & documents, redesign them with AI, receive PDFs in chat, and pick exact submission counts.',
+                  },
+                  {
+                    title: 'Full Account & Task History',
+                    desc: 'Log in once to bring over your saved documents, read previous task messages, continue sessions & share one wallet.',
+                  },
+                  {
+                    title: 'Voice Notes, Investor Grill & Top-Up',
+                    desc: 'Send voice notes, stress-test pitches with 3 AI VC Partners, toggle Morning Autopilot & top up via Paystack.',
+                  },
+                ].map((item, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      padding: '14px 16px',
+                      borderRadius: '14px',
+                      background: 'rgba(11, 20, 26, 0.72)',
+                      border: '1px solid rgba(255, 255, 255, 0.08)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '7px',
+                        fontSize: '13px',
+                        fontWeight: 700,
+                        color: '#ffffff',
+                      }}
+                    >
+                      <CheckCircle2 className="w-4 h-4" style={{ color: '#34d399', flexShrink: 0 }} />
+                      <span>{item.title}</span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: '12px', lineHeight: 1.55, color: '#94a3b8' }}>
+                      {item.desc}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', marginTop: '6px' }}>
+                <a
+                  href={NEXORA_WHATSAPP_WA_ME}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '9px',
+                    padding: '13px 24px',
+                    borderRadius: '12px',
+                    background: 'linear-gradient(135deg, #005c4b 0%, #10b981 100%)',
+                    color: '#ffffff',
+                    textDecoration: 'none',
+                    fontWeight: 700,
+                    fontSize: '14px',
+                    boxShadow: '0 10px 28px rgba(16, 185, 129, 0.34)',
+                  }}
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Start on WhatsApp ({NEXORA_WHATSAPP_NUMBER_DISPLAY})</span>
+                  <ArrowRight className="w-4 h-4" />
+                </a>
+                <a
+                  href="/app"
+                  onClick={(e) => linkClick(e, '/app')}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '13px 20px',
+                    borderRadius: '12px',
+                    background: 'rgba(255, 255, 255, 0.06)',
+                    border: '1px solid rgba(255, 255, 255, 0.16)',
+                    color: '#e2e8f0',
+                    textDecoration: 'none',
+                    fontWeight: 700,
+                    fontSize: '13.5px',
+                  }}
+                >
+                  <span>Link Existing Web Account</span>
+                </a>
+              </div>
+            </div>
+
+            {/* Right: Sleek Official WhatsApp Chat Preview */}
+            <div
+              style={{
+                borderRadius: '22px',
+                background: '#0b141a',
+                border: '1px solid rgba(52, 211, 153, 0.3)',
+                boxShadow: '0 22px 54px rgba(0, 0, 0, 0.55)',
+                overflow: 'hidden',
+                display: 'flex',
+                flexDirection: 'column',
+              }}
+            >
+              {/* WhatsApp Header */}
+              <div
+                style={{
+                  padding: '14px 18px',
+                  background: '#16222a',
+                  borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '11px' }}>
+                  <div
+                    style={{
+                      width: '38px',
+                      height: '38px',
+                      borderRadius: '50%',
+                      background: 'rgba(16, 185, 129, 0.15)',
+                      border: '1px solid rgba(52, 211, 153, 0.45)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <NexoraIcon size={22} />
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        fontSize: '13.5px',
+                        fontWeight: 700,
+                        color: '#ffffff',
+                      }}
+                    >
+                      <span>Nexora AI</span>
+                      <ShieldCheck className="w-3.5 h-3.5" style={{ color: '#34d399' }} />
+                    </div>
+                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>
+                      {NEXORA_WHATSAPP_NUMBER_DISPLAY} • Official Business Account
+                    </span>
+                  </div>
+                </div>
+                <span
+                  style={{
+                    fontSize: '10.5px',
+                    fontWeight: 700,
+                    padding: '3px 9px',
+                    borderRadius: '6px',
+                    background: 'rgba(16, 185, 129, 0.16)',
+                    border: '1px solid rgba(52, 211, 153, 0.35)',
+                    color: '#6ee7b7',
+                    flexShrink: 0,
+                  }}
+                >
+                  LIVE
+                </span>
+              </div>
+
+              {/* Chat Bubbles */}
+              <div
+                style={{
+                  padding: '18px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                  background:
+                    'radial-gradient(circle at 85% 15%, rgba(16, 185, 129, 0.08), transparent 55%), #0b141a',
+                }}
+              >
+                {/* User Bubble */}
+                <div
+                  style={{
+                    alignSelf: 'flex-end',
+                    background: '#005c4b',
+                    color: '#e9edef',
+                    padding: '9px 14px',
+                    borderRadius: '14px 14px 4px 14px',
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    maxWidth: '75%',
+                  }}
+                >
+                  Hi
+                </div>
+
+                {/* Nexora Interactive Card Bubble */}
+                <div
+                  style={{
+                    alignSelf: 'flex-start',
+                    width: '100%',
+                    maxWidth: '94%',
+                    background: '#16222a',
+                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                    borderRadius: '4px 14px 14px 14px',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 800, color: '#ffffff' }}>
+                      Nexora AI Workforce
+                    </div>
+                    <div
+                      style={{
+                        borderLeft: '3px solid #34d399',
+                        paddingLeft: '10px',
+                        fontSize: '12px',
+                        lineHeight: 1.5,
+                        color: '#cbd5e1',
+                      }}
+                    >
+                      We build your documents and apply autonomously across jobs, visas, investors,
+                      scholarships, and live AI video meetings.
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+                      {[
+                        ['Account', 'Synced with Web'],
+                        ['Wallet', '$5.00 Free Starter Credit'],
+                        ['Workspace', 'CVs, Docs & Past Tasks'],
+                      ].map(([k, v], i) => (
+                        <div
+                          key={i}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            paddingTop: '6px',
+                            borderTop: '1px solid rgba(255, 255, 255, 0.07)',
+                          }}
+                        >
+                          <span style={{ color: '#94a3b8', fontWeight: 600 }}>{k}</span>
+                          <span style={{ color: '#e2e8f0', fontWeight: 700 }}>{v}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Interactive List Button Bar */}
+                  <a
+                    href={NEXORA_WHATSAPP_WA_ME}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '8px',
+                      padding: '11px 14px',
+                      borderTop: '1px solid rgba(255, 255, 255, 0.09)',
+                      background: 'rgba(16, 185, 129, 0.09)',
+                      color: '#34d399',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      textDecoration: 'none',
+                    }}
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Open Nexora Menu</span>
+                  </a>
+                </div>
+
+                {/* Dropdown Preview Strip */}
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: '12px',
+                    background: 'rgba(255, 255, 255, 0.03)',
+                    border: '1px solid rgba(255, 255, 255, 0.07)',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '6px',
+                  }}
+                >
+                  {[
+                    'AI Job Agent',
+                    'Visa & Relocation',
+                    'Investor Studio',
+                    'Scholarships',
+                    'AI Video Agent',
+                    'My CVs & Docs',
+                    'My Tasks',
+                  ].map((pill) => (
+                    <span
+                      key={pill}
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        padding: '4px 9px',
+                        borderRadius: '6px',
+                        background: 'rgba(148, 163, 184, 0.1)',
+                        color: '#cbd5e1',
+                      }}
+                    >
+                      {pill}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         {/* ==================== 6. INTERACTIVE FAQ ==================== */}
         <section id="faq" style={{ maxWidth: '880px', margin: '0 auto', padding: '40px 20px 64px' }}>
           <h2 style={{ fontSize: '26px', fontWeight: 800, color: '#ffffff', textAlign: 'center', marginBottom: '26px' }}>
@@ -1432,6 +1848,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           </h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {[
+              {
+                q: 'Can I use Nexora AI directly on WhatsApp without opening a browser?',
+                a: `Yes! Message our official verified WhatsApp Business number ${NEXORA_WHATSAPP_NUMBER_DISPLAY} and reply "Hi" to open the interactive Nexora dropdown menu. You can run all 5 AI Agents (Jobs, Visas, Investor Pitch Studio, Scholarships, and AI Video Meeting Agents), send voice notes or CV photos, redesign your saved documents with AI, pick exact submission quantities, read previous tasks, and top up via Paystack — all synced in real time with your Web account. Proctored assessments, live webcam interviews, and employer tools remain in the Web Workspace.`,
+              },
               {
                 q: 'How do Interactive AI Pitch Rooms & AI CEO Video Twins protect my startup and credits?',
                 a: 'Only the project owner configures the AI CEO Twin inside Investor Readiness & Pitch Studio — previewing photorealistic Tavus faces & voices, choosing their preferred avatar, and setting a strict per-investor minute cap (1–30 min). Live video calls automatically end when the timer expires OR the moment the AI detects the conversation has finished. Meanwhile, your full Business Plan and financial sliders stay locked behind a 1-click Mutual NDA with a per-VC access kill-switch.',
@@ -1573,6 +1993,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               >
                 <span>Open Candidate App</span>
               </a>
+              <a
+                href={NEXORA_WHATSAPP_WA_ME}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '13px 22px',
+                  borderRadius: '12px',
+                  background: 'rgba(16, 185, 129, 0.16)',
+                  border: '1px solid rgba(52, 211, 153, 0.45)',
+                  color: '#6ee7b7',
+                  textDecoration: 'none',
+                  fontWeight: 700,
+                  fontSize: '14px',
+                }}
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>Chat on WhatsApp</span>
+              </a>
             </div>
           </div>
         </section>
@@ -1612,6 +2053,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </div>
 
             <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
+              <a
+                href={NEXORA_WHATSAPP_WA_ME}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: '#34d399', textDecoration: 'none', fontWeight: 700 }}
+              >
+                WhatsApp ({NEXORA_WHATSAPP_NUMBER_DISPLAY})
+              </a>
               <a href="/projects" onClick={(e) => linkClick(e, '/projects')} style={{ color: '#6ee7b7', textDecoration: 'none', fontWeight: 600 }}>
                 Projects &amp; Pitch Rooms
               </a>
