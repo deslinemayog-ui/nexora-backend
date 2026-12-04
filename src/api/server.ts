@@ -39,6 +39,7 @@ import {
   type ReviewableTargetPromptItem,
 } from '../tools/autonomous-worker.service';
 import { documentGeneratorService } from '../tools/document-generator.service';
+import { generateStructuredBusinessPlanWithAI } from '../tools/investor-documents.service';
 import pdfParse from 'pdf-parse';
 import { imapMonitorService } from '../tools/imap-monitor.service';
 import { autopilotService } from '../tools/autopilot.service';
@@ -1619,20 +1620,29 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
 
   app.post('/api/v1/documents/generate-plan', async (request) => {
     const body = GeneratePlanSchema.parse(request.body ?? {});
-    const result = await documentGeneratorService.generateBusinessPlanPdf({
-      companyName: body.companyName,
-      documentTitle: body.documentTitle,
-      subtitle: body.subtitle,
-      founderName: body.founderName,
-      founderEmail: body.founderEmail,
-      founderPhone: body.founderPhone,
-      websiteUrl: body.websiteUrl,
-      location: body.location,
-      industry: body.industry,
-      targetRaise: body.targetRaise,
-      targetPages: body.targetPages,
-      recipientEmail: body.recipientEmail,
-    });
+    const bpOpts = await generateStructuredBusinessPlanWithAI(
+      {
+        companyName: body.companyName,
+        founderName: body.founderName,
+        founderEmail: body.founderEmail,
+        founderPhone: body.founderPhone,
+        websiteUrl: body.websiteUrl,
+        targetRegion: body.location || 'Global',
+        industry: body.industry || 'Technology & AI',
+        targetRaise: body.targetRaise || '$250,000',
+        targetPages: body.targetPages,
+      },
+      'web_doc_studio',
+    );
+    if (body.documentTitle) bpOpts.documentTitle = body.documentTitle;
+    if (body.subtitle) bpOpts.subtitle = body.subtitle;
+    if (body.recipientEmail) {
+      bpOpts.recipientEmail = body.recipientEmail;
+      bpOpts.skipAutoEmail = false;
+    } else {
+      bpOpts.skipAutoEmail = true;
+    }
+    const result = await documentGeneratorService.generateBusinessPlanPdf(bpOpts);
     return {
       ok: true,
       data: result,

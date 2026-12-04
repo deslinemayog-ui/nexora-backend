@@ -363,7 +363,7 @@ function buildFallbackPitchDeck(ctx: StartupContextInput): PitchDeckOptions {
   };
 }
 
-function buildFallbackBusinessPlan(ctx: StartupContextInput): BusinessPlanOptions {
+export function buildFallbackBusinessPlan(ctx: StartupContextInput): BusinessPlanOptions {
   const company = ctx.companyName;
   const sector = ctx.industry || 'Technology';
   const stage = ctx.fundingStage || 'Pre-Seed / Seed';
@@ -654,6 +654,7 @@ INSTRUCTIONS:
     prompt,
     customerId,
     'You are a top-tier venture capital pitch deck strategist (Sequoia / YC style) known for pairing unforgettable emotional human storytelling with disciplined institutional rigor. Output ONLY valid JSON matching the exact schema requested. Never include markdown fences or prose.',
+    65000,
   );
 
   if (ai && Array.isArray(ai.slides) && ai.slides.length >= 6) {
@@ -788,63 +789,77 @@ INSTRUCTIONS:
     prompt,
     customerId,
     'You are a senior venture strategy partner writing an institutional-grade Business Plan that blends genuine human emotion and founder conviction with rigorous market and financial depth. Output ONLY valid JSON matching the exact schema requested. Never include markdown fences or prose.',
+    65000,
   );
 
   if (ai && Array.isArray(ai.sections) && ai.sections.length >= 4) {
-    const sections: DocumentSection[] = ai.sections.slice(0, 24).map((s: any, idx: number) => ({
-      title: String(s?.title || `${idx + 1}. Strategic Overview`),
-      subheading: s?.subheading ? String(s.subheading) : undefined,
-      content: String(s?.content || ''),
-      bulletPoints: Array.isArray(s?.bulletPoints)
-        ? s.bulletPoints.map(String).filter(Boolean).slice(0, 8)
-        : undefined,
-      metricsGrid: Array.isArray(s?.metricsGrid)
-        ? s.metricsGrid
-            .filter((m: any) => m?.label && m?.value)
-            .slice(0, 4)
-            .map((m: any) => ({
-              label: String(m.label),
-              value: String(m.value),
-              change: m.change ? String(m.change) : undefined,
-            }))
-        : undefined,
-      tableData:
-        s?.tableData && Array.isArray(s.tableData.headers) && Array.isArray(s.tableData.rows)
-          ? {
-              headers: s.tableData.headers.map(String).slice(0, 6),
-              rows: s.tableData.rows
-                .filter((r: any) => Array.isArray(r))
-                .slice(0, 8)
-                .map((r: any[]) => r.map(String).slice(0, 6)),
-            }
-          : undefined,
-      calloutBox:
-        s?.calloutBox && s.calloutBox.title && s.calloutBox.text
-          ? {
-              title: String(s.calloutBox.title),
-              text: String(s.calloutBox.text),
-              type: 'highlight',
-            }
-          : undefined,
-    }));
+    const filteredRaw = ai.sections.filter(
+      (s: any) =>
+        !/^(?:\d+\.\s*)?(?:cover\s+page|table\s+of\s+contents)\s*$/i.test(
+          String(s?.title || '').trim(),
+        ),
+    );
+    if (filteredRaw.length >= 4) {
+      const sections: DocumentSection[] = filteredRaw.slice(0, 24).map((s: any, idx: number) => {
+        const cleanTitle = String(s?.title || '')
+          .replace(/^\d+\.\s*/, '')
+          .trim();
+        return {
+          title: cleanTitle ? `${idx + 1}. ${cleanTitle}` : `${idx + 1}. Strategic Overview`,
+          subheading: s?.subheading ? String(s.subheading) : undefined,
+          content: String(s?.content || ''),
+          bulletPoints: Array.isArray(s?.bulletPoints)
+            ? s.bulletPoints.map(String).filter(Boolean).slice(0, 8)
+            : undefined,
+          metricsGrid: Array.isArray(s?.metricsGrid)
+            ? s.metricsGrid
+                .filter((m: any) => m?.label && m?.value)
+                .slice(0, 4)
+                .map((m: any) => ({
+                  label: String(m.label),
+                  value: String(m.value),
+                  change: m.change ? String(m.change) : undefined,
+                }))
+            : undefined,
+          tableData:
+            s?.tableData && Array.isArray(s.tableData.headers) && Array.isArray(s.tableData.rows)
+              ? {
+                  headers: s.tableData.headers.map(String).slice(0, 6),
+                  rows: s.tableData.rows
+                    .filter((r: any) => Array.isArray(r))
+                    .slice(0, 8)
+                    .map((r: any[]) => r.map(String).slice(0, 6)),
+                }
+              : undefined,
+          calloutBox:
+            s?.calloutBox && s.calloutBox.title && s.calloutBox.text
+              ? {
+                  title: String(s.calloutBox.title),
+                  text: String(s.calloutBox.text),
+                  type: 'highlight',
+                }
+              : undefined,
+        };
+      });
 
-    return {
-      companyName: ctx.companyName,
-      documentTitle: String(ai.documentTitle || `${ctx.companyName} — Comprehensive Business Plan`),
-      subtitle: String(
-        ai.subtitle || `${ctx.fundingStage || 'Seed'} Investment & Operational Strategy (${ctx.industry || 'Tech'})`,
-      ),
-      founderName: ctx.founderName,
-      founderEmail: ctx.founderEmail,
-      founderPhone: ctx.founderPhone,
-      websiteUrl: ctx.websiteUrl,
-      location: ctx.targetRegion || 'Global',
-      industry: ctx.industry || 'Technology',
-      targetRaise: ctx.targetRaise || '$250,000',
-      targetPages: Math.max(desiredPages, sections.length + 2),
-      customSections: sections,
-      skipAutoEmail: true,
-    };
+      return {
+        companyName: ctx.companyName,
+        documentTitle: String(ai.documentTitle || `${ctx.companyName} — Comprehensive Business Plan`),
+        subtitle: String(
+          ai.subtitle || `${ctx.fundingStage || 'Seed'} Investment & Operational Strategy (${ctx.industry || 'Tech'})`,
+        ),
+        founderName: ctx.founderName,
+        founderEmail: ctx.founderEmail,
+        founderPhone: ctx.founderPhone,
+        websiteUrl: ctx.websiteUrl,
+        location: ctx.targetRegion || 'Global',
+        industry: ctx.industry || 'Technology',
+        targetRaise: ctx.targetRaise || '$250,000',
+        targetPages: Math.max(desiredPages, sections.length + 2),
+        customSections: sections,
+        skipAutoEmail: true,
+      };
+    }
   }
 
   return buildFallbackBusinessPlan(ctx);

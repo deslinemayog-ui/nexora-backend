@@ -86,6 +86,47 @@ export class IntentDetector {
       };
     }
 
+    // 2b. High-priority uploaded CV guard:
+    // Words inside a candidate's CV (e.g. "Business Development", "University", "Investor Relations")
+    // MUST NEVER hijack a CV upload into BUSINESS_AGENT / EDUCATION_AGENT / INVESTOR_AGENT unless
+    // the user's own message prefix explicitly asks for business registration, investors, or scholarships.
+    const cvMarkerIdx = text.search(/\[Attached\s+CV:/i);
+    const isCvUploadPayload = Boolean(options.hasUploadedCv) || cvMarkerIdx >= 0;
+    if (isCvUploadPayload) {
+      const userPrefixLower = (
+        cvMarkerIdx >= 0 ? text.slice(0, cvMarkerIdx) : text.split('\n')[0] || ''
+      )
+        .trim()
+        .toLowerCase();
+      const explicitNonJobIntentInPrefix =
+        /\b(?:investor(?:s)?|pitch\s+deck|fundraising|vc\s+firms?|scholarship(?:s)?|tuition|visa|relocat(?:e|ion)|register\s+a\s+business|business\s+registration|business\s+plan)\b/i.test(
+          userPrefixLower,
+        );
+      if (!explicitNonJobIntentInPrefix) {
+        const cleanCountry = targetCountry?.trim() || 'Target Market';
+        if (options.activeProjectAgent === AgentType.VISA_AGENT) {
+          return {
+            category: 'IMMIGRATION_AND_VISA',
+            specialistAgent: AgentType.VISA_AGENT,
+            isMultiStepProject: true,
+            suggestedProjectTitle: `Relocation & Visa Pathway to ${cleanCountry}`,
+            targetCountry: cleanCountry,
+            confidence: 0.98,
+          };
+        }
+        return {
+          category: 'JOB_SEARCH_AND_APPLICATION',
+          specialistAgent: AgentType.JOB_AGENT,
+          isMultiStepProject: true,
+          suggestedProjectTitle: targetCountry
+            ? `Find Employment in ${cleanCountry}`
+            : 'Job Search & Application Campaign',
+          targetCountry: cleanCountry,
+          confidence: 0.98,
+        };
+      }
+    }
+
     // 3. Education & Scholarships (check before general job/visa keywords,
     //    EXCEPT when already in an active JOB_AGENT conversation and the user is just sharing their degree/university/diploma!)
     const isExplicitScholarshipRequest =
@@ -150,7 +191,7 @@ export class IntentDetector {
 
     // 6. Job Search & Application (Including CV intake, interviews, drafting, and applications)
     if (
-      /\b(?:job\s+application(?:s)?|(?:find|get)\s+(?:me\s+)?a\s+job|looking\s+for\s+(?:a\s+)?job|apply\s+for\s+(?:suitable\s+)?jobs?|job\s+search|job\s+hunting|job\s+opportunities|employment|vacanc(?:y|ies)|career\s+opportunities|using\s+my\s+cv|tailor\s+my\s+cv|cover\s+letter|my\s+cv|my\s+resume|need\s+a\s+job|search\s+for\s+jobs?)\b/i.test(
+      /\b(?:job\s+application(?:s)?|(?:find|get)\s+(?:me\s+)?a\s+job|looking\s+for\s+(?:a\s+)?job|apply\s+for\s+(?:suitable\s+)?jobs?|job\s+search|job\s+hunt(?:ing)?|focus\s+on\s+(?:the\s+)?job(?:\s+hunt)?|job\s+opportunities|employment|vacanc(?:y|ies)|career\s+opportunities|using\s+my\s+cv|tailor\s+my\s+cv|cover\s+letter|my\s+cv|my\s+resume|need\s+a\s+job|search\s+for\s+jobs?)\b/i.test(
         lower,
       ) ||
       /\b(?:wants\s+(?:you\s+to\s+)?help\s+(?:.*\s+)?apply(?:ing)?\s+for\s+a\s+job|applying\s+for\s+a\s+job|doesn't\s+have\s+a\s+cv|does\s+not\s+have\s+a\s+cv|don't\s+have\s+a\s+cv|no\s+cv|without\s+a\s+cv|interview\s+me|draft.*(?:cv|resume)|build.*(?:cv|resume)|compile.*(?:cv|resume)|create.*(?:cv|resume)|cv\s+drafting)\b/i.test(

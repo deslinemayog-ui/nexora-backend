@@ -776,18 +776,109 @@ export class DocumentGeneratorService {
   }
 
   private getDefaultBusinessPlanSections(options: BusinessPlanOptions): DocumentSection[] {
+    const company = options.companyName || 'Client Venture';
+    const founder = options.founderName || 'Founder';
+    const industry = options.industry || 'Technology & Services';
+    const region = options.location || 'Regional & Global Markets';
+    const raise = options.targetRaise || 'Growth Capital';
+
     return [
       {
-        title: 'Executive Summary',
-        content: `Comprehensive business plan and operational roadmap for ${options.companyName}, led by ${options.founderName}.`,
+        title: '1. Executive Summary & Strategic Vision',
+        subheading: `Investment overview, commercial wedge & operating roadmap for ${company}`,
+        content: `${company}, led by ${founder}, is addressing high-friction operational bottlenecks across ${industry} in ${region}. Existing market workflows rely on manual intermediaries, fragmented communication, and high administrative overhead that slow growth and erode customer retention.\n\nBy unifying structured digital execution, automated workflow orchestration, and transparent delivery analytics in a single platform, ${company} compresses turnaround time from weeks to minutes while maintaining institutional-grade quality and capital efficiency.`,
+        metricsGrid: [
+          { label: 'Target Capital', value: raise },
+          { label: 'Primary Market', value: region },
+          { label: 'Core Sector', value: industry },
+        ],
+        calloutBox: {
+          title: 'Core Strategic Thesis',
+          text: `${company} pairs immediate operational relief with recurring, high-margin software economics designed to compound across ${region}.`,
+          type: 'highlight',
+        },
       },
       {
-        title: 'Market Analysis & Strategic Roadmap',
-        content: `Detailed industry positioning, addressable market analysis, and product differentiation for ${options.companyName} in ${options.industry || 'the target sector'}.`,
+        title: '2. Problem Statement & Solution Architecture',
+        subheading: 'Eliminating manual bottlenecks and fragmented point tools',
+        content: `Across ${region}, growing businesses and professionals inside ${industry} lose measurable time and revenue to disconnected spreadsheets, slow manual approvals, and inconsistent service delivery. Legacy providers are either priced exclusively for large enterprises or remain entirely unautomated.\n\n${company} replaces ad-hoc manual coordination with a repeatable end-to-end execution workflow tailored to real local operating realities.`,
+        bulletPoints: [
+          `Direct self-serve onboarding built for fast time-to-value across ${region}.`,
+          'Automated document generation, workflow routing, and compliance verification.',
+          'Audit-ready tracking and reporting from first customer touchpoint through completion.',
+        ],
       },
       {
-        title: 'Financial Projections & Capital Allocation',
-        content: `Target funding requirement: ${options.targetRaise || 'Growth Capital'}, allocated across product development, customer acquisition, and operations.`,
+        title: '3. Market Opportunity (TAM / SAM / SOM)',
+        subheading: `Bottom-up demand across ${region}`,
+        content: `Adoption of digital workflow automation across ${industry} is accelerating as organizations prioritize productivity and cost discipline. ${company} targets an accessible initial beachhead within ${region} before expanding into adjacent regional hubs.`,
+        tableData: {
+          headers: ['Tier', 'Scope', '36-Month Focus'],
+          rows: [
+            ['TAM', `Global ${industry} spend`, '$120B+ annual software & services addressable demand'],
+            ['SAM', `${region} digital workflow buyers`, '$3.2B+ actively modernizing operations'],
+            ['SOM', 'Initial 36-month target capture', '0.5%–1.5% wedge across core priority segments'],
+          ],
+        },
+      },
+      {
+        title: '4. Competitive Landscape & Defensibility',
+        subheading: 'Positioning against manual agencies and rigid enterprise software',
+        content: `${company} occupies a distinct middle ground between expensive enterprise suites and slow human consultancies, combining rapid delivery speed with accessible localized pricing.`,
+        tableData: {
+          headers: ['Dimension', company, 'Manual Consultancies', 'Legacy Enterprise Suites'],
+          rows: [
+            ['Turnaround Speed', 'Minutes (automated)', 'Weeks', 'Months of setup'],
+            ['Affordability', 'Usage + SaaS tiers', 'High retainer fees', 'Annual seat lock-in'],
+            ['Local Adaptability', `Built for ${region}`, 'Inconsistent', 'Low localization'],
+          ],
+        },
+      },
+      {
+        title: '5. Go-To-Market & Customer Acquisition Engine',
+        subheading: 'Repeatable organic, partner, and direct sales channels',
+        content: `Customer acquisition combines low-friction direct digital onboarding, referral incentives driven by completed deliverables, and targeted B2B channel partnerships across ${region}.`,
+        bulletPoints: [
+          'Product-led referrals generated every time a customer shares a finished deliverable.',
+          'Direct outbound and ecosystem partnerships with industry associations and incubators.',
+          'Clear pay-per-outcome entry point converting active users into recurring accounts.',
+        ],
+      },
+      {
+        title: '6. Business Model & Unit Economics',
+        subheading: 'Blended transactional and recurring SaaS revenue streams',
+        content: `${company} monetizes through predictable recurring subscriptions alongside outcome-based usage packages, delivering healthy gross margins above 75% after cloud infrastructure and fulfillment costs.`,
+        metricsGrid: [
+          { label: 'Target Gross Margin', value: '75%–82%' },
+          { label: 'LTV : CAC Target', value: '>= 4.0x' },
+          { label: 'Payback Window', value: '< 4 Months' },
+        ],
+      },
+      {
+        title: '7. Operational Scaling, Risk Mitigation & Governance',
+        subheading: 'Reliability, quality control, and regulatory safeguards',
+        content: `To protect customer trust at scale, ${company} enforces strict tenant data isolation, transparent audit logging, and human-in-the-loop review gates on high-stakes outputs.`,
+        tableData: {
+          headers: ['Risk Category', 'Mitigation Control', 'Owner'],
+          rows: [
+            ['Delivery Quality', 'Automated verification + structured templates', 'Product & QA'],
+            ['Customer Churn', 'Outcome tracking & proactive engagement nudges', 'Customer Success'],
+            ['Data Security', 'Tenant isolation & encrypted credential storage', 'Engineering'],
+          ],
+        },
+      },
+      {
+        title: '8. Execution Roadmap & Capital Allocation',
+        subheading: `18-month milestones and disciplined deployment of ${raise}`,
+        content: `Capital raised (${raise}) is allocated directly toward core product engineering, customer acquisition across ${region}, and operational resilience to reach sustainable scale.`,
+        tableData: {
+          headers: ['Allocation Pillar', 'Share', 'Key 18-Month Deliverable'],
+          rows: [
+            ['Product & Engineering', '45%', 'Platform automation, reliability & API integrations'],
+            ['Growth & GTM', '35%', 'Direct acquisition, partnerships & regional expansion'],
+            ['Operations & Compliance', '20%', 'Customer support, legal readiness & runway buffer'],
+          ],
+        },
       },
     ];
   }

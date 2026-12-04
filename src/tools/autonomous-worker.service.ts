@@ -45,6 +45,7 @@ import {
 } from './document-generator.service';
 import {
   buildInvestorDocumentPackage,
+  generateStructuredBusinessPlanWithAI,
   parseStartupContextFromMessages,
 } from './investor-documents.service';
 import {
@@ -1481,17 +1482,15 @@ export class AutonomousWorkerService {
             targetRegion: params.targetCountry,
             websiteUrl: scrapedCustomerSites[0]?.url,
           });
-          generatedDocument = await documentGeneratorService.generateBusinessPlanPdf({
-            companyName: parsedCtx.companyName,
-            founderName: parsedCtx.founderName,
-            founderEmail: resolvedCustomerEmail || 'Not provided',
-            founderPhone: resolvedCustomerPhone || 'Not provided',
-            websiteUrl: parsedCtx.websiteUrl || scrapedCustomerSites[0]?.url,
-            industry: parsedCtx.industry,
-            location: parsedCtx.targetRegion,
-            targetRaise: parsedCtx.targetRaise || 'Seed / Growth Capital',
-            targetPages: 10,
-          });
+          const bpOpts = await generateStructuredBusinessPlanWithAI(
+            {
+              ...parsedCtx,
+              targetPages: Math.max(10, parsedCtx.targetPages ?? 12),
+            },
+            params.customerId,
+          );
+          bpOpts.skipAutoEmail = true;
+          generatedDocument = await documentGeneratorService.generateBusinessPlanPdf(bpOpts);
         }
       } catch (docErr) {
         logger.warn({ err: docErr }, 'Autonomous PDF document generation skipped');

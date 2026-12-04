@@ -1,4 +1,7 @@
+import fs from 'fs/promises';
+import pdfParse from 'pdf-parse';
 import { describe, expect, it, vi } from 'vitest';
+import { BusinessDevelopmentAgent } from '../src/agents/business-agent/business.agent';
 import { JobSearchAgent } from '../src/agents/job-agent/job.agent';
 import { IntentDetector } from '../src/core/orchestrator/intent.detector';
 import { NexoraRepository } from '../src/database/repository';
@@ -9,10 +12,12 @@ import type { OpenClawGatewayClient } from '../src/openclaw/openclaw.client';
 import {
   hasDegenerateRepetitionLoop,
   isLikelyNonEnglish,
+  isNonEnglishAssistantReply,
   isNonEnglishConversationTurn,
   normalizeGeminiContents,
   OpenClawService,
 } from '../src/openclaw/openclaw.service';
+import { documentGeneratorService } from '../src/tools/document-generator.service';
 
 describe('Voice Note Binary Guard & Multilingual Agent Reply Preservation', () => {
   it('never leaks raw OggS/OpusHead binary headers when audio transcription is unavailable', async () => {
@@ -269,6 +274,37 @@ describe('Voice Note Binary Guard & Multilingual Agent Reply Preservation', () =
       });
       expect(fallbackRes.responseText).toBe('Gemini reply OK');
       expect(geminiFetchCount).toBe(2);
+
+      // 4. English turn where OpenClaw WS hallucinates isiXhosa/isiZulu -> rejected & recovered via Gemini
+      const wrongLangGateway = {
+        runAgentViaWebSocket: async () => ({
+          runId: 'ws-xhosa-1',
+          status: 'completed',
+          payloads: [
+            {
+              text: 'Mholo! Ngiyabonga ngokunikeza i-CV yakho. Ngizokunceda kanjani manje? Ukuthola umsebenzi.',
+            },
+          ],
+          summary: { tokensUsed: 50, toolCallsCount: 0 },
+        }),
+        createChatCompletionHttp: async () => {
+          throw new Error('should not fall through when Gemini recovery succeeds');
+        },
+      } as unknown as OpenClawGatewayClient;
+
+      const svcWrongLang = new OpenClawService(wrongLangGateway);
+      const recoveredEnglish = await svcWrongLang.executeAgentTurn({
+        customerId: 'cust-routing-1',
+        agentType: AgentType.JOB_AGENT,
+        openclawAgentId: 'job-agent',
+        sessionKey: svcWrongLang.createConversationSessionKey('cust-routing-1', 'conv-4', 'job-agent'),
+        userMessage: 'Okay lets focus on the job hunt for now',
+        systemInstructions: 'Be helpful.',
+        conversationContext: [],
+        allowedTools: [],
+      });
+      expect(recoveredEnglish.responseText).toBe('Gemini reply OK');
+      expect(geminiFetchCount).toBe(3);
     } finally {
       globalThis.fetch = originalFetch;
       if (prevEnableInTest === undefined) delete process.env.NEXORA_ENABLE_GEMINI_IN_TEST;
@@ -281,4 +317,79 @@ describe('Voice Note Binary Guard & Multilingual Agent Reply Preservation', () =
       else process.env.OPENCLAW_PRIMARY = prevOpenClawPrimary;
     }
   });
+
+  it('prevents CV content with "Business Development" from hijacking JOB_AGENT, detects non-English OpenClaw replies, and blocks empty stub business plans', async () => {
+    const detector = new IntentDetector();
+    const cvRes = detector.detect(
+      '[Attached CV: Jeza_KudakwasheCV.pdf]\nJEZA KUDAKWASHE\nSALES, MARKETING, BUSINESS DEVELOPMENT\nHarare, Zimbabwe',
+      { hasUploadedCv: true, activeProjectAgent: AgentType.JOB_AGENT },
+    );
+    expect(cvRes.specialistAgent).toBe(AgentType.JOB_AGENT);
+    expect(cvRes.category).toBe('JOB_SEARCH_AND_APPLICATION');
+
+    const switchRes = detector.detect('Okay lets focus on the job hunt for now', {
+      activeProjectAgent: AgentType.BUSINESS_AGENT,
+    });
+    expect(switchRes.specialistAgent).toBe(AgentType.JOB_AGENT);
+
+    expect(
+      isNonEnglishAssistantReply(
+        'Hello! I communicate in multiple languages (including isiZulu, isiXhosa, Afrikaans, Sesotho). How can I help you today?',
+      ),
+    ).toBe(false);
+    expect(
+      isNonEnglishAssistantReply(
+        'Mholo! Ngiyabonga ngokunikeza i-CV yakho. Ngizokunceda kanjani manje?',
+      ),
+    ).toBe(true);
+
+    // Ensure "Okay lets focus on the job hunt for now" does NOT trigger autonomous PDF execution in BusinessDevelopmentAgent
+    const bizAgent = new BusinessDevelopmentAgent();
+    const mockBizOpenClaw = {
+      executeAgentTurn: async () => ({
+        runId: 'run-biz-safe',
+        sessionKey: 'sess-biz-safe',
+        responseText: 'Got it — switching back to your job search right away.',
+        tokensUsed: 25,
+        toolCallsCount: 0,
+        durationMs: 40,
+        status: 'COMPLETED' as const,
+      }),
+    } as unknown as OpenClawService;
+
+    const bizTurn = await bizAgent.execute(mockBizOpenClaw, {
+      customerId: 'cust-biz-safe',
+      sessionKey: 'sess-biz-safe',
+      userMessage: 'Okay lets focus on the job hunt for now',
+      profile: {
+        customerId: 'cust-biz-safe',
+        fullName: 'Jeza Kudakwashe',
+        email: 'jezah69@gmail.com',
+        targetCountries: ['Zimbabwe'],
+        skills: ['Sales', 'Marketing'],
+        careerGoals: '',
+        residencyPreferences: [],
+        budgetConstraints: '',
+        updatedAt: new Date().toISOString(),
+      },
+      memoryContext: '',
+      conversationContext: [],
+    });
+    expect(bizTurn.generatedDocument).toBeUndefined();
+
+    // Ensure default Business Plan PDF fallback is rich multi-page (>= 8 pages, >= 4000 chars), never a 3-sentence stub
+    const pdfRes = await documentGeneratorService.generateBusinessPlanPdf({
+      companyName: 'BuildersConnectAfrica',
+      founderName: 'Jeza Kudakwashe',
+      skipAutoEmail: true,
+    });
+    try {
+      const buf = await fs.readFile(pdfRes.filePath);
+      const parsed = await pdfParse(buf);
+      expect(parsed.numpages).toBeGreaterThanOrEqual(8);
+      expect((parsed.text || '').trim().length).toBeGreaterThanOrEqual(4000);
+    } finally {
+      await fs.unlink(pdfRes.filePath).catch(() => undefined);
+    }
+  }, 25000);
 });

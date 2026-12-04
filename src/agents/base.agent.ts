@@ -347,11 +347,13 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
     // 2. Explicit approval from the user ("Approve & Submit" button or confirmation reply like "Yes" / "Yes sir")
     const trimmedLower = lower.trim();
     const isShortYes =
-      trimmedLower.length <= 40 &&
+      trimmedLower.length <= 24 &&
       /^(?:yes|yeah|yep|yup|sure|ok|okay|please\s+do|proceed|go\s+ahead|submit|apply|do\s+it|confirm)\b/i.test(
         trimmedLower,
       ) &&
-      !/\b(?:no|not|don'?t|wait|cancel|stop|later|change|edit|modify)\b/i.test(trimmedLower);
+      !/\b(?:no|not|don'?t|wait|cancel|stop|later|change|edit|modify|but|however|instead|focus|switch|for\s+now|let'?s|job\s+hunt|translate|what|how|why|where|when|who|can\s+you)\b/i.test(
+        trimmedLower,
+      );
     const isExplicitApproval =
       (isShortYes ||
         /\b(?:approved\.?\s*please\s+(?:generate|submit)|approve\s*(?:&|and)\s*submit|looks\s+good,?\s*(?:search\s+and\s+)?apply|confirm\s*(?:&|and)\s*submit|submit\s+(?:the\s+applications|my\s+investor\s+pitches)\s+now|yes,?\s*(?:submit|apply|send)|go\s+ahead\s+and\s+(?:apply|submit|send))\b/i.test(
@@ -367,7 +369,8 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         this.agentType === AgentType.JOB_AGENT ||
         this.agentType === AgentType.VISA_AGENT ||
         this.agentType === AgentType.INVESTOR_AGENT ||
-        this.agentType === AgentType.EDUCATION_AGENT
+        this.agentType === AgentType.EDUCATION_AGENT ||
+        this.agentType === AgentType.BUSINESS_AGENT
       ) {
         const history = context?.conversationContext ?? [];
         const resolvedUid =

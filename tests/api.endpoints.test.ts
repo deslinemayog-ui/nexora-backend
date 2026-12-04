@@ -1,3 +1,4 @@
+import fs from 'fs/promises';
 import { describe, expect, it } from 'vitest';
 import { env } from '../src/config/env';
 import { createNexoraApplication } from '../src/main';
@@ -116,6 +117,22 @@ describe('REST API & Admin Security Endpoints', () => {
     expect(webStateRes.statusCode).toBe(200);
     expect(webStateRes.json().data.projects.length).toBe(1);
 
+    const genPlanRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/documents/generate-plan',
+      payload: {
+        companyName: 'TestVenture',
+        founderName: 'Founder',
+        targetPages: 12,
+      },
+    });
+    expect(genPlanRes.statusCode).toBe(200);
+    const genPlanData = genPlanRes.json().data;
+    expect(genPlanData.estimatedPages).toBeGreaterThanOrEqual(8);
+    if (genPlanData.filePath) {
+      await fs.unlink(genPlanData.filePath).catch(() => undefined);
+    }
+
     await app.stop();
-  });
+  }, 25000);
 });

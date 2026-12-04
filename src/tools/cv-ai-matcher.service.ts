@@ -56,6 +56,7 @@ export async function callOpenClawJson(
   prompt: string,
   customerId = 'cv-matcher',
   systemInstructions?: string,
+  timeoutMs?: number,
 ): Promise<Record<string, any> | null> {
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) return null;
   if (!registeredOpenClawService) {
@@ -81,6 +82,7 @@ export async function callOpenClawJson(
         systemInstructions ||
         'You are a strict JSON-only CV analysis and job-matching engine. Output ONLY a single valid JSON object matching the exact schema requested. Never include markdown code fences, prose, or explanations.',
       allowedTools: [],
+      timeoutMs: timeoutMs ?? 65000,
     });
 
     return extractJsonObject(output.responseText);

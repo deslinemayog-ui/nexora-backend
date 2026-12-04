@@ -558,13 +558,20 @@ export class OrchestratorService {
       });
 
       // When the caller explicitly pinned a specialist agent tab (e.g. Find Investors),
-      // never let incidental words inside a startup/company description hijack routing to another agent!
+      // or uploaded a CV while pinned to AI Job Agent / Visa Agent on WhatsApp,
+      // never let incidental words inside a CV/startup description hijack routing to another agent!
+      const pinnedAgentOverride =
+        effectivePreferredAgent ??
+        (hasUploadedCv &&
+        (pinnedWaAgent === AgentType.JOB_AGENT || pinnedWaAgent === AgentType.VISA_AGENT)
+          ? pinnedWaAgent
+          : undefined);
       if (
-        effectivePreferredAgent &&
+        pinnedAgentOverride &&
         detected.category !== 'APPROVAL_RESPONSE' &&
         detected.category !== 'PROJECT_STATUS_INQUIRY'
       ) {
-        detected.specialistAgent = effectivePreferredAgent;
+        detected.specialistAgent = pinnedAgentOverride;
         const pinnedCategoryByAgent: Partial<Record<AgentType, typeof detected.category>> = {
           [AgentType.JOB_AGENT]: 'JOB_SEARCH_AND_APPLICATION',
           [AgentType.VISA_AGENT]: 'IMMIGRATION_AND_VISA',
@@ -574,7 +581,7 @@ export class OrchestratorService {
           [AgentType.RESEARCH_AGENT]: 'GENERAL_RESEARCH',
           [AgentType.MEETING_AGENT]: 'AI_MEETING_AGENT',
         };
-        const pinnedCategory = pinnedCategoryByAgent[effectivePreferredAgent];
+        const pinnedCategory = pinnedCategoryByAgent[pinnedAgentOverride];
         if (pinnedCategory) {
           detected.category = pinnedCategory;
         }
