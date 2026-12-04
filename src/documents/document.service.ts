@@ -333,15 +333,12 @@ export class DocumentService {
       const geminiTranscript = await this.transcribeOrOcrWithGemini(
         buffer,
         cleanMime || 'audio/ogg',
-        'Transcribe this WhatsApp voice message accurately word-for-word in the speaker’s exact spoken language (preserve the native language—do NOT force translation into English; keep all names, emails, skills, countries, and numbers exact). Return ONLY the spoken transcript text with no preamble.',
+        'Transcribe this WhatsApp voice message accurately word-for-word in the speaker’s exact spoken language (including Shona/chiShona, isiZulu, isiXhosa, Ndebele, Sesotho, Setswana, Swahili, Afrikaans, French, Portuguese, Spanish, Arabic, Hindi, English, or mixed code-switching—NEVER force translation into English; keep all names, emails, skills, countries, and numbers exact). Return ONLY the spoken transcript text with no preamble.',
       );
       if (geminiTranscript && geminiTranscript.length > 2) {
         return geminiTranscript;
       }
-      const embeddedTranscript = this.extractPrintableAscii(buffer);
-      return embeddedTranscript.length > 5
-        ? embeddedTranscript
-        : '[Voice note audio received — please also type key details if transcription was unavailable]';
+      return '[Voice note audio received — please also type key details if transcription was unavailable]';
     }
 
     if (docType === DocumentType.IMAGE || docType === DocumentType.PASSPORT) {
@@ -353,10 +350,7 @@ export class DocumentService {
       if (geminiOcr && geminiOcr.length > 8) {
         return geminiOcr;
       }
-      const ocrText = this.extractPrintableAscii(buffer);
-      return ocrText.length > 5
-        ? ocrText
-        : '[Image document received — please share text details or a clearer photo if unreadable]';
+      return '[Image document received — please share text details or a clearer photo if unreadable]';
     }
 
     return buffer.toString('utf8').trim();
@@ -402,46 +396,68 @@ export class DocumentService {
     instruction: string,
   ): Promise<string | null> {
     if (process.env.NODE_ENV === 'test' || process.env.VITEST) return null;
-    const apiKey = process.env.GEMINI_LIVE_API_KEY || process.env.GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_LIVE_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     if (!apiKey || buffer.byteLength === 0 || buffer.byteLength > 12 * 1024 * 1024) return null;
 
-    try {
-      const model = process.env.GEMINI_TRANSCRIBE_MODEL || 'gemini-2.5-flash';
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
+    const candidateModels = Array.from(
+      new Set(
+        [
+          process.env.GEMINI_TRANSCRIBE_MODEL?.trim(),
+          'gemini-3.5-flash',
+          'gemini-3.5-flash-lite',
+          'gemini-flash-latest',
+        ].filter((m): m is string => Boolean(m && m.length > 0)),
+      ),
+    );
+
+    const payload = JSON.stringify({
+      contents: [
+        {
+          parts: [
+            { text: instruction },
             {
-              parts: [
-                { text: instruction },
-                {
-                  inline_data: {
-                    mime_type: mimeType,
-                    data: buffer.toString('base64'),
-                  },
-                },
-              ],
+              inline_data: {
+                mime_type: mimeType,
+                data: buffer.toString('base64'),
+              },
             },
           ],
-          generationConfig: { temperature: 0.1, maxOutputTokens: 2048 },
-        }),
-        signal: AbortSignal.timeout(25000),
-      });
-      if (!res.ok) return null;
-      const json = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = (json.candidates?.[0]?.content?.parts || [])
-        .map((p) => p.text || '')
-        .join('\n')
-        .trim();
-      return text || null;
-    } catch (err) {
-      logger.debug({ err, mimeType }, 'Gemini multimodal transcription/OCR fallback');
-      return null;
+        },
+      ],
+      generationConfig: { temperature: 0.1, maxOutputTokens: 2048 },
+    });
+
+    for (const model of candidateModels) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          signal: AbortSignal.timeout(22000),
+        });
+        if (!res.ok) {
+          const errBody = await res.text().catch(() => '');
+          logger.warn(
+            { model, status: res.status, mimeType, errBody: errBody.slice(0, 240) },
+            'Gemini multimodal transcription/OCR model failed; trying fallback',
+          );
+          continue;
+        }
+        const json = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = (json.candidates?.[0]?.content?.parts || [])
+          .map((p) => p.text || '')
+          .join('\n')
+          .trim();
+        if (text) return text;
+      } catch (err) {
+        logger.warn({ err, model, mimeType }, 'Gemini multimodal transcription/OCR request errored; trying fallback');
+      }
     }
+
+    return null;
   }
 
   private extractPrintableAscii(buffer: Buffer): string {

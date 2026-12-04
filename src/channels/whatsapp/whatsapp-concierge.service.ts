@@ -204,7 +204,7 @@ function resolveNativeGreetingPrefix(rawText: string): string | undefined {
   if (/^ndaa\b/.test(lower)) return 'Ndaa!';
   if (/^lotjhani\b/.test(lower)) return 'Lotjhani!';
   if (/^(?:goeie\s*m(?:ô|o)re|hallo)\b/.test(lower)) return 'Goeiedag!';
-  if (/^(?:mhoro|makadii)\b/.test(lower)) return 'Mhoro!';
+  if (/^(?:mhoro|mhoroi|makadii|maswera\s+sei|mangwanani|masikati|manheru|ndiripo)\b/.test(lower)) return 'Mhoro!';
   if (/^(?:habari|jambo|mambo|salama)\b/.test(lower)) return 'Habari!';
   if (/^(?:bonjour|salut|bonsoir)\b/.test(lower)) return 'Bonjour!';
   if (/^(?:olá|ola|oi|bom\s+dia)\b/.test(lower)) return 'Olá!';

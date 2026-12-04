@@ -21,7 +21,9 @@ import {
   buildRelocationDocumentPackage,
   parseRelocationContextFromMessages,
 } from '../tools/relocation-documents.service';
-import { fetchHtmlQuick, stripHtml } from '../tools/job-search-api.service';
+import { formatWhatsAppFileName } from '../channels/whatsapp/whatsapp.formatter';
+import { callOpenClawJson } from '../tools/cv-ai-matcher.service';
+import { fetchHtmlQuick, jobSearchApiService, stripHtml } from '../tools/job-search-api.service';
 import { platformStore } from '../modules/platform/platform.store';
 import { logger } from '../utils/logger';
 
@@ -741,7 +743,79 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         }
       }
 
-      const systemInstructions = this.buildSystemInstructions(context);
+      let livePreviewContext: string | undefined;
+      if (
+        this.agentType === AgentType.JOB_AGENT &&
+        env.NODE_ENV !== 'test' &&
+        !process.env.VITEST
+      ) {
+        const msgRaw = (context.userMessage || '').trim();
+        const isCvDraftCmd =
+          /\[(?:DRAFT_CV|REDESIGN_WITH_AI|INTERVIEW_FIRST)\]/i.test(msgRaw) ||
+          /\b(?:draft|create|generate|write|build|compile|redesign)\b[^\n]{0,40}\b(?:my\s+)?(?:cv|resume)\b/i.test(
+            msgRaw,
+          );
+        const looksLikeJobPreviewAsk =
+          !isCvDraftCmd &&
+          msgRaw.length >= 6 &&
+          msgRaw.length <= 500 &&
+          /\b(find|search|look\s+for|show|list|available|vacanc(?:y|ies)|openings?|basa|mabasa|nditsvagire\w*|tsvaga|umsebenzi|imisebenzi|ngifunele|ndikhangelele|mosebetsi|kazi|emploi|emprego|trabajo|jobs?)\b/i.test(
+            msgRaw,
+          );
+
+        if (looksLikeJobPreviewAsk) {
+          try {
+            const intent = await callOpenClawJson(
+              `Analyze this user message (which may be in Shona, isiZulu, isiXhosa, Ndebele, Sesotho, Swahili, Afrikaans, French, Portuguese, Spanish, English, or mixed languages).
+If they are asking to find, search, or see available job openings, translate the requested job role into a concise English job title (e.g. "Truck Driver", "Web Developer", "General Cleaner") and optional target country.
+Return JSON ONLY: {"wantsJobPreview": true/false, "role": "English Job Title", "country": "South Africa or empty string"}
+
+User message: """${msgRaw}"""`,
+              context.customerId,
+            );
+            if (intent?.wantsJobPreview === true && typeof intent.role === 'string' && intent.role.trim().length >= 2) {
+              const targetRole = intent.role.trim();
+              const targetCountry =
+                (typeof intent.country === 'string' && intent.country.trim()) ||
+                context.profile.targetCountries[0] ||
+                'South Africa';
+              const res = await jobSearchApiService.searchJobs({
+                role: targetRole,
+                targetCountry,
+                limit: 6,
+                requireVerifiedEmail: false,
+                customerId: context.customerId,
+              });
+              if (res.jobs.length > 0) {
+                const jobLines = res.jobs.slice(0, 6).map((j, idx) => {
+                  const contact = j.contactEmail ? ` | Email: ${j.contactEmail}` : '';
+                  const posted = j.postedDate ? ` (${j.postedDate})` : '';
+                  return `${idx + 1}. ${j.title} — ${j.company} | ${j.location}${posted} | Source: ${j.source} | Apply: ${j.applyUrl}${contact}`;
+                });
+                livePreviewContext = [
+                  `LIVE JOB PREVIEW SEARCH RESULTS FOR "${targetRole}" IN "${targetCountry}":`,
+                  ...jobLines,
+                  '',
+                  'INSTRUCTIONS FOR YOUR REPLY:',
+                  '- Respond in the EXACT SAME LANGUAGE as the user message (for example, respond in fluent Shona if the user wrote in Shona!).',
+                  '- Present these real, live vacancies clearly (with company, location, and link/email).',
+                  '- If the user’s existing CV on file is for a different profession than this requested role, gently point that out and offer to either update/tailor their CV or apply once they choose which vacancies they want.',
+                ].join('\n');
+              } else {
+                livePreviewContext = [
+                  `LIVE JOB PREVIEW SEARCH FOR "${targetRole}" IN "${targetCountry}": 0 live openings matched right now.`,
+                  '- Respond in the EXACT SAME LANGUAGE as the user message (e.g. fluent Shona if they wrote in Shona).',
+                  '- Let them know no live openings returned for that exact filter right now, and ask for a nearby city or alternative role title to search.',
+                ].join('\n');
+              }
+            }
+          } catch (previewErr) {
+            logger.debug({ err: previewErr }, 'Multilingual live job preview lookup skipped');
+          }
+        }
+      }
+
+      const systemInstructions = this.buildSystemInstructions(context, livePreviewContext);
       const turnOutput = await openclawService.executeAgentTurn({
         customerId: context.customerId,
         agentType: this.agentType,
@@ -826,7 +900,16 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
           context.userMessage,
         );
 
-      if (userHasUploadedPrimaryDoc && !explicitlyRequestedNewDoc && uploadedPrimaryDocRecord) {
+      const justUploadedDocumentInThisTurn = /\[attached\s+(?:cv|pdf|document|passport|image)/i.test(
+        context.userMessage || '',
+      );
+      const shouldAttachExistingDoc =
+        userHasUploadedPrimaryDoc &&
+        !explicitlyRequestedNewDoc &&
+        Boolean(uploadedPrimaryDocRecord) &&
+        (justUploadedDocumentInThisTurn || isCompiledDeliverable);
+
+      if (shouldAttachExistingDoc && uploadedPrimaryDocRecord) {
         if (this.agentType === AgentType.INVESTOR_AGENT) {
           const allInvDocs = platformStore
             .getState()
@@ -838,8 +921,10 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
           const pitchDoc = allInvDocs.find((d) => d.docType === 'PITCH_DECK');
           const bpDoc = allInvDocs.find((d) => d.docType === 'BUSINESS_PLAN');
           const preferred = pitchDoc || bpDoc || uploadedPrimaryDocRecord;
+          const cleanPrefName = formatWhatsAppFileName(preferred.fileName);
+          const cleanBpName = bpDoc ? formatWhatsAppFileName(bpDoc.fileName) : '';
           const existingPrimaryDoc: GeneratedDocumentResult = {
-            fileName: preferred.fileName,
+            fileName: cleanPrefName,
             filePath: path.resolve(
               process.cwd(),
               'node_modules',
@@ -857,16 +942,17 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
           latestReviewedPdfBySession.set(context.sessionKey, existingPrimaryDoc);
           const bpOnlyNotice =
             !pitchDoc && bpDoc
-              ? `\n\n💡 **Tip to protect your IP:** You currently have a Business Plan (**${bpDoc.fileName}**) uploaded without a separate Pitch Deck. Reply **"Create a Pitch Deck from my Business Plan"** and I will distill it into a crisp 12-slide investor teaser deck so you don't expose your full plan to cold VCs.`
+              ? `\n\n💡 **Tip to protect your IP:** You currently have a Business Plan (**${cleanBpName}**) uploaded without a separate Pitch Deck. Reply **"Create a Pitch Deck from my Business Plan"** and I will distill it into a crisp 12-slide investor teaser deck so you don't expose your full plan to cold VCs.`
               : `\n\n🔒 **IP Protection:** When you click **Approve & Submit**, you can choose whether to send **Pitch Deck only (Recommended)** or also include your Business Plan.`;
           return {
             ...normalizedTurnOutput,
-            responseText: `I have your uploaded **${preferred.label}** (**${preferred.fileName}**) ready on file — no duplicate document needs to be generated. Review it below or click **Approve & Submit** to start investor outreach.${bpOnlyNotice}`,
+            responseText: `I have your uploaded **${preferred.label}** (**${cleanPrefName}**) ready on file — no duplicate document needs to be generated. Review it below or click **Approve & Submit** to start investor outreach.${bpOnlyNotice}`,
             generatedDocument: existingPrimaryDoc,
           };
         }
+        const cleanDocName = formatWhatsAppFileName(uploadedPrimaryDocRecord.fileName);
         const existingPrimaryDoc: GeneratedDocumentResult = {
-          fileName: uploadedPrimaryDocRecord.fileName,
+          fileName: cleanDocName,
           filePath: path.resolve(
             process.cwd(),
             'node_modules',
@@ -882,7 +968,7 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         latestReviewedPdfBySession.set(context.sessionKey, existingPrimaryDoc);
         return {
           ...normalizedTurnOutput,
-          responseText: `I have your uploaded document (**${uploadedPrimaryDocRecord.fileName}**) on file — no new document needs to be generated. Please review it below or reply **Yes** / click **Approve & Submit** to proceed with your document.`,
+          responseText: `I have your uploaded document (**${cleanDocName}**) on file — no new document needs to be generated. Please review it below or reply **Yes** / click **Approve & Submit** to proceed with your document.`,
           generatedDocument: existingPrimaryDoc,
         };
       }
