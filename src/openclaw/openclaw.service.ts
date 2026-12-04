@@ -109,6 +109,94 @@ export class OpenClawService {
       timestamp: new Date(),
     });
 
+    const geminiApiKey = (process.env.GEMINI_API_KEY || process.env.GEMINI_LIVE_API_KEY || '').trim();
+    const isExplicitNonEnglishTurn =
+      env.NODE_ENV !== 'test' &&
+      !process.env.VITEST &&
+      /DETECTED USER LANGUAGE:\s*(?!English\b)/i.test(input.systemInstructions || '');
+
+    const tryGeminiDirect = async (timeoutMs: number): Promise<ExecuteAgentTurnOutput | null> => {
+      if (!geminiApiKey) return null;
+      const geminiModels = Array.from(
+        new Set(
+          [
+            process.env.GEMINI_TEXT_MODEL?.trim(),
+            'gemini-3.5-flash',
+            'gemini-3.5-flash-lite',
+            'gemini-flash-latest',
+          ].filter((m): m is string => Boolean(m)),
+        ),
+      );
+      const geminiContents = [
+        ...(input.conversationContext ?? []).map((m) => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.content }],
+        })),
+        { role: 'user', parts: [{ text: wrappedUserMessage }] },
+      ];
+      for (const gModel of geminiModels) {
+        try {
+          const gRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(gModel)}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: securityPreamble }] },
+                contents: geminiContents,
+                generationConfig: {
+                  temperature: 0.35,
+                  maxOutputTokens: 8192,
+                },
+              }),
+              signal: AbortSignal.timeout(timeoutMs),
+            },
+          );
+          if (gRes.ok) {
+            const gJson = (await gRes.json()) as {
+              candidates?: Array<{
+                content?: { parts?: Array<{ text?: string }> };
+              }>;
+              usageMetadata?: { totalTokenCount?: number };
+            };
+            const gText = (gJson.candidates?.[0]?.content?.parts ?? [])
+              .map((p) => p.text ?? '')
+              .join('\n')
+              .trim();
+            if (gText) {
+              return {
+                runId: `gemini-${idempotencyKey}`,
+                sessionKey: input.sessionKey,
+                responseText: gText,
+                tokensUsed: gJson.usageMetadata?.totalTokenCount ?? 0,
+                toolCallsCount: 0,
+                durationMs: Date.now() - startTime,
+                status: 'COMPLETED',
+              };
+            }
+          }
+        } catch (gErr) {
+          logger.debug({ gErr, gModel }, 'Direct Gemini API call failed; trying next model');
+        }
+      }
+      return null;
+    };
+
+    if (isExplicitNonEnglishTurn) {
+      const fastNativeResult = await tryGeminiDirect(25000);
+      if (fastNativeResult) {
+        input.onProgress?.({
+          runId: fastNativeResult.runId,
+          sessionKey: input.sessionKey,
+          customerId: input.customerId,
+          state: 'completed',
+          deltaText: fastNativeResult.responseText,
+          timestamp: new Date(),
+        });
+        return fastNativeResult;
+      }
+    }
+
     try {
       // Primary path: OpenClaw Gateway WebSocket RPC (`agent` + `agent.wait`)
       const wsResult = await this.gatewayClient.runAgentViaWebSocket(
@@ -258,69 +346,9 @@ export class OpenClawService {
           }
         }
 
-        const geminiApiKey = (process.env.GEMINI_API_KEY || process.env.GEMINI_LIVE_API_KEY || '').trim();
-        if (geminiApiKey) {
-          const geminiModels = [
-            process.env.GEMINI_TEXT_MODEL?.trim(),
-            'gemini-3-flash-preview',
-            'gemini-flash-latest',
-            'gemini-2.5-pro',
-          ].filter((m): m is string => Boolean(m));
-
-          const geminiContents = [
-            ...(input.conversationContext ?? []).map((m) => ({
-              role: m.role === 'assistant' ? 'model' : 'user',
-              parts: [{ text: m.content }],
-            })),
-            { role: 'user', parts: [{ text: wrappedUserMessage }] },
-          ];
-
-          for (const gModel of geminiModels) {
-            try {
-              const gRes = await fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(gModel)}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    systemInstruction: { parts: [{ text: securityPreamble }] },
-                    contents: geminiContents,
-                    generationConfig: {
-                      temperature: 0.4,
-                      maxOutputTokens: 8192,
-                    },
-                  }),
-                  signal: AbortSignal.timeout(60000),
-                },
-              );
-
-              if (gRes.ok) {
-                const gJson = (await gRes.json()) as {
-                  candidates?: Array<{
-                    content?: { parts?: Array<{ text?: string }> };
-                  }>;
-                  usageMetadata?: { totalTokenCount?: number };
-                };
-                const gText = (gJson.candidates?.[0]?.content?.parts ?? [])
-                  .map((p) => p.text ?? '')
-                  .join('\n')
-                  .trim();
-                if (gText) {
-                  return {
-                    runId: `gemini-${idempotencyKey}`,
-                    sessionKey: input.sessionKey,
-                    responseText: gText,
-                    tokensUsed: gJson.usageMetadata?.totalTokenCount ?? 0,
-                    toolCallsCount: 0,
-                    durationMs: Date.now() - startTime,
-                    status: 'COMPLETED',
-                  };
-                }
-              }
-            } catch (gErr) {
-              logger.debug({ gErr, gModel }, 'Direct Gemini API fallback failed; trying next model');
-            }
-          }
+        const geminiResult = await tryGeminiDirect(60000);
+        if (geminiResult) {
+          return geminiResult;
         }
 
         const shouldUseLocalCli =

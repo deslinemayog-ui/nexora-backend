@@ -27,6 +27,83 @@ import { fetchHtmlQuick, jobSearchApiService, stripHtml } from '../tools/job-sea
 import { platformStore } from '../modules/platform/platform.store';
 import { logger } from '../utils/logger';
 
+async function detectMultilingualJobPreviewIntent(
+  msgRaw: string,
+  customerId: string,
+): Promise<{
+  wantsJobPreview: boolean;
+  role?: string;
+  country?: string;
+  detectedLanguage?: string;
+} | null> {
+  if (process.env.NODE_ENV === 'test' || process.env.VITEST) return null;
+
+  const prompt = `Analyze this user message (which may be in Shona/chiShona, isiZulu, isiXhosa, Ndebele, Sesotho, Setswana, Swahili, Afrikaans, French, Portuguese, Spanish, Arabic, Hindi, English, or mixed code-switching).
+Distinguish carefully between Zimbabwean/Mozambican Shona (e.g. "nditsvagirewo", "basa", "mabasa", "reku", "ndipe", "tione", "aripo", "mhoro", "makadii") and South African isiZulu/isiXhosa ("ngifuna", "umsebenzi", "imisebenzi", "sawubona", "molo").
+
+Tasks:
+1. Identify the user's exact spoken/written language in "detectedLanguage" (for example: "Shona (chiShona)", "isiZulu", "isiXhosa", "Sesotho", "Swahili", "French", "Portuguese", "English").
+2. Set "wantsJobPreview": true ONLY if the user is asking to find, search, or view available job openings. If true, set "role" to a clean English job title (e.g. "Truck Driver", "Web Developer", "General Cleaner") and "country" if mentioned (or "").
+
+Return JSON ONLY:
+{"wantsJobPreview": true, "role": "English Job Title", "country": "", "detectedLanguage": "Shona (chiShona)"}
+
+User message: """${msgRaw}"""`;
+
+  const geminiKey = (process.env.GEMINI_LIVE_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+  if (geminiKey) {
+    for (const model of ['gemini-3.5-flash-lite', 'gemini-3.5-flash']) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: {
+                temperature: 0.1,
+                maxOutputTokens: 256,
+                responseMimeType: 'application/json',
+              },
+            }),
+            signal: AbortSignal.timeout(6000),
+          },
+        );
+        if (!res.ok) continue;
+        const json = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const rawText = (json.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+        if (rawText) {
+          const parsed = JSON.parse(rawText.replace(/```(?:json)?|```/gi, '').trim());
+          if (parsed && typeof parsed === 'object') {
+            return {
+              wantsJobPreview: Boolean(parsed.wantsJobPreview),
+              role: typeof parsed.role === 'string' ? parsed.role.trim() : undefined,
+              country: typeof parsed.country === 'string' ? parsed.country.trim() : undefined,
+              detectedLanguage:
+                typeof parsed.detectedLanguage === 'string' ? parsed.detectedLanguage.trim() : undefined,
+            };
+          }
+        }
+      } catch {
+        // try next fast model or OpenClaw fallback
+      }
+    }
+  }
+
+  const parsed = await callOpenClawJson(prompt, customerId);
+  if (!parsed || typeof parsed !== 'object') return null;
+  return {
+    wantsJobPreview: Boolean(parsed.wantsJobPreview),
+    role: typeof parsed.role === 'string' ? parsed.role.trim() : undefined,
+    country: typeof parsed.country === 'string' ? parsed.country.trim() : undefined,
+    detectedLanguage:
+      typeof parsed.detectedLanguage === 'string' ? parsed.detectedLanguage.trim() : undefined,
+  };
+}
+
 export interface PlannedTaskTemplate {
   stepOrder: number;
   title: string;
@@ -744,11 +821,7 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
       }
 
       let livePreviewContext: string | undefined;
-      if (
-        this.agentType === AgentType.JOB_AGENT &&
-        env.NODE_ENV !== 'test' &&
-        !process.env.VITEST
-      ) {
+      if (env.NODE_ENV !== 'test' && !process.env.VITEST) {
         const msgRaw = (context.userMessage || '').trim();
         const isCvDraftCmd =
           /\[(?:DRAFT_CV|REDESIGN_WITH_AI|INTERVIEW_FIRST)\]/i.test(msgRaw) ||
@@ -756,24 +829,49 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
             msgRaw,
           );
         const looksLikeJobPreviewAsk =
+          this.agentType === AgentType.JOB_AGENT &&
           !isCvDraftCmd &&
           msgRaw.length >= 6 &&
           msgRaw.length <= 500 &&
           /\b(find|search|look\s+for|show|list|available|vacanc(?:y|ies)|openings?|basa|mabasa|nditsvagire\w*|tsvaga|umsebenzi|imisebenzi|ngifunele|ndikhangelele|mosebetsi|kazi|emploi|emprego|trabajo|jobs?)\b/i.test(
             msgRaw,
           );
+        const looksLikeNonEnglish =
+          msgRaw.length >= 4 &&
+          msgRaw.length <= 500 &&
+          /\b(nditsvagire\w*|mabasa|reku|ndipe|tione|aripo|mhoro\w*|makadii|sawubona|sanibonani|ngiyabonga|ngifuna|ngifunele|umsebenzi|imisebenzi|molweni|ndikhangelele|dumela\w*|thobela|mosebetsi|habari|jambo|mambo|natafuta|kazi|bonjour|bonsoir|cherche|emploi|olá|bom\s+dia|vagas|emprego|busco|trabajo|empleo)\b/i.test(
+            msgRaw,
+          );
 
-        if (looksLikeJobPreviewAsk) {
+        if (looksLikeJobPreviewAsk || looksLikeNonEnglish) {
           try {
-            const intent = await callOpenClawJson(
-              `Analyze this user message (which may be in Shona, isiZulu, isiXhosa, Ndebele, Sesotho, Swahili, Afrikaans, French, Portuguese, Spanish, English, or mixed languages).
-If they are asking to find, search, or see available job openings, translate the requested job role into a concise English job title (e.g. "Truck Driver", "Web Developer", "General Cleaner") and optional target country.
-Return JSON ONLY: {"wantsJobPreview": true/false, "role": "English Job Title", "country": "South Africa or empty string"}
+            const intent = await detectMultilingualJobPreviewIntent(msgRaw, context.customerId);
+            const detectedLanguage =
+              intent?.detectedLanguage ||
+              (/\b(nditsvagire\w*|mabasa|reku|ndipe|tione|aripo|mhoro\w*|makadii)\b/i.test(msgRaw)
+                ? 'Shona (chiShona)'
+                : undefined);
 
-User message: """${msgRaw}"""`,
-              context.customerId,
-            );
-            if (intent?.wantsJobPreview === true && typeof intent.role === 'string' && intent.role.trim().length >= 2) {
+            const langInstructionLines: string[] = [];
+            if (detectedLanguage && !/^english$/i.test(detectedLanguage)) {
+              langInstructionLines.push(`DETECTED USER LANGUAGE: ${detectedLanguage}`);
+              if (/shona|chishona/i.test(detectedLanguage)) {
+                langInstructionLines.push(
+                  '- CRITICAL LANGUAGE RULE: Reply STRICTLY in fluent, natural Zimbabwean chiShona (Shona) ONLY. Start naturally with "Mhoro!" (or similar Shona greeting) and keep EVERY sentence in authentic Shona. NEVER use isiZulu/isiNdebele words such as "Sawubona", "Ngiyabonga", "Ngizokubhekela", or "Kakhulu", and do NOT reply in English.',
+                );
+              } else {
+                langInstructionLines.push(
+                  `- CRITICAL LANGUAGE RULE: Reply STRICTLY in fluent, natural ${detectedLanguage} ONLY. Match the user's exact language naturally.`,
+                );
+              }
+            }
+
+            if (
+              looksLikeJobPreviewAsk &&
+              intent?.wantsJobPreview === true &&
+              typeof intent.role === 'string' &&
+              intent.role.trim().length >= 2
+            ) {
               const targetRole = intent.role.trim();
               const targetCountry =
                 (typeof intent.country === 'string' && intent.country.trim()) ||
@@ -784,6 +882,7 @@ User message: """${msgRaw}"""`,
                 targetCountry,
                 limit: 6,
                 requireVerifiedEmail: false,
+                skipEnrichment: true,
                 customerId: context.customerId,
               });
               if (res.jobs.length > 0) {
@@ -793,21 +892,24 @@ User message: """${msgRaw}"""`,
                   return `${idx + 1}. ${j.title} — ${j.company} | ${j.location}${posted} | Source: ${j.source} | Apply: ${j.applyUrl}${contact}`;
                 });
                 livePreviewContext = [
+                  ...langInstructionLines,
                   `LIVE JOB PREVIEW SEARCH RESULTS FOR "${targetRole}" IN "${targetCountry}":`,
                   ...jobLines,
                   '',
                   'INSTRUCTIONS FOR YOUR REPLY:',
-                  '- Respond in the EXACT SAME LANGUAGE as the user message (for example, respond in fluent Shona if the user wrote in Shona!).',
-                  '- Present these real, live vacancies clearly (with company, location, and link/email).',
-                  '- If the user’s existing CV on file is for a different profession than this requested role, gently point that out and offer to either update/tailor their CV or apply once they choose which vacancies they want.',
+                  '- Keep your intro concise (2 sentences max) so ALL matched vacancies and full URLs fit without truncation.',
+                  '- Present ALL listed vacancies clearly (title, company, location, and complete apply URL/email).',
+                  '- If the user’s existing CV on file is for a different profession than this requested role, gently point that out and offer to update/create a matching CV or apply once they pick which vacancies they want.',
                 ].join('\n');
               } else {
                 livePreviewContext = [
+                  ...langInstructionLines,
                   `LIVE JOB PREVIEW SEARCH FOR "${targetRole}" IN "${targetCountry}": 0 live openings matched right now.`,
-                  '- Respond in the EXACT SAME LANGUAGE as the user message (e.g. fluent Shona if they wrote in Shona).',
                   '- Let them know no live openings returned for that exact filter right now, and ask for a nearby city or alternative role title to search.',
                 ].join('\n');
               }
+            } else if (langInstructionLines.length > 0) {
+              livePreviewContext = langInstructionLines.join('\n');
             }
           } catch (previewErr) {
             logger.debug({ err: previewErr }, 'Multilingual live job preview lookup skipped');

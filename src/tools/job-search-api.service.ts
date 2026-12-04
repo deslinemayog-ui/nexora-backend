@@ -81,6 +81,7 @@ export interface JobSearchQuery {
   limit?: number;
   page?: number;
   requireVerifiedEmail?: boolean;
+  skipEnrichment?: boolean;
   purpose?: OutreachPurpose;
   customerId?: string;
   excludeEmails?: Set<string> | string[];
@@ -806,6 +807,13 @@ export class JobSearchApiService {
     }
 
     scored.sort((a, b) => b.matchScore - a.matchScore);
+
+    if (query.skipEnrichment) {
+      return {
+        jobs: scored.slice(0, limit),
+        sourcesUsed: Array.from(new Set(sourcesUsed)),
+      };
+    }
 
     const outreachPurpose: OutreachPurpose = query.purpose ?? 'JOB';
 
