@@ -731,7 +731,7 @@ Return STRICT JSON ONLY:
     );
 
     const clampScore = (v: unknown, def: number) =>
-      typeof v === 'number' && v >= 20 && v <= 99 ? Math.round(v) : def;
+      typeof v === 'number' && v >= 20 && v <= 100 ? Math.round(v) : def;
 
     const evaluation: PitchRoomIcEvaluationRecord = {
       score: clampScore(ai?.score, 81),
@@ -873,10 +873,13 @@ Return STRICT JSON ONLY:
     );
 
     if (room.icEvaluation) {
-      const bumped = Math.min(96, room.icEvaluation.score + 7);
+      const bumped = Math.min(100, room.icEvaluation.score + 10);
       room.icEvaluation.score = bumped;
-      room.icEvaluation.breakdown.moat = Math.min(97, room.icEvaluation.breakdown.moat + 7);
-      room.icEvaluation.breakdown.unitEconomics = Math.min(97, room.icEvaluation.breakdown.unitEconomics + 6);
+      room.icEvaluation.breakdown.market = Math.min(100, room.icEvaluation.breakdown.market + 8);
+      room.icEvaluation.breakdown.moat = Math.min(100, room.icEvaluation.breakdown.moat + 10);
+      room.icEvaluation.breakdown.unitEconomics = Math.min(100, room.icEvaluation.breakdown.unitEconomics + 10);
+      room.icEvaluation.breakdown.traction = Math.min(100, room.icEvaluation.breakdown.traction + 10);
+      room.icEvaluation.breakdown.gtm = Math.min(100, room.icEvaluation.breakdown.gtm + 10);
       room.icEvaluation.hardenedAt = new Date().toISOString();
       room.icEvaluation.verdict = `IC-Hardened (${bumped}/100) — Ready for Tier-1 Investor Pitch Room Outreach`;
     }

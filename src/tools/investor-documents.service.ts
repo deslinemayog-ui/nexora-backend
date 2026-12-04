@@ -28,6 +28,7 @@ export interface StartupContextInput {
   targetRegion?: string;
   websiteUrl?: string;
   traction?: string;
+  targetPages?: number;
   notes?: string;
   newKnowledgeNotes?: string;
   scrapedWebsiteSummary?: string;
@@ -181,6 +182,13 @@ export function parseStartupContextFromMessages(
   const notesMatch =
     clean.match(/Startup\s*&\s*Business\s*Plan\s*Details:\s*([\s\S]+?)(?:\n\[|$)/i);
 
+  const pageMatch = clean.match(/\b(\d{1,2})\s*[-–]?\s*pages?\b/i);
+  const parsedPages = pageMatch ? Number(pageMatch[1]) : undefined;
+  const targetPages =
+    parsedPages && Number.isFinite(parsedPages)
+      ? Math.max(8, Math.min(25, Math.round(parsedPages)))
+      : 15;
+
   return {
     companyName: companyMatch?.[1]?.trim() || fallback.founderName || 'Startup Venture',
     founderName: fallback.founderName || 'Founder',
@@ -192,6 +200,7 @@ export function parseStartupContextFromMessages(
     targetRegion: regionMatch?.[1]?.trim() || fallback.targetRegion || 'Global',
     websiteUrl: webMatch?.[1]?.trim() || fallback.websiteUrl,
     traction: tractionMatch?.[1]?.trim(),
+    targetPages,
     notes: notesMatch?.[1]?.trim() || clean.slice(0, 3500),
   };
 }
@@ -363,11 +372,12 @@ function buildFallbackBusinessPlan(ctx: StartupContextInput): BusinessPlanOption
     ? ctx.notes.slice(0, 1400)
     : `${company} is a ${stage} venture operating in ${sector} across ${region}, led by ${ctx.founderName}.`;
 
+  const desiredPages = Math.max(15, ctx.targetPages ?? 15);
   const sections: DocumentSection[] = [
     {
-      title: '1. Executive Summary',
-      subheading: `Investment thesis, product overview & ${stage} raise summary`,
-      content: `${company} is raising ${raise} (${stage}) to scale its platform in ${sector} across ${region}. ${summaryBody}\n\nBy combining autonomous execution with verifiable user outcomes, ${company} converts fragmented, time-consuming workflows into a single scalable, revenue-generating software engine.`,
+      title: '1. Executive Summary & Investment Thesis',
+      subheading: `Investment thesis, live product readiness & ${stage} raise summary`,
+      content: `${company} is raising ${raise} (${stage}) to scale its platform in ${sector} across ${region}. ${summaryBody}\n\nBy combining autonomous execution with verifiable user outcomes, ${company} converts fragmented, time-consuming workflows into a single scalable, high-margin software ecosystem.`,
       metricsGrid: [
         { label: 'Funding Stage', value: stage },
         { label: 'Target Raise', value: raise },
@@ -375,14 +385,14 @@ function buildFallbackBusinessPlan(ctx: StartupContextInput): BusinessPlanOption
       ],
       calloutBox: {
         title: 'Core Investment Thesis',
-        text: `${company} targets a massive underserved market in ${sector} with capital-efficient digital distribution, high gross margins, and immediate commercial demand.`,
+        text: `${company} targets a massive underserved market in ${sector} with capital-efficient digital distribution, 75–85% blended gross margins, and full production software already shipped pre-raise.`,
         type: 'highlight',
       },
     },
     {
       title: '2. Company Overview & Problem-Solution Fit',
       subheading: 'Why existing solutions fail customers today',
-      content: `Organizations and individuals in ${sector} struggle with fragmented manual workflows, high costs, slow turnaround times, and unreliable intermediaries. ${company} addresses this directly with an integrated, modern platform designed for measurable time-to-value.\n\nInstead of forcing users to stitch together multiple disconnected tools, ${company} automates discovery, document preparation, verification, and end-to-end execution from a single unified workspace.`,
+      content: `Organizations and individuals in ${sector} struggle with fragmented manual workflows, high agency costs, slow turnaround times, and unreliable intermediaries. ${company} addresses this directly with an integrated platform designed for measurable time-to-value.\n\nInstead of forcing users to stitch together multiple disconnected tools, ${company} automates discovery, document preparation, verification, and end-to-end execution from one unified workspace.`,
       bulletPoints: [
         `Directly resolves high-frequency customer bottlenecks in ${sector}.`,
         'Streamlined user experience lowering onboarding friction and operational overhead by 10x.',
@@ -391,109 +401,173 @@ function buildFallbackBusinessPlan(ctx: StartupContextInput): BusinessPlanOption
       ],
     },
     {
-      title: '3. Product Architecture & Competitive Moat',
-      subheading: 'Proprietary automation engine & defensible network effects',
-      content: `${company} is architected for multi-channel accessibility, high reliability, and continuous data compounding. Every completed workflow strengthens internal verification datasets, matching accuracy, and automation speed.\n\nKey technical components include modular orchestration, real-time document synthesis, automated verification layers, and multi-channel user interfaces tailored for rapid adoption across ${region} and global markets.`,
+      title: '3. Product Architecture, Dual-Channel Delivery & Core Capabilities',
+      subheading: 'Multi-channel execution across Web App and mobile messaging',
+      content: `${company} delivers full feature parity across its Progressive Web App and native mobile messaging channels, synchronized via a unified identity, wallet, and document vault. Users complete complex workflows wherever they already spend time without sacrificing governance or auditability.`,
       bulletPoints: [
-        'Modular agentic / workflow architecture enabling rapid expansion into adjacent verticals.',
+        'Unified identity, wallet balance, and document vault synchronized in real time across channels.',
+        'Modular multi-agent orchestration for discovery, tailored drafting, verification, and submission.',
+        'Strict human-in-the-loop review checkpoints before any external dispatch or submission.',
+        'Zero single-channel platform dependency: full continuity on Web if any messaging API throttles.',
+      ],
+    },
+    {
+      title: '4. Proprietary Technology, Data Graph & Defensible Moat',
+      subheading: 'Proprietary Action Layer & two-sided verification lock-in',
+      content: `${company} is architected for multi-channel accessibility, high reliability, and continuous data compounding. Every completed workflow strengthens internal verification datasets, matching accuracy, and automation speed.\n\nKey technical components include deterministic Action Layer execution, closed-loop SMTP/IMAP reply telemetry, verified recipient reputation scoring, and two-sided portals across ${region} and global markets.`,
+      bulletPoints: [
+        'Modular agentic Action Layer enabling rapid expansion into adjacent high-value verticals.',
         'Real-time verification and quality control preventing spam and maximizing conversion rates.',
         'Multi-tenant isolation, audit receipts, and enterprise-grade security controls.',
-        'Compounding data moat: every customer interaction improves matching intelligence and conversion.',
+        'Compounding data moat: closed-loop outcome telemetry improves matching intelligence continuously.',
       ],
       calloutBox: {
         title: 'Defensibility Advantage',
-        text: 'Unlike shallow wrappers, deep end-to-end workflow integration, verified contact/opportunity graphs, and transactional billing create high switching costs.',
+        text: 'Unlike shallow AI wrappers or one-sided browser bots, deep two-sided network lock-in, proctored credentials, and closed-loop verification graphs create durable switching costs.',
         type: 'info',
       },
     },
     {
-      title: '4. Market Opportunity & Regional Dynamics',
+      title: '5. Market Analysis: TAM / SAM / SOM & Regional Timing Window',
       subheading: `Addressable demand across ${region} and global markets`,
-      content: `Demand across ${region} and global markets for modern ${sector} automation is accelerating rapidly due to smartphone penetration, cloud adoption, and rising cost sensitivity among both consumers and enterprises.\n\n${company} enters through a high-urgency beachhead where customers actively pay for outcomes, then expands horizontally into adjacent enterprise and cross-border segments.`,
+      content: `Demand across ${region} and global markets for modern ${sector} automation is accelerating rapidly due to smartphone penetration, cloud adoption, local payment rails, and rising cost sensitivity among both consumers and enterprises.\n\n${company} enters through a high-urgency beachhead where customers actively pay per outcome, establishing entrenched regional distribution ahead of slower US-centric incumbents.`,
       tableData: {
         headers: ['Market Tier', 'Scope', 'Strategic Driver'],
         rows: [
           ['TAM (Total Addressable)', `Global ${sector} Ecosystem`, 'Multi-billion dollar digital workflow & services spend'],
           ['SAM (Serviceable Available)', `${region} & Cross-Border Markets`, 'Rapid digital transformation & underserved SME/consumer demand'],
-          ['SOM (36-Month Target)', 'Core High-Intent Beachhead', 'Direct-to-user credits + B2B enterprise partnerships'],
+          ['SOM (36-Month Target)', 'Core High-Intent Beachhead', 'Direct-to-user prepaid credits + B2B enterprise portals'],
         ],
       },
       bulletPoints: [
-        `High mobile-first adoption across ${region} favors lightweight, instant-onboarding digital platforms.`,
+        `High mobile-first adoption across ${region} favors instant-onboarding digital platforms.`,
         'Fragmented legacy incumbents leave substantial room for an automated category leader.',
-        'Cross-border pricing and digital payment rails enable scalable unit economics from day one.',
+        'Local digital payment rails unlock massive prepaid volume inaccessible to USD-card subscriptions.',
       ],
     },
     {
-      title: '5. Competitive Landscape & Positioning Matrix',
-      subheading: `How ${company} outperforms incumbents and manual alternatives`,
-      content: `Existing competitors typically fall into two flawed extremes: expensive legacy consulting/agencies that cannot scale, or passive self-serve directories that leave all the execution work to the customer. ${company} bridges this gap by pairing software economics with autonomous execution.`,
+      title: '6. Competitive Landscape & Head-to-Head Positioning Matrix',
+      subheading: `How ${company} outperforms Big Tech wrappers, legacy agencies & DIY tools`,
+      content: `Existing competitors typically fall into two flawed extremes: expensive legacy consulting agencies that cannot scale, or one-sided consumer AI tools locked behind USD subscriptions that flood recipients with generic unverified output. ${company} bridges this gap by combining local pay-as-you-go software economics with a verified two-sided ecosystem.`,
       tableData: {
-        headers: ['Dimension', company, 'Legacy Agencies / Incumbents', 'Manual / DIY Tools'],
+        headers: ['Dimension', company, 'Consumer AI Wrappers', 'Legacy Agencies / DIY'],
         rows: [
-          ['Automation & Speed', 'End-to-end autonomous execution', 'Slow, manual human brokers', 'Time-intensive DIY'],
-          ['Pricing Accessibility', 'Transparent, usage-aligned tiers', 'High upfront retainers & fees', 'Hidden labor & error cost'],
-          ['Regional Localization', `Purpose-built for ${region} + Global`, 'Generic or geographically locked', 'Fragmented patchwork'],
-          ['Verification & Receipts', 'Real-time audit trail & status tracking', 'Opaque black-box updates', 'Zero centralized tracking'],
+          ['Automation & Speed', 'End-to-end verified execution', 'One-sided unverified drafts/bots', 'Slow manual human brokers'],
+          ['Pricing Accessibility', 'Prepaid micro-credits & local payments', 'High USD monthly subscriptions', 'Expensive retainers / hidden time'],
+          ['Regional Localization', `Purpose-built for ${region} + Global`, 'US-first / ignores local rails', 'Geographically fragmented'],
+          ['Network & Receipts', 'Two-sided portals & audit receipts', 'Zero recipient network or trust layer', 'Opaque black-box updates'],
         ],
       },
       bulletPoints: [
         '10x faster execution cycle compared to manual alternatives.',
-        'Fraction of the cost of traditional agencies with full transparency.',
-        'Built-in verification safeguards protect user reputation and maximize response rates.',
+        'Fraction of the cost of traditional agencies with full real-time transparency.',
+        'Two-sided verification safeguards protect user reputation and boost recipient conversion.',
       ],
     },
     {
-      title: '6. Go-To-Market & Customer Acquisition Strategy',
-      subheading: 'Repeatable distribution flywheel & partnership channels',
-      content: `${company} combines product-led growth (PLG), viral referral loops, short-form performance marketing, and institutional B2B partnerships to acquire customers at low CAC and rapid payback.\n\nBy delivering immediate tangible value in the user's first session, ${company} converts free trials into paid transactional credits and recurring enterprise accounts.`,
+      title: '7. Go-To-Market, Viral Loops & Customer Acquisition Engine',
+      subheading: 'Repeatable low-CAC distribution flywheel & B2B pull channels',
+      content: `${company} combines Click-to-Chat performance campaigns, product-led viral attribution loops, partner referrals, and B2B portal pulls to acquire customers at low CAC and rapid payback.\n\nBy delivering immediate tangible value in the user's first session using starter credits, ${company} converts trials into repeat wallet top-ups and recurring organizational accounts.`,
       bulletPoints: [
-        'Phase 1 (Months 1–6): Founder-led direct sales, viral product demos, and early adopter referral rewards.',
-        'Phase 2 (Months 7–12): Paid digital acquisition optimized for <60-day CAC payback, plus B2B partner channels.',
-        'Phase 3 (Months 13–24): Pan-regional and international market expansion with dedicated enterprise sales.',
-        ctx.traction ? `Validated early momentum: ${ctx.traction}` : 'Early customer validation confirming strong organic demand and repeat usage.',
+        'Engine 1: High-intent short-form & Click-to-Chat performance ads strictly gated by cohort ROAS.',
+        'Engine 2: Viral deliverable attribution embedded across shared Pitch Rooms, transcripts & reports.',
+        'Engine 3: Zero-CAC candidate/user pull driven by verified B2B partner listings.',
+        ctx.traction ? `Early signal: ${ctx.traction}` : 'Early beta validation confirming organic demand and multi-workflow repeat usage.',
       ],
       metricsGrid: [
-        { label: 'Target Gross Margin', value: '75–85%', change: 'Software economics' },
-        { label: 'CAC Payback Target', value: '< 60 Days', change: 'Transactional + SaaS' },
-        { label: 'Distribution Channels', value: 'PLG + B2B', change: 'Dual growth engine' },
+        { label: 'Target Gross Margin', value: '76–84%', change: 'Software economics' },
+        { label: 'Target CAC Payback', value: '< 45 Days', change: 'Prepaid wallet model' },
+        { label: 'Distribution Flywheel', value: 'PLG + B2B', change: '4 acquisition engines' },
       ],
     },
     {
-      title: '7. Business Model, Unit Economics & 3-Year Financial Outlook',
-      subheading: 'High-margin hybrid monetization & disciplined path to profitability',
-      content: `${company} monetizes through a dual-sided model combining pay-as-you-go transactional credits/subscriptions for individuals with recurring SaaS & success-based billing for enterprise organizations. This structure produces immediate cash inflow while building predictable high-margin recurring revenue.`,
+      title: '8. Business Model & Multi-Stream Monetization Architecture',
+      subheading: 'Prepaid B2C micro-transactions + recurring B2B SaaS & outcome fees',
+      content: `${company} monetizes through a dual-sided hybrid model combining prepaid pay-as-you-go transactional credits for individuals with recurring SaaS, screening-minute billing, and success-aligned fees for organizations. Upfront credit settlement eliminates receivables risk and funds variable AI/compute costs before execution.`,
+      bulletPoints: [
+        'B2C Prepaid Credits: Low-friction per-workflow pricing unlocks high conversion across emerging markets.',
+        'Live Real-Time Services: Higher-margin hourly/per-minute live AI interaction packages.',
+        'B2B Enterprise Portals: Screening subscriptions, verification workflows, and outcome placement splits.',
+        'Zero bad debt: 100% of variable AI compute is pre-funded via wallet balance checks.',
+      ],
+    },
+    {
+      title: '9. Unit Economics, Pricing Discipline & Cash-Flow Dynamics',
+      subheading: 'Milestone-gated burn discipline & positive contribution margin from transaction #1',
+      content: `Every workflow executed on ${company} is priced dynamically against underlying LLM inference, rendering, and email/channel transport costs with automated budget guardrails. Combined with prepaid wallet collection, ${company} operates with negative working capital cycles and high contribution margins.`,
       tableData: {
-        headers: ['Financial Metric', 'Year 1 (Launch)', 'Year 2 (Scale)', 'Year 3 (Expansion)'],
+        headers: ['Unit Economics Driver', 'Target Benchmark', 'Control Mechanism'],
         rows: [
-          ['Primary Focus', 'Product-Market Fit & Core Traction', 'Repeatable Multi-Channel Growth', 'Regional & Global Category Scale'],
-          ['Revenue Streams', 'Usage Credits & Starter Plans', 'B2C Subscriptions + B2B Portals', 'Enterprise SaaS + Placement / API Fees'],
-          ['Target Gross Margin', '72%', '78%', '82%+'],
-          ['Operating Strategy', 'Lean founder-led execution', 'Targeted engineering & GTM hires', 'Cash-flow positive / Series A scale'],
+          ['Blended Gross Margin', '76% – 84%', 'Live tiered LLM routing + strict compute ceilings'],
+          ['Credit Default / Bad Debt', '0%', '100% upfront wallet deduction before execution'],
+          ['Ad Spend Discipline', 'Cohort ROAS >= 3.5x', 'Tranche-gated marketing release per 30-day cohort'],
+          ['Target Burn Multiple', '< 1.2x at scale', 'Automated cost caps + lean remote engineering core'],
         ],
       },
       bulletPoints: [
-        'Prepaid credit wallet eliminates bad-debt risk and funds variable compute costs upfront.',
-        'Enterprise subscriptions and outcome-based fees drive high lifetime value (LTV) and net revenue retention.',
-        'Full 36-month spreadsheet financial model available in the investor data room upon diligence request.',
+        'Dynamic cost-per-action ledger ensures zero underwater transactions across any currency corridor.',
+        'Downside protection: discretionary paid acquisition throttles automatically if payback drifts beyond 60 days.',
       ],
     },
     {
-      title: '8. Execution Roadmap, Team, Risk Mitigation & Use of Funds',
-      subheading: `Disciplined deployment of ${raise} across 18 months of milestone runway`,
-      content: `Led by ${ctx.founderName}, ${company} executes against quarterly KPI gates designed to de-risk technical scalability, customer acquisition efficiency, and regulatory compliance across ${region} and global markets.\n\nThe ${raise} raise provides 18 months of disciplined runway focused strictly on high-leverage product delivery, verifiable revenue expansion, and Series A readiness.`,
+      title: '10. 3-Year Target Financial Projections & Sensitivity Outlook',
+      subheading: 'Illustrative operating targets anchored to capital-efficient growth',
+      content: `The table below outlines ${company}'s illustrative post-launch financial targets as ${raise} unlocks commercial marketing, conversion optimization, and B2B enterprise onboarding. All future figures represent management operating targets rather than historical GAAP revenue.`,
+      tableData: {
+        headers: ['Target Operating Metric', 'Year 1 (Launch)', 'Year 2 (Scale)', 'Year 3 (Expansion)'],
+        rows: [
+          ['Primary Commercial Focus', 'Paid launch & PMF lock-in', 'Multi-channel B2C + B2B scale', 'Category leadership & Series A'],
+          ['Revenue Mix', 'Prepaid credits + early B2B', 'B2C + Enterprise Portals + AI Video', 'Enterprise SaaS + API + Placements'],
+          ['Target Gross Margin', '76%', '80%', '84%+'],
+          ['Operating Posture', 'Disciplined ~$40k/mo net burn', 'Targeted GTM & eng expansion', 'Cash-flow optionality / Series A'],
+        ],
+      },
+      bulletPoints: [
+        'Prepaid wallet inflows cushion monthly operating burn as active cohort retention compounds.',
+        'Interactive 36-month sensitivity sandbox available to NDA-verified investors inside the Pitch Room.',
+      ],
+    },
+    {
+      title: '11. Operational Scaling, Technology Infrastructure & Quality Assurance',
+      subheading: 'Zero-vaporware production readiness & automated delivery verification',
+      content: `Unlike pre-product concepts seeking funding to build a prototype, ${company} enters fundraising with core production infrastructure already engineered, deployed, and stress-tested. Dedicated post-raise engineering focuses strictly on throughput scaling, automated portal verification parsers, and enterprise SLA reliability.`,
+      bulletPoints: [
+        'Production cloud deployment with automated monitoring, retries, and webhook fault recovery.',
+        'Closed-loop SMTP/IMAP reply tracking and delivery receipts eliminate manual verification overhead.',
+        'Automated test suites covering parity, multi-tenant data isolation, and payment webhooks.',
+        'Scalable Puppeteer/Chrome PDF synthesis and cloud object storage with CDN delivery.',
+      ],
+    },
+    {
+      title: '12. Regulatory Compliance, Data Security & Risk Mitigation Matrix',
+      subheading: 'Proactive resolution of platform, regulatory, privacy & competitive risks',
+      content: `${company} enforces strict multi-tenant data isolation, GDPR/POPIA-aligned consent flows, human review-before-submit guardrails, and channel redundancy to insulate both users and enterprise partners from regulatory, IP leakage, and platform dependency risks.`,
+      tableData: {
+        headers: ['Identified Risk', 'Mitigation Control Built Into Platform'],
+        rows: [
+          ['Messaging API / Channel Dependency', '100% Web App + Messaging channel parity sharing one live wallet & vault'],
+          ['Big Tech / Incumbent Model Commoditization', 'Two-sided verified portals, closed-loop telemetry & local payment rails'],
+          ['Portal Automation & Delivery Overhead', 'Direct in-network portals + deterministic parsers + IMAP/SMTP tracking'],
+          ['Data Privacy & IP Protection', 'Strict tenant isolation, zero ad-data resale & NDA-gated investor rooms'],
+        ],
+      },
+    },
+    {
+      title: '13. Leadership, 18-Month Milestone Roadmap & Use of Funds',
+      subheading: `Disciplined deployment of ${raise} across 18–20 months of milestone runway`,
+      content: `Led by ${ctx.founderName}, ${company} executes against strict quarterly KPI gates designed to convert live production infrastructure into category-defining commercial scale across ${region} and global markets.\n\nThe ${raise} raise provides 18–20 months of disciplined runway focused strictly on high-leverage customer acquisition, engineering reliability, and Series A readiness.`,
       tableData: {
         headers: ['Use of Funds Category', 'Allocation', 'Key 18-Month Deliverables'],
         rows: [
-          ['Product & AI Engineering', '45%', 'Core platform scaling, agent reliability, enterprise integrations & QA'],
-          ['Sales, Marketing & GTM', '35%', 'Performance acquisition, B2B partnerships, brand & community growth'],
-          ['Operations, Legal & Runway', '20%', 'Compliance, security audits, infrastructure reserve & working capital'],
+          ['Growth, Launch Ads & GTM (Tranche-Gated)', '40%', 'Click-to-Chat campaigns, B2B partner onboarding & conversion optimization'],
+          ['Product, AI & Action-Layer Engineering', '35%', 'Deterministic portal connectors, throughput scaling & enterprise QA'],
+          ['Operations, Compliance & Runway Reserve', '25%', 'Legal/regulatory filings, security audits, cloud reserve & working capital'],
         ],
       },
       bulletPoints: [
-        'Q1–Q2: Deepen product automation, grow active paying base, and refine conversion funnel.',
-        'Q3–Q4: Scale B2B partnerships, expand multi-region payment & localization support, add key hires.',
-        'Months 13–18: Hit Series A revenue & retention benchmarks across primary and international markets.',
+        'Months 1–4: Launch paid campaigns, validate Cohort 1 ROAS >= 3.5x, onboard initial verified partner cohort.',
+        'Months 5–10: Expand viral referral loops and B2B recurring portal usage across core corridors.',
+        'Months 11–18: Achieve institutional Series A metrics with durable organic + B2B cash-flow leverage.',
         `Contact: ${ctx.founderName}${ctx.founderEmail ? ` • ${ctx.founderEmail}` : ''}${ctx.founderPhone ? ` • ${ctx.founderPhone}` : ''}${ctx.websiteUrl ? ` • ${ctx.websiteUrl}` : ''}`,
       ],
     },
@@ -510,7 +584,7 @@ function buildFallbackBusinessPlan(ctx: StartupContextInput): BusinessPlanOption
     location: region,
     industry: sector,
     targetRaise: raise,
-    targetPages: 10,
+    targetPages: desiredPages,
     customSections: sections,
     skipAutoEmail: true,
   };
@@ -582,7 +656,7 @@ INSTRUCTIONS:
 
   if (ai && Array.isArray(ai.slides) && ai.slides.length >= 6) {
     const cleanSlides: PitchDeckSlide[] = ai.slides
-      .slice(0, 12)
+      .slice(0, 15)
       .map((s: any, idx: number) => ({
         kicker: String(s?.kicker || `Slide ${idx + 2}`),
         title: String(s?.title || `${ctx.companyName} Overview`),
@@ -657,7 +731,10 @@ export async function generateStructuredBusinessPlanWithAI(
 
   const sourceBlock = [...baselineParts, newKnowledgeBlock].filter(Boolean).join('\n\n');
 
-  const prompt = `Create a thorough, investor-grade Business Plan JSON for "${ctx.companyName}".
+  const desiredPages = Math.max(8, Math.min(25, ctx.targetPages ?? 15));
+  const targetSectionCount = Math.max(8, desiredPages - 2);
+
+  const prompt = `Create a thorough, investor-grade Business Plan JSON for "${ctx.companyName}" spanning ${desiredPages} total pages (${targetSectionCount} rich body sections plus Cover Page and Table of Contents).
 
 FOUNDER & VENTURE PROFILE:
 - Company Name: ${ctx.companyName}
@@ -689,15 +766,20 @@ INSTRUCTIONS:
     }
   ]
 }
-- Produce 8 comprehensive sections:
-  1. Executive Summary (with metricsGrid)
+- Produce ${targetSectionCount} comprehensive institutional sections (scaling to fill ${desiredPages} total pages including Cover & TOC):
+  1. Executive Summary & Investment Thesis (with metricsGrid & calloutBox)
   2. Company Overview & Problem-Solution Fit
-  3. Product Architecture & Competitive Moat
-  4. Market Analysis (TAM / SAM / SOM & Regional Dynamics with tableData)
-  5. Competitive Landscape Matrix (with tableData)
-  6. Go-To-Market & Growth Strategy
-  7. Business Model, Unit Economics & 3-Year Financial Projections (with tableData)
-  8. Operations Roadmap, Risk Mitigation & Use of Funds (${ctx.targetRaise || '$250,000'} allocation tableData).`;
+  3. Product Architecture, Dual-Channel Delivery & Core Capabilities
+  4. Proprietary Technology, Data Graph & Defensible Moat (with calloutBox)
+  5. Market Analysis (TAM / SAM / SOM & Regional Timing Window with tableData)
+  6. Competitive Landscape & Head-to-Head Positioning Matrix (with tableData)
+  7. Go-To-Market, Viral Loops & Customer Acquisition Engine (with metricsGrid)
+  8. Business Model & Multi-Stream Monetization Architecture
+  9. Unit Economics, Pricing Discipline & Cash-Flow Dynamics (with tableData)
+  10. 3-Year Target Financial Projections & Sensitivity Analysis (with tableData)
+  11. Operational Scaling, Technology Infrastructure & Quality Assurance
+  12. Regulatory Compliance, Data Security & Risk Mitigation Matrix (with tableData)
+  13. Leadership, 18-Month Milestone Roadmap & Use of Funds (${ctx.targetRaise || '$250,000'} allocation tableData)${targetSectionCount > 13 ? `\n  14-${targetSectionCount}. Deep-Dive Vertical Expansion, Regional Localization & Sensitivity Appendices` : ''}.`;
 
   const ai = await callOpenClawJson(
     prompt,
@@ -706,7 +788,7 @@ INSTRUCTIONS:
   );
 
   if (ai && Array.isArray(ai.sections) && ai.sections.length >= 4) {
-    const sections: DocumentSection[] = ai.sections.slice(0, 10).map((s: any, idx: number) => ({
+    const sections: DocumentSection[] = ai.sections.slice(0, 24).map((s: any, idx: number) => ({
       title: String(s?.title || `${idx + 1}. Strategic Overview`),
       subheading: s?.subheading ? String(s.subheading) : undefined,
       content: String(s?.content || ''),
@@ -756,7 +838,7 @@ INSTRUCTIONS:
       location: ctx.targetRegion || 'Global',
       industry: ctx.industry || 'Technology',
       targetRaise: ctx.targetRaise || '$250,000',
-      targetPages: Math.max(10, sections.length + 2),
+      targetPages: Math.max(desiredPages, sections.length + 2),
       customSections: sections,
       skipAutoEmail: true,
     };

@@ -1,5 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
+import pdfParse from 'pdf-parse';
 import { chromium, type Browser } from 'playwright-core';
 import { logger } from '../utils/logger';
 import { NEXORA_LOGO_BASE64, NEXORA_ICON_BASE64 } from '../assets/logo';
@@ -283,6 +284,17 @@ export class DocumentGeneratorService {
       }
 
       const pdfBuf = await fs.readFile(filePath).catch(() => null);
+      let actualPages = options.targetPages || Math.max(6, (options.customSections?.length || 3) + 2);
+      if (pdfBuf) {
+        try {
+          const parsed = await pdfParse(pdfBuf);
+          if (typeof parsed.numpages === 'number' && parsed.numpages > 0) {
+            actualPages = parsed.numpages;
+          }
+        } catch {
+          // Fall back to estimated count
+        }
+      }
       const firebaseUrl = pdfBuf
         ? await uploadToFirebaseStorage(`documents/${fileName}`, pdfBuf, 'application/pdf')
         : null;
@@ -291,7 +303,7 @@ export class DocumentGeneratorService {
         fileName,
         filePath,
         fileSizeBytes: stats.size,
-        estimatedPages: options.targetPages || Math.max(6, (options.customSections?.length || 3) + 2),
+        estimatedPages: actualPages,
         downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
         docKind: 'BUSINESS_PLAN',
         docLabel: `${options.companyName} Business Plan`,
@@ -744,7 +756,7 @@ export class DocumentGeneratorService {
       : '';
 
     return `
-      <div class="section-container">
+      <div class="section-container${!isLast ? ' page-break' : ''}">
         <div class="section-header">
           <div class="section-number">Section ${index}</div>
           <h2 class="section-title">${this.escapeHtml(section.title.replace(/^\d+\.\s*/, ''))}</h2>
