@@ -307,7 +307,7 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
             <circle cx="26" cy="23" r="4.5" fill="#ef4444" />
             <circle cx="42" cy="23" r="4.5" fill="#f59e0b" />
             <circle cx="58" cy="23" r="4.5" fill="#10b981" />
-            <text x="80" y="27" fill="#94a3b8" fontSize="10.5" fontWeight="700">nexoraai.empiredigitals.org/pitch-room/your-venture</text>
+            <text x="80" y="27" fill="#94a3b8" fontSize="10.5" fontWeight="700">nexora.empirelabs.digital/pitch-room/your-venture</text>
 
             {/* Left Column: Watermarked Slides + NDA Vault */}
             <rect x="20" y="54" width="280" height="150" rx="11" fill="#131e33" stroke="#38bdf8" strokeOpacity="0.45" />

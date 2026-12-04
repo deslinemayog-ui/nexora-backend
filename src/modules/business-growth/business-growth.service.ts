@@ -307,11 +307,14 @@ function todayYmd(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+const STALE_PUBLIC_WEB_REGEX = /https?:\/\/nexoraai\.empiredigitals\.org/gi;
+
 export function getPublicWebBaseUrl(): string {
   return (
+    process.env.PUBLIC_WEB_URL ||
     process.env.PUBLIC_WEB_APP_URL ||
     process.env.PUBLIC_APP_URL ||
-    'https://nexoraai.empiredigitals.org'
+    'https://nexora.empirelabs.digital'
   ).replace(/\/+$/, '');
 }
 
@@ -520,10 +523,33 @@ export class BusinessGrowthService {
       campaign.salesRoomSlug = makeSalesRoomSlug(campaign.companyName);
       changed = true;
     }
-    const expectedUrl = `${getPublicWebBaseUrl()}/sales-room/${campaign.salesRoomSlug}`;
-    if (!campaign.salesRoomUrl) {
+    const baseUrl = getPublicWebBaseUrl();
+    const expectedUrl = `${baseUrl}/sales-room/${campaign.salesRoomSlug}`;
+    if (!campaign.salesRoomUrl || /nexoraai\.empiredigitals\.org/i.test(campaign.salesRoomUrl)) {
       campaign.salesRoomUrl = expectedUrl;
       changed = true;
+    }
+    if (campaign.outreachKit) {
+      for (const tpl of campaign.outreachKit.emailSequence || []) {
+        if (tpl.body && STALE_PUBLIC_WEB_REGEX.test(tpl.body)) {
+          tpl.body = tpl.body.replace(STALE_PUBLIC_WEB_REGEX, baseUrl);
+          changed = true;
+        }
+      }
+      for (const faq of campaign.outreachKit.faqRules || []) {
+        if (faq.approvedAnswer && STALE_PUBLIC_WEB_REGEX.test(faq.approvedAnswer)) {
+          faq.approvedAnswer = faq.approvedAnswer.replace(STALE_PUBLIC_WEB_REGEX, baseUrl);
+          changed = true;
+        }
+      }
+      if (
+        campaign.outreachKit.brochurePdf?.downloadUrl &&
+        STALE_PUBLIC_WEB_REGEX.test(campaign.outreachKit.brochurePdf.downloadUrl)
+      ) {
+        campaign.outreachKit.brochurePdf.downloadUrl =
+          campaign.outreachKit.brochurePdf.downloadUrl.replace(STALE_PUBLIC_WEB_REGEX, baseUrl);
+        changed = true;
+      }
     }
     if (typeof campaign.representativeTwinEnabled !== 'boolean') {
       campaign.representativeTwinEnabled = Boolean(campaign.representativeFaceId);
@@ -543,7 +569,19 @@ export class BusinessGrowthService {
 
   public async listLeads(campaignId: string): Promise<BusinessGrowthLead[]> {
     await businessGrowthStore.ensureFresh();
-    return businessGrowthStore.listLeads(campaignId);
+    const baseUrl = getPublicWebBaseUrl();
+    const leads = businessGrowthStore.listLeads(campaignId);
+    for (const lead of leads) {
+      if (
+        lead.status === 'PENDING_REVIEW' &&
+        lead.draftBody &&
+        STALE_PUBLIC_WEB_REGEX.test(lead.draftBody)
+      ) {
+        lead.draftBody = lead.draftBody.replace(STALE_PUBLIC_WEB_REGEX, baseUrl);
+        businessGrowthStore.saveLead(lead);
+      }
+    }
+    return leads;
   }
 
   public async createCampaignAndBuildKit(
@@ -1557,7 +1595,9 @@ Return ONLY valid JSON:
     await businessGrowthStore.ensureFresh();
     const campaign = businessGrowthStore.getCampaign(campaignId);
     if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
+    this.ensureSalesRoomUrls(campaign);
 
+    const baseUrl = getPublicWebBaseUrl();
     const leads = businessGrowthStore.listLeads(campaignId);
     const targetSet = params.leadIds ? new Set(params.leadIds) : null;
     const toSend = leads.filter(
@@ -1575,6 +1615,9 @@ Return ONLY valid JSON:
       }
       if (ov?.subject?.trim()) lead.draftSubject = ov.subject.trim();
       if (ov?.body?.trim()) lead.draftBody = ov.body.trim();
+      if (lead.draftBody && STALE_PUBLIC_WEB_REGEX.test(lead.draftBody)) {
+        lead.draftBody = lead.draftBody.replace(STALE_PUBLIC_WEB_REGEX, baseUrl);
+      }
 
       const bodyWithRef = `${lead.draftBody.trim()}\n\n---\nReply STOP to opt out · Ref: ${lead.receiptId}`;
       try {

@@ -357,9 +357,9 @@ export const buildApplicationEmailHtml = (
     ? 'Company Overview &amp; Outreach Summary'
     : 'Applicant Profile &amp; Submission Summary';
   const publicWebBase = (
-    process.env.PUBLIC_WEB_APP_URL ||
     process.env.PUBLIC_WEB_URL ||
-    'https://nexoraai.empiredigitals.org'
+    process.env.PUBLIC_WEB_APP_URL ||
+    'https://nexora.empirelabs.digital'
   ).replace(/\/+$/, '');
 
   const ctaContent = isVisa

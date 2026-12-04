@@ -78,9 +78,10 @@ function inferProjectCategory(industry?: string): string {
 
 export function getPublicAppBaseUrl(): string {
   return (
+    process.env.PUBLIC_WEB_URL ||
     process.env.PUBLIC_WEB_APP_URL ||
     process.env.FRONTEND_URL ||
-    'https://nexoraai.empiredigitals.org'
+    'https://nexora.empirelabs.digital'
   ).replace(/\/+$/, '');
 }
 
