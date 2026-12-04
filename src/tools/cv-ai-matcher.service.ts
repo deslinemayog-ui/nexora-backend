@@ -111,7 +111,7 @@ export async function extractCvJobProfileWithAI(
       : 'South Africa, United Kingdom, United States, Canada (Remote/Global)';
 
   const prompt = `Based on the candidate's CV text, stated Target Job Role, Target Country, and Additional Notes / Cover Letter below, come up with:
-1) AT LEAST 3 exact, searchable job titles that match the real skills and experience on this CV (for example: "Senior React Native Developer", "React Developer", "Node.js Developer" — OR for an automotive mechanic: "Automotive Mechanic", "Motor Vehicle Technician", "Automotive Diagnostic Technician").
+1) AT LEAST 3 exact, searchable job titles that match the real skills and experience on this CV (for example: "Full-Stack Web Developer", "Frontend React Developer", "Node.js Developer" — OR for an automotive mechanic: "Automotive Mechanic", "Motor Vehicle Technician", "Automotive Diagnostic Technician").
 2) 28 to 35 REAL, well-known companies, workshops, dealerships, agencies, or employers in "${countryLabel}" that actively hire for those exact roles, along with each employer's official website URL (https://...).
 
 Target Job Role from user: "${userTargetRole || 'Not specified'}"
@@ -124,7 +124,8 @@ ${trimmedCv.slice(0, 6500)}
 """
 
 Rules:
-- Every title and skill MUST be strictly grounded in the skills and experience written on the CV (never invent stacks, trades, or certifications not on the CV).
+- Every title and skill MUST be strictly grounded in the skills and experience written on the CV (never invent stacks, frameworks, trades, or certifications not on the CV).
+- CRITICAL: NEVER add mobile frameworks ("React Native", "Flutter", "Swift", "Kotlin", "Mobile Developer") for a Web Developer unless those exact mobile frameworks appear explicitly on their CV! Similarly, never substitute React.js with React Native.
 - Provide at least 3 distinct, realistic searchable job titles in "matchingTitles".
 - Set "isTechRole" to true ONLY for software/IT/engineering roles (false for automotive mechanics, trades, healthcare, security, finance, etc.).
 - Every employer in "recommendedEmployers" must be a real, active organization in "${countryLabel}" relevant to this exact profession, with a valid https:// websiteUrl.
@@ -466,7 +467,7 @@ ${agentSpecificRule}
  * Rejects mismatched roles (wrong tech stack, wrong department, huge experience gap, etc.).
  */
 export async function filterJobsByCvFitWithAI<
-  T extends { id: string; title: string; company: string; description: string; matchScore: number },
+  T extends { id: string; title: string; company: string; description: string; matchScore: number; fitReason?: string },
 >(
   profile: {
     role: string;
@@ -483,21 +484,23 @@ export async function filterJobsByCvFitWithAI<
     id: j.id,
     title: j.title,
     company: j.company,
-    description: j.description.slice(0, 320),
+    description: j.description.slice(0, 360),
   }));
 
-  const prompt = `Screen these job listings against the candidate's CV.
+  const prompt = `Screen these job listings strictly against the candidate's actual CV.
 REJECT any job that:
 - Belongs to a different profession/department (e.g. Marketing/Content Creator for a Developer, or Software Dev for a Security Guard)
-- Requires a primary technology stack NOT on the candidate's CV (e.g. Ruby on Rails, MuleSoft, SAP, COBOL, Java/Azure Integration, OR native iOS Swift/SwiftUI/UIKit / native Android Kotlin when the candidate only uses React Native / Expo)
-- Never match a React Native / cross-platform mobile developer to a native iOS (Swift) or native Android (Kotlin) role unless Swift or Kotlin is explicitly listed on their CV!
-- Requires significantly more years of experience than the candidate has (more than +2 years above candidate's experience)
+- Requires a primary technology stack NOT explicitly written on the candidate's CV:
+  * Web Developer (HTML/CSS/JS/TS/React/Next.js/Node.js) -> REJECT React Native, Flutter, iOS Swift, Android Kotlin, or Mobile App Developer roles unless React Native / mobile development is EXPLICITLY stated on their CV!
+  * React Native / cross-platform developer -> REJECT native iOS (Swift/SwiftUI) or native Android (Kotlin) unless Swift or Kotlin is explicitly on their CV!
+  * Reject WordPress/PHP, C#/.NET, Java/Spring, Python/Django, Ruby on Rails, Angular, Vue, DevOps/Kubernetes, QA Automation, SAP, Salesforce, MuleSoft, COBOL whenever those primary stacks are absent from the candidate's CV.
+- Requires significantly more years of experience than the candidate has (more than +2 years above candidate's experience).
 
 Candidate Profile:
 - Target Role: ${profile.role}
 - Years Experience: ${profile.yearsExperience ?? 'Unknown'}
 - Verified Skills: ${(profile.skills || []).join(', ') || 'See CV'}
-- CV Excerpt: ${(profile.cvText || '').slice(0, 2200)}
+- CV Excerpt: ${(profile.cvText || '').slice(0, 2600)}
 
 Candidate Jobs to Screen:
 ${JSON.stringify(jobSummaries, null, 2)}
@@ -505,33 +508,40 @@ ${JSON.stringify(jobSummaries, null, 2)}
 Return JSON ONLY:
 {
   "approved": [
-    { "id": "job-id", "fitScore": 85 }
+    { "id": "job-id", "fitScore": 85, "reason": "1-sentence CV fit reason referencing matching CV skills" }
   ]
 }
-Include ONLY jobs with fitScore >= 60.`;
+Include ONLY jobs with fitScore >= 70.`;
 
   const parsed = await callOpenClawJson(prompt, profile.customerId);
   if (!parsed || !Array.isArray(parsed.approved)) {
     return jobs;
   }
 
-  const approvedScores = new Map<string, number>();
+  const approvedMap = new Map<string, { score: number; reason?: string }>();
   for (const item of parsed.approved) {
     if (
       item &&
       typeof item.id === 'string' &&
       typeof item.fitScore === 'number' &&
-      item.fitScore >= 60
+      item.fitScore >= 70
     ) {
-      approvedScores.set(item.id, item.fitScore);
+      approvedMap.set(item.id, {
+        score: item.fitScore,
+        reason: typeof item.reason === 'string' && item.reason.trim() ? item.reason.trim() : undefined,
+      });
     }
   }
 
   return jobs
-    .filter((j) => approvedScores.has(j.id))
-    .map((j) => ({
-      ...j,
-      matchScore: Math.max(j.matchScore, approvedScores.get(j.id)!),
-    }))
+    .filter((j) => approvedMap.has(j.id))
+    .map((j) => {
+      const hit = approvedMap.get(j.id)!;
+      return {
+        ...j,
+        matchScore: Math.max(j.matchScore, hit.score),
+        ...(hit.reason ? { fitReason: hit.reason } : {}),
+      };
+    })
     .sort((a, b) => b.matchScore - a.matchScore);
 }

@@ -34,13 +34,20 @@ import { OpenClawService } from '../openclaw/openclaw.service';
 import { ProjectService } from '../projects/project.service';
 import { QueueService } from '../queues/queue.service';
 import { TaskService } from '../tasks/task.service';
-import { autonomousWorkerService } from '../tools/autonomous-worker.service';
+import {
+  autonomousWorkerService,
+  type ReviewableTargetPromptItem,
+} from '../tools/autonomous-worker.service';
 import { documentGeneratorService } from '../tools/document-generator.service';
 import pdfParse from 'pdf-parse';
 import { imapMonitorService } from '../tools/imap-monitor.service';
 import { autopilotService } from '../tools/autopilot.service';
 import { extractCvJobProfileWithAI } from '../tools/cv-ai-matcher.service';
 import { jobSearchApiService } from '../tools/job-search-api.service';
+import {
+  getJobSearchApiConfig,
+  setJobSearchApiConfig,
+} from '../tools/job-search-config.service';
 import { visaRelocationService } from '../tools/visa-relocation.service';
 import { paystackService } from '../tools/paystack.service';
 import { downloadFromFirebaseStorage } from '../tools/firebase-storage.service';
@@ -265,6 +272,79 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       return {
         ok: true,
         data: { thread },
+      };
+    },
+  );
+
+  // Firebase-backed Job Search API config (`nexora_system_config/job-search-api`)
+  app.get(
+    '/api/v1/admin/job-search-api-config',
+    { preHandler: [requireAdminOrFirebaseAdminAuth] },
+    async () => {
+      const cfg = await getJobSearchApiConfig(true);
+      const mask = (v: string) => (v ? `${v.slice(0, 4)}***${v.slice(-4)} (set)` : '');
+      return {
+        ok: true,
+        data: {
+          hasSerpApiKey: Boolean(cfg.serpApiKey),
+          hasRapidApiKey: Boolean(cfg.rapidApiKey),
+          hasAdzunaCredentials: Boolean(cfg.adzunaAppId && cfg.adzunaAppKey),
+          hasJoobleApiKey: Boolean(cfg.joobleApiKey),
+          hasIndeedPublisherId: Boolean(cfg.indeedPublisherId),
+          serpApiKeyPreview: mask(cfg.serpApiKey),
+          rapidApiKeyPreview: mask(cfg.rapidApiKey),
+          adzunaAppIdPreview: mask(cfg.adzunaAppId),
+          joobleApiKeyPreview: mask(cfg.joobleApiKey),
+          indeedPublisherIdPreview: mask(cfg.indeedPublisherId),
+          enableSerpApi: cfg.enableSerpApi,
+          enableSerpApiIndeedQuery: cfg.enableSerpApiIndeedQuery,
+          enableJSearch: cfg.enableJSearch,
+          enableAdzuna: cfg.enableAdzuna,
+          enableJooble: cfg.enableJooble,
+          enableLinkedInGuest: cfg.enableLinkedInGuest,
+          updatedAt: cfg.updatedAt,
+        },
+      };
+    },
+  );
+
+  app.patch(
+    '/api/v1/admin/job-search-api-config',
+    { preHandler: [requireAdminOrFirebaseAdminAuth] },
+    async (request) => {
+      const body = z
+        .object({
+          serpApiKey: z.string().optional(),
+          rapidApiKey: z.string().optional(),
+          adzunaAppId: z.string().optional(),
+          adzunaAppKey: z.string().optional(),
+          joobleApiKey: z.string().optional(),
+          indeedPublisherId: z.string().optional(),
+          enableSerpApi: z.boolean().optional(),
+          enableSerpApiIndeedQuery: z.boolean().optional(),
+          enableJSearch: z.boolean().optional(),
+          enableAdzuna: z.boolean().optional(),
+          enableJooble: z.boolean().optional(),
+          enableLinkedInGuest: z.boolean().optional(),
+        })
+        .parse(request.body ?? {});
+      const updated = await setJobSearchApiConfig(body);
+      return {
+        ok: true,
+        data: {
+          hasSerpApiKey: Boolean(updated.serpApiKey),
+          hasRapidApiKey: Boolean(updated.rapidApiKey),
+          hasAdzunaCredentials: Boolean(updated.adzunaAppId && updated.adzunaAppKey),
+          hasJoobleApiKey: Boolean(updated.joobleApiKey),
+          hasIndeedPublisherId: Boolean(updated.indeedPublisherId),
+          enableSerpApi: updated.enableSerpApi,
+          enableSerpApiIndeedQuery: updated.enableSerpApiIndeedQuery,
+          enableJSearch: updated.enableJSearch,
+          enableAdzuna: updated.enableAdzuna,
+          enableJooble: updated.enableJooble,
+          enableLinkedInGuest: updated.enableLinkedInGuest,
+          updatedAt: updated.updatedAt,
+        },
       };
     },
   );
@@ -742,6 +822,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     agentType: z.string().optional(),
     maxSubmissions: z.number().int().min(1).max(100).optional(),
     submissionMode: z.enum(['EMAIL_ONLY', 'FORM_ONLY', 'BOTH']).optional(),
+    reviewBeforeSubmit: z.boolean().optional(),
     costPerSubmissionCents: z.number().int().min(0).max(50000).optional(),
     deepThink: z.boolean().optional(),
     displayName: z.string().optional(),
@@ -926,6 +1007,10 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       autonomousWorkerService.registerSessionSubmissionMode(
         preResolved.customer.id,
         chosenSubmissionMode,
+      );
+      autonomousWorkerService.registerSessionReviewBeforeSubmit(
+        preResolved.customer.id,
+        Boolean(body.reviewBeforeSubmit),
       );
       if (body.investorAttachDocs) {
         autonomousWorkerService.registerSessionInvestorAttachPolicy(
@@ -1113,6 +1198,39 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           });
         });
 
+        autonomousWorkerService.registerReviewCallback(preResolved.customer.id, (targets) => {
+          return new Promise((resolve) => {
+            const reviewId = `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            const existing = bulkSubmissionJobs.get(jobId);
+            if (existing) {
+              existing.phase = `Matched ${targets.length} vacancies — waiting for your review before submitting...`;
+              existing.pendingJobReview = {
+                id: reviewId,
+                maxSubmissions: effectiveMaxSubmissions,
+                targets,
+              };
+            }
+            const timer = setTimeout(() => {
+              pendingReviewResolvers.delete(reviewId);
+              const cur = bulkSubmissionJobs.get(jobId);
+              if (cur && cur.pendingJobReview?.id === reviewId) {
+                cur.pendingJobReview = undefined;
+              }
+              resolve({ cancelled: true });
+            }, 600_000);
+
+            pendingReviewResolvers.set(reviewId, (resp) => {
+              clearTimeout(timer);
+              pendingReviewResolvers.delete(reviewId);
+              const cur = bulkSubmissionJobs.get(jobId);
+              if (cur && cur.pendingJobReview?.id === reviewId) {
+                cur.pendingJobReview = undefined;
+              }
+              resolve(resp);
+            });
+          });
+        });
+
         void executeSubmissionFlow()
           .then((payload) => {
             const existing = bulkSubmissionJobs.get(jobId);
@@ -1120,6 +1238,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
               existing.status = 'COMPLETED';
               existing.phase = 'Completed';
               existing.pendingVerification = undefined;
+              existing.pendingJobReview = undefined;
               existing.sentCount = payload.data.submittedApplications?.length ?? existing.sentCount;
               existing.completedAt = new Date().toISOString();
               existing.result = payload;
@@ -1130,6 +1249,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
             if (existing) {
               existing.status = 'FAILED';
               existing.pendingVerification = undefined;
+              existing.pendingJobReview = undefined;
               existing.error = err instanceof Error ? err.message : 'Bulk submission failed';
               existing.completedAt = new Date().toISOString();
             }
@@ -1137,6 +1257,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           .finally(() => {
             autonomousWorkerService.clearProgressCallback(preResolved.customer.id);
             autonomousWorkerService.clearVerificationCallback(preResolved.customer.id);
+            autonomousWorkerService.clearReviewCallback(preResolved.customer.id);
           });
 
         return {
@@ -1165,6 +1286,11 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       }) => void
     >();
 
+    const pendingReviewResolvers = new Map<
+      string,
+      (resp: { approvedIds?: string[]; cancelled?: boolean }) => void
+    >();
+
     const bulkSubmissionJobs = new Map<
       string,
       {
@@ -1174,6 +1300,11 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         sentCount: number;
         totalTarget: number;
         latestTarget?: string;
+        pendingJobReview?: {
+          id: string;
+          maxSubmissions: number;
+          targets: ReviewableTargetPromptItem[];
+        };
         pendingVerification?: {
           id: string;
           type: 'OTP' | 'EMAIL_LINK' | 'MISSING_INFO';
@@ -1237,6 +1368,26 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         fieldValues: body.fieldValues,
         uploadedDocuments: body.uploadedDocuments,
         draftDocuments: body.draftDocuments,
+      });
+      return { ok: true };
+    });
+
+    app.post('/api/v1/webchat/job/:jobId/review', async (request, reply) => {
+      const body = z
+        .object({
+          reviewId: z.string().min(1),
+          approvedIds: z.array(z.string()).optional(),
+          cancelled: z.boolean().optional(),
+        })
+        .parse(request.body ?? {});
+
+      const resolver = pendingReviewResolvers.get(body.reviewId);
+      if (!resolver) {
+        return reply.status(404).send({ ok: false, error: 'Job review prompt already expired or resolved' });
+      }
+      resolver({
+        approvedIds: body.approvedIds,
+        cancelled: body.cancelled,
       });
       return { ok: true };
     });

@@ -84,6 +84,12 @@ export interface ScrapedWebPage {
 
 export interface DiscoveredPlatformTarget {
   name: string;
+  company?: string;
+  source?: string;
+  location?: string;
+  matchScore?: number;
+  fitReason?: string;
+  originalBoardUrl?: string;
   category: string;
   portalUrl: string;
   applicationUrl: string;
@@ -98,6 +104,23 @@ export interface DiscoveredPlatformTarget {
   httpStatus?: number;
   scrapedTitle?: string;
   nexoraVacancyId?: string;
+}
+
+export interface ReviewableTargetPromptItem {
+  id: string;
+  name: string;
+  company?: string;
+  source?: string;
+  location?: string;
+  category: string;
+  portalUrl: string;
+  applicationUrl: string;
+  originalBoardUrl?: string;
+  contactEmail?: string;
+  matchScore?: number;
+  fitReason?: string;
+  focusSummary: string;
+  preselected: boolean;
 }
 
 export interface SubmittedApplicationReceipt {
@@ -147,6 +170,11 @@ export class AutonomousWorkerService {
   private readonly sessionInvestorAttachPolicies = new Map<string, InvestorAttachPolicy>();
   private readonly sessionRealContacts = new Map<string, { email?: string; phone?: string }>();
   private readonly sessionExclusions = new Map<string, { emails: Set<string>; companies: Set<string> }>();
+  private readonly sessionReviewBeforeSubmit = new Map<string, boolean>();
+  private readonly sessionReviewCallbacks = new Map<
+    string,
+    (targets: ReviewableTargetPromptItem[]) => Promise<{ approvedIds?: string[]; cancelled?: boolean }>
+  >();
   private readonly sessionVerificationCallbacks = new Map<
     string,
     (req: InteractiveVerificationRequest) => Promise<InteractiveVerificationResponse>
@@ -161,6 +189,23 @@ export class AutonomousWorkerService {
     mode?: 'EMAIL_ONLY' | 'FORM_ONLY' | 'BOTH',
   ): void {
     if (customerId && mode) this.sessionSubmissionModes.set(customerId, mode);
+  }
+
+  public registerSessionReviewBeforeSubmit(customerId: string, enabled?: boolean): void {
+    if (customerId && typeof enabled === 'boolean') {
+      this.sessionReviewBeforeSubmit.set(customerId, enabled);
+    }
+  }
+
+  public registerReviewCallback(
+    customerId: string,
+    cb: (targets: ReviewableTargetPromptItem[]) => Promise<{ approvedIds?: string[]; cancelled?: boolean }>,
+  ): void {
+    if (customerId) this.sessionReviewCallbacks.set(customerId, cb);
+  }
+
+  public clearReviewCallback(customerId: string): void {
+    if (customerId) this.sessionReviewCallbacks.delete(customerId);
   }
 
   public registerSessionInvestorAttachPolicy(
@@ -575,49 +620,7 @@ export class AutonomousWorkerService {
         /\b(?:registered\s+nurse|icu\s+nurse|theatre\s+nurse|clinical\s+nurse|midwife|nurse|senior\s+care\s+worker|care\s+worker|caregiver|healthcare\s+assistant|support\s+worker|carer|secondary\s+[a-z]+\s+teacher|primary\s+teacher|math(?:s|ematics)?\s+teacher|science\s+teacher|english\s+teacher|stem\s+teacher|sen\s+teacher|teacher|lecturer|educator|tutor|pharmacist|physiotherapist|doctor|dentist|paramedic|radiographer|senior\s+software\s+developer|senior\s+software\s+engineer|software\s+developer|software\s+engineer|react\s+developer|full[- ]stack\s+developer|mobile\s+developer|automotive\s+mechanic|diesel\s+mechanic|mechanic|welder|carpenter|head\s+chef|chef|cook|hospitality|housekeeper|cleaner|cleaning|construction|accountant|truck\s+driver|driver|electrician|plumber|security\s+guard|security|social\s+worker|admin|sales|marketing)\b/i,
       );
       const extractedRole = (formRoleMatch?.[1] || roleMatch?.[0] || 'Skilled Professional').trim();
-      const skills = [
-        'React Native',
-        'React',
-        'TypeScript',
-        'JavaScript',
-        'Node.js',
-        'Next.js',
-        'Expo',
-        'iOS',
-        'Android',
-        'Mobile',
-        'Flutter',
-        'Swift',
-        'Kotlin',
-        'Vue',
-        'Angular',
-        'Python',
-        'Django',
-        'Java',
-        'Spring',
-        'C#',
-        '.NET',
-        'Ruby',
-        'Rails',
-        'PHP',
-        'Laravel',
-        'Golang',
-        'Rust',
-        'AWS',
-        'Firebase',
-        'PostgreSQL',
-        'MongoDB',
-        'Docker',
-        'Kubernetes',
-        'GraphQL',
-        'REST',
-      ].filter((s) => {
-        const escaped = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(joined);
-      });
 
-      const cvYearsMatch = joined.match(/\b(\d{1,2})\+?\s+years?(?:\s+of)?\s+experience\b/i);
-      let candidateYearsExperience = cvYearsMatch?.[1] ? Number(cvYearsMatch[1]) : undefined;
       let cvBlockForSearch = joined.match(/\[Uploaded CV[^\]]*\]:\s*([\s\S]+)/i)?.[1];
       if (!cvBlockForSearch && params.existingDocument?.filePath) {
         try {
@@ -635,6 +638,62 @@ export class AutonomousWorkerService {
       const additionalNotesForSearch = joined.match(
         /(?:Additional\s+Notes(?:\s*\/\s*Context)?|Cover\s+Letter|Applicant\s+Notes)\s*:\s*([^\n]+(?:\n(?!\[|[A-Z][a-zA-Z\s/]{2,30}:)[^\n]+)*)/i,
       )?.[1]?.trim();
+
+      // Extract skills strictly from the CV + explicit notes/role (NEVER from assistant chat noise!)
+      const skillCorpus = cvBlockForSearch
+        ? [cvBlockForSearch, additionalNotesForSearch || '', extractedRole].join('\n')
+        : joined;
+      const skills = [
+        'React Native',
+        'React',
+        'TypeScript',
+        'JavaScript',
+        'HTML',
+        'CSS',
+        'Tailwind',
+        'Node.js',
+        'Next.js',
+        'Express',
+        'Vite',
+        'Redux',
+        'Expo',
+        'iOS',
+        'Android',
+        'Mobile',
+        'Flutter',
+        'Swift',
+        'Kotlin',
+        'Vue',
+        'Angular',
+        'PHP',
+        'WordPress',
+        'Laravel',
+        'Python',
+        'Django',
+        'Java',
+        'Spring',
+        'C#',
+        '.NET',
+        'Ruby',
+        'Rails',
+        'Golang',
+        'Rust',
+        'AWS',
+        'Firebase',
+        'PostgreSQL',
+        'MySQL',
+        'MongoDB',
+        'Docker',
+        'Kubernetes',
+        'GraphQL',
+        'REST',
+      ].filter((s) => {
+        const escaped = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(skillCorpus);
+      });
+
+      const cvYearsMatch = skillCorpus.match(/\b(\d{1,2})\+?\s+years?(?:\s+of)?\s+experience\b/i);
+      let candidateYearsExperience = cvYearsMatch?.[1] ? Number(cvYearsMatch[1]) : undefined;
 
       // Feed the candidate's CV + Target Role + Additional Notes to OpenClaw to generate 3+ exact matching job titles!
       let effectiveSearchRole = extractedRole;
@@ -721,6 +780,12 @@ export class AutonomousWorkerService {
           .filter((j) => Boolean(j.contactEmail) || j.source !== 'adzuna')
           .map((j) => ({
             name: `${j.title} — ${j.company}`.slice(0, 90),
+            company: j.company,
+            source: j.source,
+            location: j.location,
+            matchScore: j.matchScore,
+            fitReason: j.fitReason,
+            originalBoardUrl: j.originalBoardUrl,
             category: `${j.source.toUpperCase()} (${j.location})`,
             portalUrl: j.url,
             applicationUrl: j.applyUrl,
@@ -2196,6 +2261,49 @@ export class AutonomousWorkerService {
         if (shielded.length > 0) {
           activeTargetsForLoop = shielded;
         }
+      }
+    }
+
+    // Optional human-in-the-loop review gate: let the user inspect & pick matched jobs BEFORE any submission/billing!
+    const shouldReviewBeforeSubmit =
+      this.sessionReviewBeforeSubmit.get(params.customerId) === true &&
+      process.env.NODE_ENV !== 'test' &&
+      !process.env.VITEST;
+    const reviewCb = this.sessionReviewCallbacks.get(params.customerId);
+    if (shouldReviewBeforeSubmit && reviewCb && activeTargetsForLoop.length > 0) {
+      const reviewPool = activeTargetsForLoop.slice(
+        0,
+        Math.min(activeTargetsForLoop.length, Math.max(maxSmtpEmailsPerRun * 2, 12)),
+      );
+      const reviewItems: ReviewableTargetPromptItem[] = reviewPool.map((t, idx) => ({
+        id: `rev-${idx}`,
+        name: t.name,
+        company: t.company,
+        source: t.source,
+        location: t.location,
+        category: t.category,
+        portalUrl: t.portalUrl,
+        applicationUrl: t.applicationUrl,
+        originalBoardUrl: t.originalBoardUrl,
+        contactEmail: t.contactEmail,
+        matchScore: t.matchScore,
+        fitReason: t.fitReason,
+        focusSummary: t.focusSummary,
+        preselected: idx < maxSmtpEmailsPerRun,
+      }));
+      this.emitProgress(params.customerId, {
+        phase: `Matched ${reviewItems.length} vacancies — waiting for your review before submitting...`,
+        sentCount: 0,
+        totalTarget: maxSmtpEmailsPerRun,
+      });
+      const reviewResp = await reviewCb(reviewItems);
+      if (reviewResp.cancelled || !reviewResp.approvedIds || reviewResp.approvedIds.length === 0) {
+        return [];
+      }
+      const approvedSet = new Set(reviewResp.approvedIds);
+      activeTargetsForLoop = reviewPool.filter((_, idx) => approvedSet.has(`rev-${idx}`));
+      if (activeTargetsForLoop.length === 0) {
+        return [];
       }
     }
 

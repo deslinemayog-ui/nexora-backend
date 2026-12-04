@@ -332,9 +332,34 @@ export const App: React.FC = () => {
         includeBusinessPlan: boolean;
         includeOtherInvestorDocs: boolean;
       },
+      reviewBeforeSubmitOverride?: boolean,
     ) => void;
   } | null>(null);
   const [submissionMode, setSubmissionMode] = useState<'EMAIL_ONLY' | 'FORM_ONLY' | 'BOTH'>('EMAIL_ONLY');
+  const [reviewBeforeSubmit, setReviewBeforeSubmit] = useState<boolean>(true);
+  const [pendingJobReviewModal, setPendingJobReviewModal] = useState<{
+    jobId: string;
+    id: string;
+    maxSubmissions: number;
+    targets: Array<{
+      id: string;
+      name: string;
+      company?: string;
+      source?: string;
+      location?: string;
+      category: string;
+      portalUrl: string;
+      applicationUrl: string;
+      originalBoardUrl?: string;
+      contactEmail?: string;
+      matchScore?: number;
+      fitReason?: string;
+      focusSummary: string;
+      preselected: boolean;
+    }>;
+  } | null>(null);
+  const [selectedReviewJobIds, setSelectedReviewJobIds] = useState<Set<string>>(() => new Set());
+  const [isSubmittingJobReview, setIsSubmittingJobReview] = useState(false);
   const [pendingVerificationModal, setPendingVerificationModal] = useState<{
     jobId: string;
     id: string;
@@ -2623,6 +2648,7 @@ export const App: React.FC = () => {
       includeBusinessPlan: boolean;
       includeOtherInvestorDocs: boolean;
     },
+    reviewBeforeSubmitOverride?: boolean,
   ) => {
     const activeAttachments = textToSend ? [] : chatAttachments;
     const rawContent = textToSend || inputText;
@@ -2735,6 +2761,7 @@ export const App: React.FC = () => {
           agentType: effectiveAgent,
           maxSubmissions: maxSubmissionsOverride ?? submissionLimit,
           submissionMode: submissionModeOverride ?? submissionMode,
+          reviewBeforeSubmit: reviewBeforeSubmitOverride ?? reviewBeforeSubmit,
           costPerSubmissionCents: matchedCatalogAgent?.costPerSubmissionCents,
           deepThink: deepThinkMode,
           displayName,
@@ -2798,6 +2825,20 @@ export const App: React.FC = () => {
             if (!job) continue;
 
             if (job.status === 'RUNNING') {
+              if (job.pendingJobReview) {
+                setPendingJobReviewModal((prev) => {
+                  if (prev?.id === job.pendingJobReview.id) return prev;
+                  const nextTargets = Array.isArray(job.pendingJobReview.targets)
+                    ? job.pendingJobReview.targets
+                    : [];
+                  setSelectedReviewJobIds(
+                    new Set(nextTargets.filter((t: any) => t.preselected).map((t: any) => t.id)),
+                  );
+                  return { jobId, ...job.pendingJobReview };
+                });
+              } else {
+                setPendingJobReviewModal((prev) => (prev?.jobId === jobId ? null : prev));
+              }
               if (job.pendingVerification) {
                 setPendingVerificationModal((prev) =>
                   prev?.id === job.pendingVerification.id
@@ -2832,6 +2873,8 @@ export const App: React.FC = () => {
           } catch (pollErr) {
             if (pollErr instanceof Error) {
               setMessages((prev) => prev.filter((m) => m.id !== progressMsgId));
+              setPendingVerificationModal(null);
+              setPendingJobReviewModal(null);
               throw pollErr;
             }
           }
@@ -2839,6 +2882,7 @@ export const App: React.FC = () => {
 
         setMessages((prev) => prev.filter((m) => m.id !== progressMsgId));
         setPendingVerificationModal(null);
+        setPendingJobReviewModal(null);
         if (finishedPayload) {
           json = finishedPayload;
         }
@@ -5220,7 +5264,7 @@ export const App: React.FC = () => {
                                     danger: false,
                                     showSubmissionCountPicker: true,
                                     agentType: targetAgent,
-                                    onConfirm: (selectedCount, selectedMode, invAttach) => {
+                                    onConfirm: (selectedCount, selectedMode, invAttach, selectedReviewBeforeSubmit) => {
                                       setConfirmModal(null);
                                       handleSendMessage(
                                         `[Approved PDF: ${pdfName}]\nApproved. Please submit ${isInv ? 'my investor pitches' : 'the applications'} now.`,
@@ -5229,6 +5273,7 @@ export const App: React.FC = () => {
                                         selectedCount,
                                         selectedMode,
                                         invAttach,
+                                        selectedReviewBeforeSubmit,
                                       );
                                     },
                                   });
@@ -7117,7 +7162,7 @@ export const App: React.FC = () => {
                               danger: false,
                               showSubmissionCountPicker: true,
                               agentType: targetAgent,
-                              onConfirm: (selectedCount, selectedMode, invAttach) => {
+                              onConfirm: (selectedCount, selectedMode, invAttach, selectedReviewBeforeSubmit) => {
                                 setConfirmModal(null);
                                 handleSendMessage(
                                   `[Approved PDF: ${refName}]\nApproved. Please submit ${isInv ? 'my investor pitches' : 'the applications'} now.`,
@@ -7126,6 +7171,7 @@ export const App: React.FC = () => {
                                   selectedCount,
                                   selectedMode,
                                   invAttach,
+                                  selectedReviewBeforeSubmit,
                                 );
                               },
                             });
@@ -7493,6 +7539,50 @@ export const App: React.FC = () => {
                     </div>
                   </div>
 
+                  <div style={{ marginBottom: '12px' }}>
+                    <div
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        color: '#cbd5e1',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.05em',
+                        marginBottom: '6px',
+                      }}
+                    >
+                      Approval Mode
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px' }}>
+                      {(
+                        [
+                          { id: true, label: 'Review Before Submitting', hint: 'Inspect & pick jobs' },
+                          { id: false, label: 'Auto-Submit', hint: 'Send automatically' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = reviewBeforeSubmit === opt.id;
+                        return (
+                          <button
+                            key={String(opt.id)}
+                            type="button"
+                            onClick={() => setReviewBeforeSubmit(opt.id)}
+                            style={{
+                              padding: '7px 8px',
+                              borderRadius: '8px',
+                              border: active ? '1px solid #60a5fa' : '1px solid rgba(148,163,184,0.25)',
+                              background: active ? 'rgba(37, 99, 235, 0.35)' : 'rgba(30, 41, 59, 0.7)',
+                              color: '#f8fafc',
+                              cursor: 'pointer',
+                              textAlign: 'center',
+                            }}
+                          >
+                            <div style={{ fontSize: '12px', fontWeight: 700 }}>{opt.label}</div>
+                            <div style={{ fontSize: '10px', color: '#94a3b8' }}>{opt.hint}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div
                     style={{
                       borderTop: '1px solid rgba(148, 163, 184, 0.15)',
@@ -7536,6 +7626,7 @@ export const App: React.FC = () => {
                       confirmModal.showSubmissionCountPicker ? clampedCount : undefined,
                       confirmModal.showSubmissionCountPicker ? submissionMode : undefined,
                       isInvestorConfirm ? investorAttachDocs : undefined,
+                      confirmModal.showSubmissionCountPicker ? reviewBeforeSubmit : undefined,
                     )
                   }
                   className="chat-action-btn primary"
@@ -8173,6 +8264,249 @@ export const App: React.FC = () => {
                   : pendingVerificationModal.type === 'EMAIL_LINK'
                     ? "I've Clicked the Link — Continue"
                     : 'Submit Info & Continue'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Pre-Submission Vacancy Review Modal */}
+      {pendingJobReviewModal && (
+        <div
+          className="auth-modal-overlay"
+          style={{ zIndex: 1210 }}
+        >
+          <div
+            className="auth-modal-card"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '680px', width: '94vw', maxHeight: '88vh', display: 'flex', flexDirection: 'column', padding: '22px' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', gap: '12px' }}>
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#f8fafc' }}>
+                👀 Review Matched Vacancies Before Submitting
+              </h3>
+              <span
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  padding: '3px 9px',
+                  borderRadius: '999px',
+                  background: 'rgba(37, 99, 235, 0.28)',
+                  border: '1px solid rgba(96, 165, 250, 0.4)',
+                  color: '#93c5fd',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {selectedReviewJobIds.size} of {pendingJobReviewModal.targets.length} selected (up to {pendingJobReviewModal.maxSubmissions})
+              </span>
+            </div>
+            <p style={{ fontSize: '12px', color: '#94a3b8', lineHeight: 1.5, margin: '0 0 12px 0' }}>
+              Inspect each matched vacancy and its resolved company website / verified hiring contact. Uncheck any role you want to skip before Nexora AI sends your application.
+            </p>
+
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedReviewJobIds(new Set(pendingJobReviewModal.targets.map((t) => t.id)))
+                }
+                style={{
+                  padding: '5px 10px',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  borderRadius: '6px',
+                  border: '1px solid rgba(148, 163, 184, 0.3)',
+                  background: 'rgba(30, 41, 59, 0.8)',
+                  color: '#e2e8f0',
+                  cursor: 'pointer',
+                }}
+              >
+                Select All
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedReviewJobIds(new Set())}
+                style={{
+                  padding: '5px 10px',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  borderRadius: '6px',
+                  border: '1px solid rgba(148, 163, 184, 0.3)',
+                  background: 'rgba(30, 41, 59, 0.8)',
+                  color: '#e2e8f0',
+                  cursor: 'pointer',
+                }}
+              >
+                Deselect All
+              </button>
+            </div>
+
+            <div
+              style={{
+                flex: 1,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+                paddingRight: '4px',
+                marginBottom: '14px',
+              }}
+            >
+              {pendingJobReviewModal.targets.map((item) => {
+                const checked = selectedReviewJobIds.has(item.id);
+                return (
+                  <label
+                    key={item.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      border: checked ? '1px solid rgba(96, 165, 250, 0.55)' : '1px solid rgba(148, 163, 184, 0.2)',
+                      background: checked ? 'rgba(30, 58, 138, 0.22)' : 'rgba(15, 23, 42, 0.65)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setSelectedReviewJobIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(item.id)) next.delete(item.id);
+                          else next.add(item.id);
+                          return next;
+                        })
+                      }
+                      style={{ marginTop: '3px', width: '16px', height: '16px', accentColor: '#3b82f6', cursor: 'pointer' }}
+                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 700, color: '#f8fafc' }}>
+                          {item.name}
+                        </span>
+                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                          {item.source && (
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 700,
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                                background: 'rgba(16, 185, 129, 0.18)',
+                                color: '#6ee7b7',
+                                textTransform: 'uppercase',
+                              }}
+                            >
+                              {item.source.replace(/_/g, ' ')}
+                            </span>
+                          )}
+                          {typeof item.matchScore === 'number' && (
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 700,
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                                background: 'rgba(59, 130, 246, 0.2)',
+                                color: '#93c5fd',
+                              }}
+                            >
+                              Fit {item.matchScore}%
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '3px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                        {item.location && <span>📍 {item.location}</span>}
+                        {item.contactEmail && <span style={{ color: '#a5f3fc' }}>✉️ {item.contactEmail}</span>}
+                        {item.applicationUrl && (
+                          <a
+                            href={item.applicationUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            style={{ color: '#60a5fa', textDecoration: 'underline', wordBreak: 'break-all' }}
+                          >
+                            Company / Apply Site ↗
+                          </a>
+                        )}
+                      </div>
+                      {(item.fitReason || item.focusSummary) && (
+                        <div style={{ fontSize: '11px', color: '#cbd5e1', marginTop: '5px', lineHeight: 1.45 }}>
+                          {item.fitReason || item.focusSummary}
+                        </div>
+                      )}
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: '1px solid rgba(148, 163, 184, 0.15)', paddingTop: '12px' }}>
+              <button
+                type="button"
+                disabled={isSubmittingJobReview}
+                onClick={async () => {
+                  if (!pendingJobReviewModal) return;
+                  setIsSubmittingJobReview(true);
+                  try {
+                    await apiFetch(
+                      `/api/v1/webchat/job/${encodeURIComponent(pendingJobReviewModal.jobId)}/review`,
+                      {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          reviewId: pendingJobReviewModal.id,
+                          cancelled: true,
+                        }),
+                      },
+                    );
+                  } finally {
+                    setIsSubmittingJobReview(false);
+                    setPendingJobReviewModal(null);
+                  }
+                }}
+                className="chat-action-btn"
+                style={{ padding: '8px 14px' }}
+              >
+                Cancel (Don&apos;t Submit)
+              </button>
+              <button
+                type="button"
+                disabled={isSubmittingJobReview || selectedReviewJobIds.size === 0}
+                onClick={async () => {
+                  if (!pendingJobReviewModal || selectedReviewJobIds.size === 0) return;
+                  setIsSubmittingJobReview(true);
+                  try {
+                    await apiFetch(
+                      `/api/v1/webchat/job/${encodeURIComponent(pendingJobReviewModal.jobId)}/review`,
+                      {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          reviewId: pendingJobReviewModal.id,
+                          approvedIds: Array.from(selectedReviewJobIds),
+                        }),
+                      },
+                    );
+                  } finally {
+                    setIsSubmittingJobReview(false);
+                    setPendingJobReviewModal(null);
+                  }
+                }}
+                className="chat-action-btn primary"
+                style={{
+                  padding: '8px 16px',
+                  background: '#2563eb',
+                  borderColor: '#3b82f6',
+                  color: '#ffffff',
+                  opacity: selectedReviewJobIds.size === 0 ? 0.5 : 1,
+                  cursor: selectedReviewJobIds.size === 0 ? 'not-allowed' : 'pointer',
+                }}
+              >
+                Submit Selected ({selectedReviewJobIds.size})
               </button>
             </div>
           </div>

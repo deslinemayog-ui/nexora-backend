@@ -274,6 +274,54 @@ export function matchReplyToSubmission(
     }
   }
 
+  // 4. New-thread recruiter outreach (without a "Re:" prefix):
+  // guard against shared test inboxes and automated no-reply/newsletter senders.
+  const isAutomatedOrShared =
+    !fromEmail ||
+    fromEmail === sharedTestEmail ||
+    /^(?:no[-_.]?reply|noreply|newsletter|marketing|digest|notifications?|mailer-daemon|postmaster)@/i.test(
+      fromEmail,
+    );
+
+  if (!isAutomatedOrShared) {
+    const fromDomain = fromEmail.split('@')[1] || '';
+    const isFreeMail = /^(?:gmail|yahoo|outlook|hotmail|live|icloud|protonmail|aol)\./i.test(fromDomain);
+    const fromNameLower = (reply.fromName || '').toLowerCase();
+    const genericCompanyTokens = new Set([
+      'jobs', 'job', 'team', 'hiring', 'careers', 'career', 'talent', 'recruit', 'recruitment',
+      'group', 'limited', 'ltd', 'pty', 'inc', 'corp', 'company', 'services', 'solutions', 'global',
+    ]);
+
+    for (const sub of submissions) {
+      const contact = (sub.contactEmail || '').toLowerCase();
+      const delivered = (sub.deliveredToEmail || '').toLowerCase();
+      const contactDomain = contact.split('@')[1] || '';
+      const deliveredDomain = delivered.split('@')[1] || '';
+
+      if (sub.targetName && sub.targetName.length >= 6 && subjectLower.includes(sub.targetName.toLowerCase())) {
+        const domainMatches =
+          !isFreeMail &&
+          Boolean(fromDomain) &&
+          ((contactDomain && fromDomain === contactDomain) ||
+            (deliveredDomain && delivered !== sharedTestEmail && fromDomain === deliveredDomain));
+        const companyTokens = sub.targetName
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, ' ')
+          .split(/\s+/)
+          .filter((t) => t.length >= 4 && !genericCompanyTokens.has(t));
+        const senderNameMatches = companyTokens.some((tok) => fromNameLower.includes(tok));
+
+        if (domainMatches || senderNameMatches) {
+          return sub;
+        }
+      }
+
+      if ((contact && fromEmail === contact) || (delivered && delivered !== sharedTestEmail && fromEmail === delivered)) {
+        return sub;
+      }
+    }
+  }
+
   return undefined;
 }
 

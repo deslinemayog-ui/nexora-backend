@@ -9,6 +9,7 @@ import {
   type EmailCandidateContext,
   type OutreachPurpose,
 } from './email-verifier.service';
+import { getJobSearchApiConfig } from './job-search-config.service';
 import { looksLikeSpaShell, renderSpaPageHtml } from './spa-renderer.service';
 import { verifiedContactsStore } from './verified-contacts.store';
 import {
@@ -23,6 +24,8 @@ export interface JobApiListing {
   id: string;
   source:
   | 'linkedin'
+  | 'serpapi_indeed'
+  | 'serpapi_google_jobs'
   | 'indeed_jsearch'
   | 'indeed_publisher'
   | 'adzuna'
@@ -53,6 +56,7 @@ export interface JobApiListing {
   postedDate?: string;
   url: string;
   applyUrl: string;
+  originalBoardUrl?: string;
   salary?: string;
   description: string;
   contactEmail?: string;
@@ -60,6 +64,7 @@ export interface JobApiListing {
   emailVerifiedByAi?: boolean;
   emailConfidence?: number;
   emailVerificationReason?: string;
+  fitReason?: string;
   tags: string[];
   matchScore: number;
 }
@@ -112,6 +117,9 @@ const AGGREGATOR_AND_NOISE_DOMAINS = [
   'bizcommunity.',
   'recruit.net',
   'jooble.',
+  'jobrapido.',
+  'careerjunction.',
+  'whatjobs.',
   'talent.com',
   'neuvoo.',
   'simplyhired.',
@@ -277,6 +285,16 @@ const SPECIALTY_STACK_PATTERNS: Array<{ id: string; titleRegex: RegExp; candidat
   { id: 'data_ml', titleRegex: /\b(data\s+scientist|machine\s+learning|mlops|deep\s+learning|nlp\s+engineer)\b/i, candidateRegex: /\b(data\s+scien|machine\s+learning|pytorch|tensorflow|mlops)\b/i },
   { id: 'cyber_soc', titleRegex: /\b(soc\b|secops|devsecops|cyber\s*security|security\s+operations|threat\s+detection|siem|penetration\s+test|appsec|infosec)\b/i, candidateRegex: /\b(soc\b|secops|devsecops|cyber\s*security|siem|penetration|appsec|infosec)\b/i },
   { id: 'cobol', titleRegex: /\b(cobol|mainframe|fortran|delphi)\b/i, candidateRegex: /\b(cobol|mainframe|fortran|delphi)\b/i },
+  { id: 'react_native', titleRegex: /\b(react[\s-]*native|expo\s+(?:developer|engineer)|cross[- ]?platform\s+mobile)\b/i, candidateRegex: /\b(react[\s-]*native|expo)\b/i },
+  { id: 'mobile_generic', titleRegex: /\b(mobile\s+(?:app\s+)?(?:developer|engineer|architect)|ios\s*\/\s*android|android\s*\/\s*ios)\b/i, candidateRegex: /\b(react[\s-]*native|flutter|swift|swiftui|kotlin|ios|android|mobile\s+(?:app|dev|engineer)|xamarin|ionic|capacitor|expo)\b/i },
+  { id: 'svelte', titleRegex: /\b(svelte|sveltekit)\b/i, candidateRegex: /\b(svelte|sveltekit)\b/i },
+  { id: 'shopify', titleRegex: /\b(shopify\s+(?:developer|engineer|plus)|liquid\s+developer)\b/i, candidateRegex: /\b(shopify|liquid)\b/i },
+  { id: 'devops_sre', titleRegex: /\b(devops\s+engineer|site\s+reliability\s+engineer|\bsre\b|kubernetes\s+engineer|terraform\s+engineer|cloud\s+infrastructure\s+engineer)\b/i, candidateRegex: /\b(devops|sre|site\s+reliability|kubernetes|k8s|terraform|ansible|helm)\b/i },
+  { id: 'qa_automation', titleRegex: /\b(qa\s+(?:engineer|automation|analyst|tester)|test\s+automation\s+engineer|sdet|quality\s+assurance\s+engineer)\b/i, candidateRegex: /\b(qa\b|quality\s+assurance|sdet|selenium|cypress|playwright|test\s+automation)\b/i },
+  { id: 'game_dev', titleRegex: /\b(unity\s+(?:developer|engineer)|unreal\s+engine|game\s+(?:developer|engineer|programmer))\b/i, candidateRegex: /\b(unity|unreal|godot|game\s+dev)\b/i },
+  { id: 'blockchain_web3', titleRegex: /\b(solidity|web3\s+(?:developer|engineer)|blockchain\s+(?:developer|engineer)|smart\s+contract)\b/i, candidateRegex: /\b(solidity|web3|blockchain|smart\s+contract|ethereum)\b/i },
+  { id: 'database_dba', titleRegex: /\b(database\s+administrator|\bdba\b|oracle\s+pl\/sql|sql\s+server\s+dba)\b/i, candidateRegex: /\b(dba\b|database\s+administrator|pl\/sql|oracle\s+db)\b/i },
+  { id: 'bi_powerbi', titleRegex: /\b(power\s*bi\s+(?:developer|analyst)|tableau\s+developer|qlik|business\s+intelligence\s+developer)\b/i, candidateRegex: /\b(power\s*bi|tableau|qlik|business\s+intelligence)\b/i },
 ];
 
 const DESCRIPTION_SPECIALTY_MISMATCH_PATTERNS: Array<{ id: string; descRegex: RegExp; candidateRegex: RegExp }> = [
@@ -289,6 +307,18 @@ const DESCRIPTION_SPECIALTY_MISMATCH_PATTERNS: Array<{ id: string; descRegex: Re
   { id: 'ios_swift_desc', descRegex: /\b(swift|swiftui|uikit|objective-c)\b/i, candidateRegex: /\b(swift|swiftui|uikit|objective-c)\b/i },
   { id: 'android_kotlin_desc', descRegex: /\b(kotlin|jetpack\s+compose)\b/i, candidateRegex: /\b(kotlin|jetpack\s+compose)\b/i },
   { id: 'cyber_soc_desc', descRegex: /\b(security\s+operations\s+center|agentic\s+soc|siem|soar|threat\s+hunting|incident\s+response\s+platform)\b/i, candidateRegex: /\b(soc\b|secops|siem|soar|cyber\s*security|threat\s+hunting)\b/i },
+  {
+    id: 'react_native_desc',
+    descRegex:
+      /\b(?:experience\s+(?:with|in)|proficient\s+in|strong\s+(?:knowledge\s+of|experience\s+in)|building\s+(?:mobile\s+)?apps?\s+(?:with|in)|must\s+have|required[^.\n]{0,40})\s*react[\s-]*native\b|\breact[\s-]*native\s+(?:developer|engineer|experience\s+is\s+(?:required|essential|mandatory))\b|(?:requirements?|skills?|tech\s*stack|qualifications?)[:\s]+[^.\n]{0,80}\breact[\s-]*native\b/i,
+    candidateRegex: /\b(react[\s-]*native|expo)\b/i,
+  },
+  {
+    id: 'flutter_desc',
+    descRegex:
+      /\b(?:experience\s+(?:with|in)|proficient\s+in|strong\s+(?:knowledge\s+of|experience\s+in)|must\s+have|required[^.\n]{0,40})\s*flutter\b|\bflutter\s+(?:developer|engineer|experience\s+is\s+(?:required|essential|mandatory))\b/i,
+    candidateRegex: /\b(flutter|dart)\b/i,
+  },
 ];
 
 export function hasDisqualifyingStackMismatch(
@@ -453,7 +483,14 @@ export function scoreJobListing(
     const s = skill.toLowerCase().trim();
     if (s.length < 2) continue;
     const escaped = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
+    const regex =
+      s === 'react' || s === 'react.js' || s === 'reactjs'
+        ? /(?:^|[^a-z0-9])react(?:\.?js)?(?!\s*native\b)(?:$|[^a-z0-9])/i
+        : s === 'java'
+          ? /(?:^|[^a-z0-9])java(?!script\b)(?:$|[^a-z0-9])/i
+          : s === 'go'
+            ? /(?:^|[^a-z0-9])(?:golang|go\s+(?:developer|engineer|backend))(?:$|[^a-z0-9])/i
+            : new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
     if (regex.test(job.title)) {
       score += 20;
       if (!genericSkills.has(s)) coreSkillMatches += 1;
@@ -496,6 +533,8 @@ export function scoreJobListing(
     job.source === 'teamtailor' ||
     job.source === 'workday'
   ) {
+    score += 7;
+  } else if (job.source === 'serpapi_indeed' || job.source === 'serpapi_google_jobs') {
     score += 7;
   } else if (job.source === 'indeed_jsearch' || job.source === 'indeed_publisher' || job.source === 'adzuna') {
     score += 5;
@@ -566,6 +605,81 @@ export function parseLinkedInGuestCards(
   return items;
 }
 
+/**
+ * Parses SerpAPI `google_jobs` results into normalized Nexora job listings,
+ * preferring non-aggregator direct employer URLs when available and tagging Indeed results.
+ */
+export function parseSerpApiGoogleJobsResults(
+  rawJobs: Array<Record<string, any>>,
+  query: Pick<JobSearchQuery, 'role' | 'targetCountry'>,
+  opts?: { indeedOnly?: boolean },
+): Array<Omit<JobApiListing, 'matchScore'>> {
+  if (!Array.isArray(rawJobs)) return [];
+  const items: Array<Omit<JobApiListing, 'matchScore'>> = [];
+
+  for (let idx = 0; idx < rawJobs.length; idx++) {
+    const j = rawJobs[idx];
+    if (!j || typeof j !== 'object') continue;
+    const title = String(j.title || j.job_title || query.role || '').trim();
+    const company = String(j.company_name || 'Hiring Company').trim();
+    if (!title || !company) continue;
+
+    const desc = stripHtml(j.description || '');
+    const options = Array.isArray(j.apply_options)
+      ? (j.apply_options as Array<{ title?: string; link?: string }>)
+      : [];
+    const directOpt = options.find((o) => o?.link && !isAggregatorOrNoiseHost(o.link));
+    const fallbackOpt = options.find((o) => o?.link);
+    const rawSourceLink = typeof j.source_link === 'string' && j.source_link.startsWith('http') ? j.source_link : '';
+    const rawShareLink = typeof j.share_link === 'string' && j.share_link.startsWith('http') ? j.share_link : '';
+    const chosenUrl =
+      directOpt?.link ||
+      (rawSourceLink && !isAggregatorOrNoiseHost(rawSourceLink) ? rawSourceLink : '') ||
+      fallbackOpt?.link ||
+      rawSourceLink ||
+      rawShareLink ||
+      'https://www.google.com/search?ibp=htl;jobs';
+
+    const via = String(j.via || '');
+    const extensions = Array.isArray(j.extensions)
+      ? (j.extensions as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+    const postedDate =
+      (typeof j.detected_extensions?.posted_at === 'string' ? j.detected_extensions.posted_at : undefined) ||
+      extensions.find((e) => /\b(ago|today|yesterday|hour|day|week)\b/i.test(e));
+    const salary =
+      typeof j.detected_extensions?.salary === 'string'
+        ? j.detected_extensions.salary
+        : extensions.find((e) => /[$£€R]\s*\d|per\s+(?:hour|month|year|annum)/i.test(e));
+    const isIndeedListing = Boolean(opts?.indeedOnly || /\bindeed\b/i.test(via) || /\bindeed\./i.test(fallbackOpt?.link || rawSourceLink));
+    const source: JobApiListing['source'] = isIndeedListing ? 'serpapi_indeed' : 'serpapi_google_jobs';
+
+    items.push({
+      id: `${source}-${Buffer.from(`${company}::${title}`).toString('base64').slice(0, 14)}-${idx}`,
+      source,
+      title,
+      company,
+      location: String(j.location || query.targetCountry || 'Remote').trim(),
+      postedDate,
+      url: chosenUrl,
+      applyUrl: chosenUrl,
+      originalBoardUrl: isAggregatorOrNoiseHost(chosenUrl) ? chosenUrl : fallbackOpt?.link || rawSourceLink || undefined,
+      salary,
+      description: desc.slice(0, 900),
+      contactEmail: extractEmailFromText(desc),
+      tags: Array.from(
+        new Set([
+          ...(isIndeedListing ? ['Indeed'] : ['Google Jobs']),
+          ...(via ? [via] : []),
+          ...extensions.slice(0, 4),
+        ]),
+      ),
+    });
+  }
+
+  return items;
+}
+
 export class JobSearchApiService {
   /**
    * Queries all configured Job Search APIs (Indeed/JSearch, Adzuna, Remotive, Arbeitnow, Jobicy, The Muse)
@@ -577,6 +691,7 @@ export class JobSearchApiService {
   }> {
     const limit = query.limit ?? 10;
     const sourcesUsed: string[] = [];
+    const apiCfg = await getJobSearchApiConfig();
 
     const titlesToSearch = Array.from(
       new Set([query.role, ...(query.searchTitles || [])].map((t) => t.trim()).filter(Boolean)),
@@ -599,16 +714,25 @@ export class JobSearchApiService {
     for (let titleIdx = 0; titleIdx < titlesToSearch.length; titleIdx++) {
       const title = titlesToSearch[titleIdx]!;
       const subQuery: JobSearchQuery = { ...query, role: title };
+      // SerpAPI Google Jobs (+ Indeed query) on primary title to maximize coverage & conserve SerpAPI credits
+      if (titleIdx === 0 && apiCfg.enableSerpApi && apiCfg.serpApiKey) {
+        tasks.push(this.fetchSerpApiGoogleJobs(subQuery, apiCfg.serpApiKey, { indeedOnly: false }));
+        if (apiCfg.enableSerpApiIndeedQuery) {
+          tasks.push(this.fetchSerpApiGoogleJobs(subQuery, apiCfg.serpApiKey, { indeedOnly: true }));
+        }
+      }
       // Stagger & cap LinkedIn public guest queries (max 2 titles per search) to avoid 429 burst limits
-      if (titleIdx === 0) {
-        tasks.push(this.fetchLinkedInPublicJobs(subQuery));
-      } else if (titleIdx === 1) {
-        tasks.push(
-          new Promise((r) => setTimeout(r, 650)).then(() => this.fetchLinkedInPublicJobs(subQuery)),
-        );
+      if (apiCfg.enableLinkedInGuest) {
+        if (titleIdx === 0) {
+          tasks.push(this.fetchLinkedInPublicJobs(subQuery));
+        } else if (titleIdx === 1) {
+          tasks.push(
+            new Promise((r) => setTimeout(r, 650)).then(() => this.fetchLinkedInPublicJobs(subQuery)),
+          );
+        }
       }
       tasks.push(this.fetchDirectIndustryCompanies(subQuery));
-      if (process.env.ADZUNA_APP_ID && process.env.ADZUNA_APP_KEY) {
+      if (apiCfg.enableAdzuna && apiCfg.adzunaAppId && apiCfg.adzunaAppKey) {
         for (const cc of adzunaCountries) {
           const ccQuery: JobSearchQuery = cc
             ? {
@@ -623,17 +747,17 @@ export class JobSearchApiService {
                         : 'Canada',
               }
             : subQuery;
-          tasks.push(this.fetchAdzuna(ccQuery, process.env.ADZUNA_APP_ID, process.env.ADZUNA_APP_KEY));
+          tasks.push(this.fetchAdzuna(ccQuery, apiCfg.adzunaAppId, apiCfg.adzunaAppKey));
         }
       }
-      if (process.env.RAPIDAPI_KEY) {
-        tasks.push(this.fetchIndeedViaJSearch(subQuery, process.env.RAPIDAPI_KEY));
+      if (apiCfg.enableJSearch && apiCfg.rapidApiKey) {
+        tasks.push(this.fetchIndeedViaJSearch(subQuery, apiCfg.rapidApiKey));
       }
-      if (process.env.INDEED_PUBLISHER_ID) {
-        tasks.push(this.fetchIndeedPublisher(subQuery, process.env.INDEED_PUBLISHER_ID));
+      if (apiCfg.indeedPublisherId) {
+        tasks.push(this.fetchIndeedPublisher(subQuery, apiCfg.indeedPublisherId));
       }
-      if (process.env.JOOBLE_API_KEY) {
-        tasks.push(this.fetchJooble(subQuery, process.env.JOOBLE_API_KEY));
+      if (apiCfg.enableJooble && apiCfg.joobleApiKey) {
+        tasks.push(this.fetchJooble(subQuery, apiCfg.joobleApiKey));
       }
       // Reed UK disabled for now
       if (isTechRole) {
@@ -746,7 +870,14 @@ export class JobSearchApiService {
     };
 
     const enrichSingleJob = async (job: JobApiListing): Promise<void> => {
-      if (job.emailVerifiedByAi === true && isValidCompanyEmail(job.contactEmail)) {
+      const needsCompanySiteLookup =
+        isAggregatorOrNoiseHost(job.applyUrl) || isAggregatorOrNoiseHost(job.url);
+
+      if (
+        job.emailVerifiedByAi === true &&
+        isValidCompanyEmail(job.contactEmail) &&
+        !needsCompanySiteLookup
+      ) {
         return;
       }
 
@@ -759,6 +890,10 @@ export class JobSearchApiService {
         job.emailVerificationReason = `Matched active ${job.source.toUpperCase()} vacancy to pre-verified directory contact (${knownOrg.reason})`;
         if (knownOrg.websiteUrl && isAggregatorOrNoiseHost(job.url)) {
           job.url = knownOrg.websiteUrl;
+        }
+        if ((knownOrg.sourceUrl || knownOrg.websiteUrl) && isAggregatorOrNoiseHost(job.applyUrl)) {
+          job.originalBoardUrl = job.originalBoardUrl || job.applyUrl;
+          job.applyUrl = knownOrg.sourceUrl || knownOrg.websiteUrl!;
         }
         job.matchScore += 55;
         return;
@@ -779,9 +914,15 @@ export class JobSearchApiService {
       );
 
       // 1. Scrape the job detail / Adzuna redirect page for real emails + context & fuller description
-      //    (Skip direct scrape of linkedin.com/jobs/view URLs since detail pages are login/challenge-gated; go straight to company website!)
-      const isLinkedInUrl = job.source === 'linkedin' || /linkedin\.com/i.test(job.applyUrl || '');
-      if (job.applyUrl && job.applyUrl.startsWith('http') && !isLinkedInUrl && gatheredCandidates.length === 0) {
+      //    (Skip direct scrape of LinkedIn/Indeed URLs since detail pages are login/challenge-gated; go straight to company website!)
+      const isGateProtectedBoard =
+        job.source === 'linkedin' || /linkedin\.com|indeed\./i.test(job.applyUrl || '');
+      if (
+        job.applyUrl &&
+        job.applyUrl.startsWith('http') &&
+        !isGateProtectedBoard &&
+        gatheredCandidates.length === 0
+      ) {
         const detailPage = await fetchHtmlQuick(job.applyUrl, 4500);
         if (detailPage) {
           const pageText = stripHtml(detailPage.html);
@@ -793,6 +934,9 @@ export class JobSearchApiService {
             job.description = pageText.slice(0, 1500);
           }
           if (detailPage.finalUrl && !isAggregatorOrNoiseHost(detailPage.finalUrl)) {
+            if (isAggregatorOrNoiseHost(job.applyUrl)) {
+              job.originalBoardUrl = job.originalBoardUrl || job.applyUrl;
+            }
             job.applyUrl = detailPage.finalUrl;
           }
         }
@@ -809,11 +953,13 @@ export class JobSearchApiService {
       }
       job.matchScore = rescored;
 
-      // 2. If still no candidate emails, search Bing + DuckDuckGo + company website (careers/jobs/contact)
-      const genericCompany = /^(adzuna employer|hiring company|remote company|tech employer)$/i.test(
+      // 2. If still no candidate emails OR the apply link is on Indeed/LinkedIn/aggregator,
+      //    look up the company's real website + careers/vacancies page!
+      const genericCompany = /^(adzuna employer|hiring company|remote company|tech employer|indeed employer|your route to prosperity)$/i.test(
         job.company.trim(),
       );
-      if (gatheredCandidates.length === 0 && !genericCompany) {
+      const stillAggregatorApply = isAggregatorOrNoiseHost(job.applyUrl) || isAggregatorOrNoiseHost(job.url);
+      if ((gatheredCandidates.length === 0 || stillAggregatorApply) && !genericCompany) {
         const found = await this.findRealCompanyEmailViaWeb(
           job.company,
           query.targetCountry,
@@ -821,9 +967,19 @@ export class JobSearchApiService {
         );
         if (found?.candidates && found.candidates.length > 0) {
           gatheredCandidates = mergeEmailCandidates(gatheredCandidates, found.candidates);
-          if (found.websiteUrl && isAggregatorOrNoiseHost(job.url)) {
-            job.url = found.websiteUrl;
-          }
+        }
+        if (found?.websiteUrl && isAggregatorOrNoiseHost(job.url) && !isAggregatorOrNoiseHost(found.websiteUrl)) {
+          job.url = found.websiteUrl;
+        }
+        const resolvedCompanyApply = found?.careersUrl || found?.websiteUrl;
+        if (
+          resolvedCompanyApply &&
+          isAggregatorOrNoiseHost(job.applyUrl) &&
+          !isAggregatorOrNoiseHost(resolvedCompanyApply)
+        ) {
+          job.originalBoardUrl = job.originalBoardUrl || job.applyUrl;
+          job.applyUrl = resolvedCompanyApply;
+          job.matchScore += 8;
         }
       }
 
@@ -851,7 +1007,7 @@ export class JobSearchApiService {
     };
 
     // Throttled enrichment (5 at a time) + batched AI email gatekeeper per chunk,
-    // stopping the instant we reach `targetCount` unique AI-verified jobs!
+    // stopping the instant we reach `targetCount` unique AI-verified jobs (or resolved direct company URLs in FORM_ONLY)!
     const enrichDeadlineMs = Date.now() + Math.min(360_000, Math.max(60_000, limit * 5000));
     const enrichThrottledUntilTarget = async (
       pool: JobApiListing[],
@@ -862,16 +1018,26 @@ export class JobSearchApiService {
       const CHUNK_SIZE = 5;
       for (let i = 0; i < pool.length; i += CHUNK_SIZE) {
         if (Date.now() > deadlineMs) break;
-        const currentVerified = dedupeUniqueByCompanyAndEmail([
-          ...alreadyVerified,
-          ...pool.filter(
-            (j) =>
-              j.matchScore >= 0 &&
-              j.emailVerifiedByAi === true &&
-              isValidCompanyEmail(j.contactEmail),
-          ),
-        ]);
-        if (currentVerified.length >= targetCount) break;
+        const readyJobs =
+          query.requireVerifiedEmail === false
+            ? [
+                ...alreadyVerified,
+                ...pool.filter(
+                  (j) =>
+                    j.matchScore >= 0 &&
+                    Boolean(j.applyUrl && !isAggregatorOrNoiseHost(j.applyUrl)),
+                ),
+              ]
+            : [
+                ...alreadyVerified,
+                ...pool.filter(
+                  (j) =>
+                    j.matchScore >= 0 &&
+                    j.emailVerifiedByAi === true &&
+                    isValidCompanyEmail(j.contactEmail),
+                ),
+              ];
+        if (dedupeUniqueByCompanyAndEmail(readyJobs).length >= targetCount) break;
         const chunk = pool.slice(i, i + CHUNK_SIZE);
         await Promise.allSettled(chunk.map((job) => enrichSingleJob(job)));
         await verifyJobEmailsBatch(chunk);
@@ -1150,7 +1316,7 @@ export class JobSearchApiService {
       const maxPages = limit > 30 ? 6 : limit > 10 ? 4 : 2;
       for (let page = 2; page <= maxPages && getVerifiedSoFar().length < limit && Date.now() < freshEnrichDeadlineMs; page++) {
         const pageTasks: Array<Promise<{ source: string; items: Array<Omit<JobApiListing, 'matchScore'>> }>> = [];
-        if (titlesToSearch[0]) {
+        if (titlesToSearch[0] && apiCfg.enableLinkedInGuest) {
           pageTasks.push(this.fetchLinkedInPublicJobs({ ...query, role: titlesToSearch[0], page }));
         }
         for (const title of titlesToSearch) {
@@ -1172,11 +1338,11 @@ export class JobSearchApiService {
                   }
                 : {}),
             };
-            if (process.env.ADZUNA_APP_ID && process.env.ADZUNA_APP_KEY) {
-              pageTasks.push(this.fetchAdzuna(pagedQuery, process.env.ADZUNA_APP_ID, process.env.ADZUNA_APP_KEY));
+            if (apiCfg.enableAdzuna && apiCfg.adzunaAppId && apiCfg.adzunaAppKey) {
+              pageTasks.push(this.fetchAdzuna(pagedQuery, apiCfg.adzunaAppId, apiCfg.adzunaAppKey));
             }
-            if (process.env.RAPIDAPI_KEY) {
-              pageTasks.push(this.fetchIndeedViaJSearch(pagedQuery, process.env.RAPIDAPI_KEY));
+            if (apiCfg.enableJSearch && apiCfg.rapidApiKey) {
+              pageTasks.push(this.fetchIndeedViaJSearch(pagedQuery, apiCfg.rapidApiKey));
             }
           }
         }
@@ -1348,6 +1514,59 @@ export class JobSearchApiService {
       return { source: 'linkedin', items };
     } catch {
       return { source: 'linkedin', items: [] };
+    }
+  }
+
+  /**
+   * Fetches live job openings (including Indeed-indexed roles) via SerpAPI `google_jobs`.
+   */
+  public async fetchSerpApiGoogleJobs(
+    query: JobSearchQuery,
+    apiKey: string,
+    opts?: { indeedOnly?: boolean },
+  ): Promise<{ source: string; items: Array<Omit<JobApiListing, 'matchScore'>> }> {
+    const fallbackSource = opts?.indeedOnly ? 'serpapi_indeed' : 'serpapi_google_jobs';
+    try {
+      const countryGlMap: Record<string, string> = {
+        'south africa': 'za',
+        sa: 'za',
+        'united kingdom': 'gb',
+        uk: 'gb',
+        england: 'gb',
+        scotland: 'gb',
+        britain: 'gb',
+        'united states': 'us',
+        usa: 'us',
+        us: 'us',
+        canada: 'ca',
+        australia: 'au',
+        germany: 'de',
+        deutschland: 'de',
+        netherlands: 'nl',
+        uae: 'ae',
+        dubai: 'ae',
+        ireland: 'ie',
+        'new zealand': 'nz',
+        nigeria: 'ng',
+        kenya: 'ke',
+        india: 'in',
+      };
+      const countryLower = (query.targetCountry || '').trim().toLowerCase();
+      const gl = Object.entries(countryGlMap).find(([k]) => countryLower.includes(k))?.[1] || 'us';
+      const countryHint =
+        query.targetCountry && !/anywhere|worldwide|global|remote|international/i.test(query.targetCountry)
+          ? query.targetCountry.trim()
+          : '';
+      const q = `${query.role}${countryHint ? ` ${countryHint}` : ''}${opts?.indeedOnly ? ' Indeed' : ''}`.trim();
+      const url = `https://serpapi.com/search.json?engine=google_jobs&q=${encodeURIComponent(q)}&hl=en&gl=${encodeURIComponent(gl)}&api_key=${encodeURIComponent(apiKey)}`;
+
+      const res = await fetch(url, { signal: AbortSignal.timeout(8500) });
+      if (!res.ok) return { source: fallbackSource, items: [] };
+      const json = (await res.json()) as { jobs_results?: Array<Record<string, any>> };
+      const items = parseSerpApiGoogleJobsResults(json.jobs_results || [], query, opts).slice(0, 15);
+      return { source: fallbackSource, items };
+    } catch {
+      return { source: fallbackSource, items: [] };
     }
   }
 
@@ -2177,11 +2396,12 @@ export class JobSearchApiService {
     companyName: string,
     targetCountry?: string,
     purpose: OutreachPurpose = 'JOB',
-  ): Promise<{ email?: string; candidates: EmailCandidateContext[]; websiteUrl?: string } | null> {
+  ): Promise<{ email?: string; candidates: EmailCandidateContext[]; websiteUrl?: string; careersUrl?: string } | null> {
     try {
       const candidateSites: string[] = [];
       const gatheredLists: EmailCandidateContext[][] = [];
       let bestWebsiteUrl: string | undefined;
+      let bestCareersUrl: string | undefined;
 
       // 0. If the company name itself is a domain (e.g. "Lemon.io", "Turing.com"), check it directly first!
       const cleanBrand = companyName.trim();
@@ -2231,7 +2451,7 @@ export class JobSearchApiService {
         }
       }
 
-      // 3. Scrape top matching company site + /careers, /jobs, /contact + discovered subpages
+      // 3. Scrape top matching company site + /vacancies, /careers, /jobs, /contact + discovered subpages
       const uniqueSites = Array.from(new Set(candidateSites)).slice(0, 2);
       for (const siteUrl of uniqueSites) {
         const page = await fetchHtmlQuick(siteUrl, 3000);
@@ -2241,6 +2461,13 @@ export class JobSearchApiService {
           sourceUrl: page.finalUrl,
         });
         if (pageCandidates.length > 0) gatheredLists.push(pageCandidates);
+
+        const homeAts = detectAtsFromHtmlOrUrl(page.html, page.finalUrl);
+        if (homeAts?.rawBoardUrl && !bestCareersUrl) {
+          bestCareersUrl = homeAts.rawBoardUrl;
+        } else if (/\/(?:careers?|vacancies|jobs|apply)\b/i.test(page.finalUrl) && !bestCareersUrl) {
+          bestCareersUrl = page.finalUrl;
+        }
 
         try {
           const origin = new URL(page.finalUrl).origin;
@@ -2257,6 +2484,13 @@ export class JobSearchApiService {
           );
           for (const subPage of subPages) {
             if (!subPage) continue;
+            if (!bestCareersUrl && /\/(?:vacancies|careers?|jobs)\b/i.test(subPage.finalUrl)) {
+              bestCareersUrl = subPage.finalUrl;
+            }
+            const subAts = detectAtsFromHtmlOrUrl(subPage.html, subPage.finalUrl);
+            if (subAts?.rawBoardUrl && !bestCareersUrl) {
+              bestCareersUrl = subAts.rawBoardUrl;
+            }
             const subCandidates = extractEmailCandidatesWithContext(subPage.html, {
               sourceUrl: subPage.finalUrl,
             });
@@ -2271,11 +2505,12 @@ export class JobSearchApiService {
       }
 
       const merged = mergeEmailCandidates(...gatheredLists);
-      if (merged.length === 0) return null;
+      if (merged.length === 0 && !bestWebsiteUrl && !bestCareersUrl) return null;
       return {
         email: merged[0]?.email,
         candidates: merged,
         websiteUrl: bestWebsiteUrl,
+        careersUrl: bestCareersUrl || bestWebsiteUrl,
       };
     } catch {
       return null;
