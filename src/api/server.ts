@@ -1046,11 +1046,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
 
       const trimmedResolved = resolvedText.trim().toLowerCase();
       const isShortYesApproval =
-        trimmedResolved.length <= 40 &&
+        trimmedResolved.length <= 24 &&
         /^(?:yes|yeah|yep|yup|sure|ok|okay|please\s+do|proceed|go\s+ahead|submit|apply|do\s+it|confirm)\b/i.test(
           trimmedResolved,
         ) &&
-        !/\b(?:no|not|don'?t|wait|cancel|stop|later|change|edit|modify)\b/i.test(trimmedResolved);
+        !/\b(?:no|not|don'?t|wait|cancel|stop|later|change|edit|modify|but|however|instead|focus|switch|for\s+now|let'?s|job\s+hunt|translate|what|how|why|where|when|who|can\s+you)\b/i.test(
+          trimmedResolved,
+        );
       const isApprovalSubmitMsg =
         isShortYesApproval ||
         /\b(?:approved\.?\s*please\s+submit|approve\s*(?:&|and)\s*submit|looks\s+good,?\s*(?:search\s+and\s+)?apply|confirm\s*(?:&|and)\s*submit|apply\s+on\s+candidate\s+behalf|submit\s+the\s+applications\s+now|yes,?\s*(?:submit|apply|send)|go\s+ahead\s+and\s+(?:apply|submit|send))\b/i.test(
