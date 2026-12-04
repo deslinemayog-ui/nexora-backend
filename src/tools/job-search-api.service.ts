@@ -1356,29 +1356,80 @@ export class JobSearchApiService {
     apiKey: string,
   ): Promise<{ source: string; items: Array<Omit<JobApiListing, 'matchScore'>> }> {
     try {
-      const q = `${query.role}${query.targetCountry ? ` in ${query.targetCountry}` : ''}`;
-      const url = `https://jsearch.p.rapidapi.com/search?query=${encodeURIComponent(q)}&num_pages=1`;
+      const countryIsoMap: Record<string, string> = {
+        'south africa': 'za',
+        sa: 'za',
+        'united kingdom': 'gb',
+        uk: 'gb',
+        'united states': 'us',
+        usa: 'us',
+        us: 'us',
+        canada: 'ca',
+        australia: 'au',
+        germany: 'de',
+        nigeria: 'ng',
+        kenya: 'ke',
+        uae: 'ae',
+        dubai: 'ae',
+        ireland: 'ie',
+        netherlands: 'nl',
+        'new zealand': 'nz',
+      };
+      const countryLower = (query.targetCountry || '').trim().toLowerCase();
+      const isoCountry = Object.entries(countryIsoMap).find(([k]) => countryLower.includes(k))?.[1];
+      const q = `${query.role}${query.targetCountry && !/anywhere|worldwide|global/i.test(query.targetCountry) ? ` ${query.targetCountry}` : ''}`;
+      const pageNum = Math.max(1, query.page ?? 1);
+      const countryParam = isoCountry ? `&country=${encodeURIComponent(isoCountry)}` : '';
+      const url = `https://jsearch.p.rapidapi.com/search-v2?query=${encodeURIComponent(q)}&page=${pageNum}&num_pages=1${countryParam}`;
+
       const res = await fetch(url, {
         headers: {
           'X-RapidAPI-Key': apiKey,
           'X-RapidAPI-Host': 'jsearch.p.rapidapi.com',
         },
-        signal: AbortSignal.timeout(6500),
+        signal: AbortSignal.timeout(9500),
       });
       if (!res.ok) return { source: 'indeed_jsearch', items: [] };
-      const json = (await res.json()) as { data?: Array<Record<string, any>> };
-      const items = (json.data || []).slice(0, 10).map((j, idx) => {
+      const json = (await res.json()) as {
+        data?: Array<Record<string, any>> | { jobs?: Array<Record<string, any>> };
+      };
+      const rawJobs = Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.data?.jobs)
+          ? json.data.jobs
+          : [];
+
+      const items = rawJobs.slice(0, 12).map((j, idx) => {
         const desc = stripHtml(j.job_description || '');
-        const applyUrl = j.job_apply_link || j.job_google_link || 'https://www.indeed.com';
+        const options = Array.isArray(j.apply_options)
+          ? (j.apply_options as Array<{ publisher?: string; apply_link?: string; is_direct?: boolean }>)
+          : [];
+        const directOpt =
+          options.find((o) => o?.is_direct && o?.apply_link) ||
+          options.find((o) => o?.apply_link && !isAggregatorOrNoiseHost(o.apply_link));
+        const employerSite =
+          typeof j.employer_website === 'string' && /^https?:\/\//i.test(j.employer_website)
+            ? j.employer_website
+            : undefined;
+        const primaryApply =
+          directOpt?.apply_link || j.job_apply_link || j.job_google_link || 'https://www.indeed.com';
+        const bestUrl =
+          isAggregatorOrNoiseHost(primaryApply) && employerSite ? employerSite : primaryApply;
         const company = j.employer_name || 'Hiring Company';
+        const locationLabel =
+          j.job_location ||
+          [j.job_city, j.job_state, j.job_country].filter(Boolean).join(', ') ||
+          query.targetCountry ||
+          'Remote';
+
         return {
           id: `jsearch-${j.job_id || idx}`,
           source: 'indeed_jsearch' as const,
           title: j.job_title || query.role,
           company,
-          location: [j.job_city, j.job_country].filter(Boolean).join(', ') || 'Remote',
-          url: applyUrl,
-          applyUrl,
+          location: locationLabel,
+          url: bestUrl,
+          applyUrl: bestUrl,
           salary: j.job_min_salary && j.job_max_salary ? `${j.job_min_salary}-${j.job_max_salary}` : undefined,
           description: desc.slice(0, 500),
           contactEmail: extractEmailFromText(desc),
@@ -2193,7 +2244,7 @@ export class JobSearchApiService {
 
         try {
           const origin = new URL(page.finalUrl).origin;
-          const fixedSubs = [`${origin}/careers`, `${origin}/jobs`, `${origin}/contact`];
+          const fixedSubs = [`${origin}/vacancies`, `${origin}/careers`, `${origin}/jobs`, `${origin}/contact`];
           const discovered = discoverRelevantSubpageUrls(
             page.html,
             page.finalUrl,
@@ -2254,17 +2305,30 @@ export class JobSearchApiService {
         orgKeywords = 'care home OR home care OR aged care OR care agency';
       } else if (/\b(teacher|teaching|educator|lecturer|tutor|school|early\s*childhood|sen\s*teacher|headteacher)\b/.test(roleLower)) {
         orgKeywords = 'school OR international school OR academy OR education recruitment';
+      } else if (/\b(cleaner|janitor|housekeep|facilities|security|guard|general\s*worker|reception|admin|cashier|packer|retail|porter|messenger|steward)\b/.test(roleLower)) {
+        orgKeywords = 'vacancies OR staffing OR facilities OR hospitality OR recruitment agency';
       } else if (/\b(electrician|plumber|mechanic|welder|carpenter|chef|cook|hospitality|hotel|driver|construction|warehouse)\b/.test(roleLower)) {
         orgKeywords = 'company OR contractor OR workshop OR hotel OR recruitment agency';
       }
       const visaHint = query.purpose === 'VISA' ? 'visa sponsorship' : '';
-      const q = `${query.role} ${visaHint} ${country} ${orgKeywords} careers OR recruitment email`.replace(/\s+/g, ' ').trim();
-      const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(q)}&first=${firstOffset}${getBingMarketParams(country)}`;
-      const bing = await fetchHtmlQuick(bingUrl, 5000);
-      if (!bing) return { source: 'company_direct', items: [] };
+      const qPrimary = `${query.role} ${visaHint} ${country} ${orgKeywords} careers OR recruitment email`.replace(/\s+/g, ' ').trim();
+      const saSiteHint = /\bsouth africa\b|\bza\b/i.test(country) ? 'site:co.za ' : '';
+      const qVacancyPages = `${saSiteHint}"${query.role}" ${country} (vacancies OR careers) apply`.replace(/\s+/g, ' ').trim();
+      const marketParams = getBingMarketParams(country);
+
+      const [bingPrimary, bingVacancies] = await Promise.all([
+        fetchHtmlQuick(`https://www.bing.com/search?q=${encodeURIComponent(qPrimary)}&first=${firstOffset}${marketParams}`, 5000),
+        fetchHtmlQuick(`https://www.bing.com/search?q=${encodeURIComponent(qVacancyPages)}&first=${firstOffset}${marketParams}`, 5000),
+      ]);
+      if (!bingPrimary && !bingVacancies) return { source: 'company_direct', items: [] };
 
       const linkMatches = [
-        ...bing.html.matchAll(/<h2[^>]*><a[^>]+href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi),
+        ...(bingVacancies
+          ? [...bingVacancies.html.matchAll(/<h2[^>]*><a[^>]+href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)]
+          : []),
+        ...(bingPrimary
+          ? [...bingPrimary.html.matchAll(/<h2[^>]*><a[^>]+href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)]
+          : []),
       ];
 
       const targets: Array<{ url: string; title: string }> = [];
@@ -2277,7 +2341,7 @@ export class JobSearchApiService {
           if (seenHosts.has(host)) continue;
           seenHosts.add(host);
           targets.push({ url, title: stripHtml(m[2]) });
-          if (targets.length >= 10) break;
+          if (targets.length >= 12) break;
         } catch {
           // ignore
         }
@@ -2293,7 +2357,13 @@ export class JobSearchApiService {
           ];
           try {
             const origin = new URL(page.finalUrl).origin;
-            const fixedSubs = [`${origin}/careers`, `${origin}/jobs`, `${origin}/contact`, `${origin}/contact-us`];
+            const fixedSubs = [
+              `${origin}/vacancies`,
+              `${origin}/careers`,
+              `${origin}/jobs`,
+              `${origin}/contact`,
+              `${origin}/contact-us`,
+            ];
             const discovered = discoverRelevantSubpageUrls(
               page.html,
               page.finalUrl,
@@ -2318,18 +2388,29 @@ export class JobSearchApiService {
           const mergedCandidates = mergeEmailCandidates(...candidateLists);
           if (mergedCandidates.length === 0) return null;
 
+          const titleParts = t.title
+            .split(/[|\-–—:]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
           const companyName =
-            t.title.split(/[|\-–—:]/)[0]?.trim() ||
+            (titleParts.length > 1 ? titleParts[titleParts.length - 1] : titleParts[0]) ||
             new URL(page.finalUrl).hostname.replace(/^www\./, '');
+          const isVacancyPath = /\/(?:vacanc|career|job)/i.test(page.finalUrl);
+          const resolvedTitle =
+            isVacancyPath && titleParts[0] && titleParts[0].length >= 5
+              ? titleParts[0].slice(0, 85)
+              : `${query.role} — Direct Application`;
+
           return {
             id: `direct-p${pageNum}-${idx}-${Date.now()}`,
             source: 'company_direct' as const,
-            title: `${query.role} — Direct Application`,
+            title: resolvedTitle,
             company: companyName.slice(0, 70),
             location: query.targetCountry || 'Direct Employer',
             url: page.finalUrl,
             applyUrl: page.finalUrl,
             description: cleanText.slice(0, 500),
+            contactEmail: mergedCandidates[0]?.email,
             emailCandidates: mergedCandidates,
             tags: [query.role],
           };
