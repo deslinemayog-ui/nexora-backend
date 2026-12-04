@@ -1,7 +1,7 @@
 import { AgentType } from '../../database/types';
 import { env } from '../../config/env';
 import { buildTenantSessionKey } from '../../openclaw/openclaw.sessions';
-import type { OpenClawService } from '../../openclaw/openclaw.service';
+import { isLikelyNonEnglish, type OpenClawService } from '../../openclaw/openclaw.service';
 import { logger } from '../../utils/logger';
 
 export type IntentCategory =
@@ -249,9 +249,10 @@ export class IntentDetector {
 
     // If a specific specialist already matched with high confidence, or we're in tests / pure greeting, return fast
     const trimmed = rawText.trim();
-    const isSimpleGreeting = /^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks?|thank\s+you)[!?.]*$/i.test(
-      trimmed,
-    );
+    const isSimpleGreeting =
+      /^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks?|thank\s+you|ndeipi(?:[,\s]+wangu)?(?:[,\s]+urisei)?|mhoro(?:[,\s]+wangu)?|makadii|makadini|urisei|uri\s+sei|sawubona|unjani|molo|dumela|habari)[!?.]*$/i.test(
+        trimmed,
+      );
     if (
       heuristic.specialistAgent !== AgentType.RESEARCH_AGENT ||
       env.NODE_ENV === 'test' ||
@@ -289,7 +290,12 @@ export class IntentDetector {
 
       let rawRouterText = '';
       const fastGeminiKey = (process.env.GEMINI_LIVE_API_KEY || process.env.GEMINI_API_KEY || '').trim();
-      if (fastGeminiKey && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      if (
+        fastGeminiKey &&
+        isLikelyNonEnglish(trimmed) &&
+        process.env.NODE_ENV !== 'test' &&
+        !process.env.VITEST
+      ) {
         try {
           const gRes = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(fastGeminiKey)}`,

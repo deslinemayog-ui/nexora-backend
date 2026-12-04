@@ -3,7 +3,7 @@ import path from 'path';
 import pdfParse from 'pdf-parse';
 import { ActionCategory, AgentType, CustomerProfile, Project, Task } from '../database/types';
 import { env } from '../config/env';
-import { OpenClawService } from '../openclaw/openclaw.service';
+import { isLikelyNonEnglish, OpenClawService } from '../openclaw/openclaw.service';
 import { ExecuteAgentTurnOutput } from '../openclaw/openclaw.types';
 import { autonomousWorkerService } from '../tools/autonomous-worker.service';
 import { documentGeneratorService, type GeneratedDocumentResult } from '../tools/document-generator.service';
@@ -51,7 +51,7 @@ Return JSON ONLY:
 User message: """${msgRaw}"""`;
 
   const geminiKey = (process.env.GEMINI_LIVE_API_KEY || process.env.GEMINI_API_KEY || '').trim();
-  if (geminiKey) {
+  if (geminiKey && isLikelyNonEnglish(msgRaw)) {
     for (const model of ['gemini-3.5-flash-lite', 'gemini-3.5-flash']) {
       try {
         const res = await fetch(

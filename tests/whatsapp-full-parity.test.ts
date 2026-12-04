@@ -116,9 +116,9 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     });
     expect(menuRes.responseText).toContain('AI Job Agent');
     expect(menuRes.responseText).toContain('Visa & Relocation Agent');
-    expect(menuRes.responseText).toContain('Investor Agent & Pitch Studio');
+    expect(menuRes.responseText).toContain('Investor & Pitch Studio');
     expect(menuRes.responseText).toContain('Scholarship Agent');
-    expect(menuRes.responseText).toContain('Get an AI Video Agent');
+    expect(menuRes.responseText).toContain('AI Video Meeting Agent');
 
     // 2. Web -> WhatsApp 1-tap code (LINK NX-XXXXXX)
     const createCodeRes = await app.apiServer.inject({
@@ -794,6 +794,24 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     expect(menuGraphMsg?.body?.interactive?.type).toBe('list');
     expect(menuGraphMsg?.body?.interactive?.action?.button).toBe('Open Nexora Menu');
     expect(menuGraphMsg?.body?.interactive?.action?.sections?.length).toBe(2);
+    const menuRows = (menuGraphMsg?.body?.interactive?.action?.sections || []).flatMap(
+      (s: any) => s.rows || [],
+    );
+    expect(menuRows.length).toBeLessThanOrEqual(9);
+    expect(menuRows.every((r: any) => !r.description)).toBe(true);
+
+    const workspaceMoreRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.menu.more',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Autopilot & Account',
+      interactiveId: 'NAV_WORKSPACE_MORE',
+    });
+    expect(workspaceMoreRes.responseText).toContain('Morning Autopilot');
+    expect(workspaceMoreRes.responseText).toContain('Account & Web Sync');
 
     // 4. Link WhatsApp to existing Web account -> Welcome Back card immediately lists synced docs & tasks!
     const linkCode = whatsappAuthService.createWebLinkCode({
@@ -1015,6 +1033,10 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
         .pop();
       expect(pickerGraph?.body?.interactive?.type).toBe('list');
       expect(pickerGraph?.body?.interactive?.action?.button).toBe('Select Count');
+      expect(pickerGraph?.body?.interactive?.action?.sections?.length).toBe(1);
+      const pickerRows = pickerGraph?.body?.interactive?.action?.sections?.[0]?.rows || [];
+      expect(pickerRows.length).toBeLessThanOrEqual(6);
+      expect(pickerRows.every((r: any) => !r.description)).toBe(true);
     }
 
     // 11. Clean readable PDF naming (no underscores or 13-digit Unix timestamps), native Meta typing indicator & native greetings

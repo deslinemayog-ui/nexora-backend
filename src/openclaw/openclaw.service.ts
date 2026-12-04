@@ -72,6 +72,105 @@ export function hasDegenerateRepetitionLoop(text: string): boolean {
   return /(.{6,45}?)\1{4,}/i.test(s) || /(\b\w+\b(?:\s+\b\w+\b){1,4})(?:\s+\1){4,}/i.test(s);
 }
 
+const COMMON_ENGLISH_STOPWORDS = new Set([
+  'the', 'a', 'an', 'is', 'are', 'am', 'was', 'were', 'to', 'of', 'in', 'for', 'on', 'with',
+  'at', 'by', 'from', 'my', 'me', 'i', 'you', 'your', 'we', 'can', 'could', 'would', 'should',
+  'will', 'do', 'have', 'help', 'find', 'search', 'look', 'looking', 'need', 'want', 'please',
+  'hi', 'hello', 'hey', 'thanks', 'job', 'jobs', 'work', 'cv', 'resume', 'apply', 'visa',
+  'investor', 'pitch', 'business', 'scholarship', 'meeting', 'interview', 'email', 'send',
+  'status', 'yes', 'no', 'ok', 'approve', 'review', 'submit', 'draft', 'create', 'build',
+  'show', 'what', 'how', 'where', 'when', 'this', 'that',
+]);
+
+const NON_ENGLISH_LEXICAL_REGEX =
+  /\b(?:mhoro\w*|makadii|makadini|ndeipi|urisei|uri\s+sei|ndiri\s+bho|bho|ehe|hongu|kwete|zvakanaka|ndatenda|maita\s+basa|nditsvagire\w*|tsvaga|basa|mabasa|ndipe\w*|tione|aripo|reku\w*|neku\w*|wangu|shamwari|ndinoda|ndiri|kushanda|ndibatsire\w*|kubatsira|chishona|shona|kutyaira|matori|chikoro|mari|unogona|kundigadzirira|yangu|maswera\w*|mangwanani|masikati|manheru|sawubona|sanibonani|molweni|molo|unjani|ninjani|ngiyaphila|ndiyaphila|ngiyabonga|enkosi|siyabonga|ngifuna|ngifunele\w*|ndifuna|ndikhangelele\w*|umsebenzi|imisebenzi|ngicela|ndicela|ngisize|ndincede|yebo|hayi|kakhulu|kanjani|isizulu|isixhosa|isindebele|dumela|dumelang|lumela|ke\s+a\s+leboga|kea\s+leboha|mosebetsi|mesebetsi|ke\s+batla|ke\s+kopa|nthuse|habari|jambo|mambo|asante|tafadhali|natafuta|kazi|nisaidie|ndiyo|hapana|karibu|goeie\s+more|goeiemore|hoe\s+gaan\s+dit|baie\s+dankie|asseblief|ek\s+soek|kan\s+jy\s+my\s+help|bonjour|bonsoir|salut|merci|je\s+cherche|je\s+veux|emploi|travail|aidez-moi|oui|hola|buenos\s+dias|buenas\s+tardes|gracias|por\s+favor|busco\s+trabajo|trabajo|necesito\s+ayuda|como\s+estas|empleo|bom\s+dia|boa\s+tarde|obrigado|obrigada|procuro\s+emprego|emprego|preciso\s+de\s+ajuda|tudo\s+bem|hallo|guten\s+tag|guten\s+morgen|danke|bitte|ich\s+suche|arbeit|bewerbung|lebenslauf|ciao|buongiorno|grazie|cerco\s+lavoro|lavoro)\b/i;
+
+/**
+ * Heuristic check for non-English user messages so routine English turns can run on
+ * OpenClaw / NVIDIA NIM without spending Gemini credits, while non-English turns
+ * (Shona, isiZulu, French, Spanish, Arabic, etc.) go straight to Gemini.
+ */
+export function isLikelyNonEnglish(text: string): boolean {
+  const cleaned = String(text || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\S+@\S+\.\S+/g, ' ')
+    .replace(/\[[A-Z0-9_ :.-]+\]/g, ' ')
+    .replace(/`[^`]*`/g, ' ')
+    .trim();
+
+  if (!cleaned) return false;
+  if (/\b(?:in|speak|reply\s+in|switch\s+to)\s+english\b/i.test(cleaned)) {
+    return false;
+  }
+
+  const lettersOnly = cleaned.replace(/[^a-zA-Z\u00C0-\u024F\u0370-\uD7AF]/g, '');
+  if (lettersOnly.length < 3) return false;
+
+  // 1. Non-Latin scripts (Greek, Cyrillic, Hebrew, Arabic, Devanagari, Thai, Ethiopic, CJK, Hangul)
+  if (/[\u0370-\u03FF\u0400-\u05FF\u0600-\u06FF\u0900-\u097F\u0E00-\u0E7F\u1200-\u137F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(cleaned)) {
+    return true;
+  }
+
+  // 2. Latin diacritics outside common English loanwords
+  const withoutLoanwords = cleaned.replace(
+    /(?:^|[^a-zA-Z\u00C0-\u024F])(?:r[eé]sum[eé]s?|caf[eé]s?|na[iï]ve|fianc[eé]e?s?|clich[eé]s?|fa[cç]ade)(?=$|[^a-zA-Z\u00C0-\u024F])/gi,
+    ' ',
+  );
+  if (/[àáâãäåçèéêëìíîïñòóôõöùúûüýÿšžčłńśźżğış]/i.test(withoutLoanwords)) {
+    return true;
+  }
+
+  // 3. Explicit African & global non-English lexical markers
+  if (NON_ENGLISH_LEXICAL_REGEX.test(cleaned)) {
+    return true;
+  }
+
+  // 4. Unseen Bantu/African morphology guard
+  const tokens = cleaned.toLowerCase().match(/[a-z]+/g) || [];
+  if (tokens.length > 0) {
+    const bantuPrefixed = tokens.filter(
+      (t) =>
+        t.length >= 5 &&
+        /^(?:ndi|ndino|ndiri|kundi|ngi|ngiya|ngizo|uku|zvi|zvaka|maka|vaka|tino|muno|uno|kwa)/.test(t),
+    );
+    const englishStopCount = tokens.filter((t) => COMMON_ENGLISH_STOPWORDS.has(t)).length;
+    if (bantuPrefixed.length >= 2 && englishStopCount / tokens.length < 0.25) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Determines whether the current turn should be treated as non-English (either directly
+ * or as a short continuation of a recent non-English user turn).
+ */
+export function isNonEnglishConversationTurn(
+  userMessage: string,
+  conversationContext?: Array<{ role: 'user' | 'assistant'; content: string }>,
+): boolean {
+  const trimmed = String(userMessage || '').trim();
+  if (!trimmed) return false;
+  if (/\b(?:in|speak|reply\s+in|switch\s+to)\s+english\b/i.test(trimmed)) {
+    return false;
+  }
+  if (isLikelyNonEnglish(trimmed)) {
+    return true;
+  }
+  if (trimmed.length <= 30 && conversationContext && conversationContext.length > 0) {
+    const normalizedCurrent = trimmed.toLowerCase();
+    for (let i = conversationContext.length - 1; i >= 0; i -= 1) {
+      const msg = conversationContext[i];
+      if (!msg || msg.role !== 'user') continue;
+      const content = String(msg.content || '').trim();
+      if (!content || content.toLowerCase() === normalizedCurrent) continue;
+      return isLikelyNonEnglish(content);
+    }
+  }
+  return false;
+}
+
 /**
  * High-level OpenClaw Execution Service.
  * Manages tenant-isolated sessions, prompt-injection boundaries, WebSocket RPC + HTTP
@@ -163,11 +262,19 @@ export class OpenClawService {
     });
 
     const geminiApiKey = (process.env.GEMINI_API_KEY || process.env.GEMINI_LIVE_API_KEY || '').trim();
-    const shouldUseGeminiPrimary =
+    const allowGeminiInTest = process.env.NEXORA_ENABLE_GEMINI_IN_TEST === 'true';
+    const canUseGemini =
       Boolean(geminiApiKey) &&
-      process.env.NODE_ENV !== 'test' &&
-      !process.env.VITEST &&
-      process.env.OPENCLAW_PRIMARY !== 'true';
+      (allowGeminiInTest || (process.env.NODE_ENV !== 'test' && !process.env.VITEST));
+    const isNonEnglishTurn = isNonEnglishConversationTurn(
+      input.userMessage,
+      input.conversationContext,
+    );
+    const shouldUseGeminiPrimary =
+      canUseGemini &&
+      process.env.OPENCLAW_PRIMARY !== 'true' &&
+      (process.env.GEMINI_PRIMARY === 'true' || isNonEnglishTurn);
+    let geminiAttempted = false;
 
     const tryGeminiDirect = async (timeoutMs: number): Promise<ExecuteAgentTurnOutput | null> => {
       if (!geminiApiKey) return null;
@@ -240,6 +347,11 @@ export class OpenClawService {
     };
 
     if (shouldUseGeminiPrimary) {
+      geminiAttempted = true;
+      logger.info(
+        { sessionKey: input.sessionKey, isNonEnglishTurn },
+        'Routing non-English turn to Gemini primary',
+      );
       const fastPrimaryResult = await tryGeminiDirect(30000);
       if (fastPrimaryResult) {
         input.onProgress?.({
@@ -291,8 +403,13 @@ export class OpenClawService {
 
       const durationMs = Date.now() - startTime;
 
-      if (hasDegenerateRepetitionLoop(extractedText)) {
+      if (!extractedText) {
+        throw new OpenClawError('OpenClaw WebSocket execution returned an empty response');
+      }
+
+      if (hasDegenerateRepetitionLoop(extractedText) && canUseGemini && !geminiAttempted) {
         logger.warn({ sessionKey: input.sessionKey }, 'Detected repetition loop from OpenClaw WS response; retrying via Gemini');
+        geminiAttempted = true;
         const recovered = await tryGeminiDirect(25000);
         if (recovered) return recovered;
       }
@@ -343,8 +460,13 @@ export class OpenClawService {
         const responseText = httpResp.choices?.[0]?.message?.content?.trim() || '';
         const durationMs = Date.now() - startTime;
 
-        if (hasDegenerateRepetitionLoop(responseText)) {
+        if (!responseText) {
+          throw new OpenClawError('OpenClaw HTTP chat completion returned an empty response');
+        }
+
+        if (hasDegenerateRepetitionLoop(responseText) && canUseGemini && !geminiAttempted) {
           logger.warn({ sessionKey: input.sessionKey }, 'Detected repetition loop from OpenClaw HTTP response; retrying via Gemini');
+          geminiAttempted = true;
           const recovered = await tryGeminiDirect(25000);
           if (recovered) return recovered;
         }
@@ -359,7 +481,7 @@ export class OpenClawService {
           status: 'COMPLETED',
         };
       } catch (httpErr) {
-        if (env.NODE_ENV === 'test') {
+        if (env.NODE_ENV === 'test' && !allowGeminiInTest) {
           throw httpErr;
         }
 
@@ -397,7 +519,7 @@ export class OpenClawService {
                   usage?: { total_tokens?: number };
                 };
                 const nimText = nimJson.choices?.[0]?.message?.content?.trim();
-                if (nimText) {
+                if (nimText && !hasDegenerateRepetitionLoop(nimText)) {
                   return {
                     runId: nimJson.id || `nim-${idempotencyKey}`,
                     sessionKey: input.sessionKey,
@@ -415,9 +537,24 @@ export class OpenClawService {
           }
         }
 
-        const geminiResult = await tryGeminiDirect(60000);
-        if (geminiResult) {
-          return geminiResult;
+        if (canUseGemini && !geminiAttempted) {
+          geminiAttempted = true;
+          logger.info(
+            { sessionKey: input.sessionKey },
+            'Primary models failed on English turn; falling back to Gemini',
+          );
+          const geminiResult = await tryGeminiDirect(60000);
+          if (geminiResult) {
+            input.onProgress?.({
+              runId: geminiResult.runId,
+              sessionKey: input.sessionKey,
+              customerId: input.customerId,
+              state: 'completed',
+              deltaText: geminiResult.responseText,
+              timestamp: new Date(),
+            });
+            return geminiResult;
+          }
         }
 
         const shouldUseLocalCli =
