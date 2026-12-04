@@ -836,14 +836,8 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
           /\b(find|search|look\s+for|show|list|available|vacanc(?:y|ies)|openings?|basa|mabasa|nditsvagire\w*|tsvaga|umsebenzi|imisebenzi|ngifunele|ndikhangelele|mosebetsi|kazi|emploi|emprego|trabajo|jobs?)\b/i.test(
             msgRaw,
           );
-        const looksLikeNonEnglish =
-          msgRaw.length >= 4 &&
-          msgRaw.length <= 500 &&
-          /\b(nditsvagire\w*|mabasa|reku|ndipe|tione|aripo|mhoro\w*|makadii|sawubona|sanibonani|ngiyabonga|ngifuna|ngifunele|umsebenzi|imisebenzi|molweni|ndikhangelele|dumela\w*|thobela|mosebetsi|habari|jambo|mambo|natafuta|kazi|bonjour|bonsoir|cherche|emploi|olá|bom\s+dia|vagas|emprego|busco|trabajo|empleo)\b/i.test(
-            msgRaw,
-          );
 
-        if (looksLikeJobPreviewAsk || looksLikeNonEnglish) {
+        if (looksLikeJobPreviewAsk) {
           try {
             const intent = await detectMultilingualJobPreviewIntent(msgRaw, context.customerId);
             const detectedLanguage =

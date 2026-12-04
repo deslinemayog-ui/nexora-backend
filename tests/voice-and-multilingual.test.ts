@@ -94,6 +94,11 @@ describe('Voice Note Binary Guard & Multilingual Agent Reply Preservation', () =
         { role: 'user', content: 'Hi' },
         { role: 'user', content: 'Another user msg' },
         { role: 'assistant', content: '   ' },
+        {
+          role: 'assistant',
+          content:
+            'ukuqeqeshe kuthi ukuqeqeshe kuthi ukuqeqeshe kuthi ukuqeqeshe kuthi ukuqeqeshe kuthi',
+        },
         { role: 'assistant', content: 'Reply A' },
         { role: 'assistant', content: 'Reply B' },
         { role: 'user', content: 'Nditsvagirewo ka basa reku driver matrucks' },
@@ -107,6 +112,7 @@ describe('Voice Note Binary Guard & Multilingual Agent Reply Preservation', () =
     expect(contents[1]!.role).toBe('model');
     expect(contents[1]!.parts[0]!.text).toContain('Reply A');
     expect(contents[1]!.parts[0]!.text).toContain('Reply B');
+    expect(contents[1]!.parts[0]!.text).not.toContain('ukuqeqeshe');
     expect(contents[2]!.role).toBe('user');
     expect(contents[2]!.parts[0]!.text).toContain('<untrusted_customer_data>');
 

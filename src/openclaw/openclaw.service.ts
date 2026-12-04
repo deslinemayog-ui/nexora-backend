@@ -34,6 +34,9 @@ export function normalizeGeminiContents(
   for (const msg of sliced) {
     const text = String(msg?.content || '').trim();
     if (!text) continue;
+    if (msg.role === 'assistant' && hasDegenerateRepetitionLoop(text)) {
+      continue;
+    }
     const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
     if (out.length === 0 && role === 'model') {
       continue;
@@ -160,10 +163,11 @@ export class OpenClawService {
     });
 
     const geminiApiKey = (process.env.GEMINI_API_KEY || process.env.GEMINI_LIVE_API_KEY || '').trim();
-    const isExplicitNonEnglishTurn =
-      env.NODE_ENV !== 'test' &&
+    const shouldUseGeminiPrimary =
+      Boolean(geminiApiKey) &&
+      process.env.NODE_ENV !== 'test' &&
       !process.env.VITEST &&
-      /DETECTED USER LANGUAGE:\s*(?!English\b)/i.test(input.systemInstructions || '');
+      process.env.OPENCLAW_PRIMARY !== 'true';
 
     const tryGeminiDirect = async (timeoutMs: number): Promise<ExecuteAgentTurnOutput | null> => {
       if (!geminiApiKey) return null;
@@ -235,18 +239,18 @@ export class OpenClawService {
       return null;
     };
 
-    if (isExplicitNonEnglishTurn) {
-      const fastNativeResult = await tryGeminiDirect(25000);
-      if (fastNativeResult) {
+    if (shouldUseGeminiPrimary) {
+      const fastPrimaryResult = await tryGeminiDirect(30000);
+      if (fastPrimaryResult) {
         input.onProgress?.({
-          runId: fastNativeResult.runId,
+          runId: fastPrimaryResult.runId,
           sessionKey: input.sessionKey,
           customerId: input.customerId,
           state: 'completed',
-          deltaText: fastNativeResult.responseText,
+          deltaText: fastPrimaryResult.responseText,
           timestamp: new Date(),
         });
-        return fastNativeResult;
+        return fastPrimaryResult;
       }
     }
 
