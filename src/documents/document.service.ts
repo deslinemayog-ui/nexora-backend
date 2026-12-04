@@ -333,7 +333,7 @@ export class DocumentService {
       const geminiTranscript = await this.transcribeOrOcrWithGemini(
         buffer,
         cleanMime || 'audio/ogg',
-        'Transcribe this WhatsApp voice message accurately into clean plain text in the speaker’s language (translate into clear English if helpful, keeping all names, emails, skills, countries, and numbers exact). Return ONLY the spoken transcript text with no preamble.',
+        'Transcribe this WhatsApp voice message accurately word-for-word in the speaker’s exact spoken language (preserve the native language—do NOT force translation into English; keep all names, emails, skills, countries, and numbers exact). Return ONLY the spoken transcript text with no preamble.',
       );
       if (geminiTranscript && geminiTranscript.length > 2) {
         return geminiTranscript;

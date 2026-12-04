@@ -3,6 +3,7 @@ import { env } from '../../config/env';
 import { sha256Hex } from '../../utils/crypto';
 import { WhatsAppError } from '../../utils/errors';
 import { logger } from '../../utils/logger';
+import { formatWhatsAppFileName } from './whatsapp.formatter';
 import { MessageDeduplicator, normalizeWhatsAppNumber, toWhatsAppJid } from './whatsapp.events';
 import {
   getWhatsAppRuntimeConfig,
@@ -211,6 +212,7 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
 
   private readonly deduplicator = new MessageDeduplicator();
   private readonly inboundPhoneIdByRecipient = new Map<string, string>();
+  private readonly lastInboundMessageIdByRecipient = new Map<string, string>();
   private readonly incomingHandlers: IncomingMessageHandler[] = [];
   private readonly deliveryHandlers: DeliveryUpdateHandler[] = [];
   private readonly connectionHandlers: ConnectionUpdateHandler[] = [];
@@ -328,10 +330,15 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
     let fallbackTextForInteractive: string | undefined;
 
     if (payload.media) {
+      const isDocumentMedia =
+        !payload.media.mimeType.startsWith('image/') && !payload.media.mimeType.startsWith('audio/');
+      const outboundFileName = isDocumentMedia
+        ? formatWhatsAppFileName(payload.media.fileName || 'Nexora Document.pdf', payload.media.caption)
+        : payload.media.fileName || 'media';
       const mediaId = await this.uploadMediaBuffer(
         payload.media.buffer,
         payload.media.mimeType,
-        payload.media.fileName || 'document.pdf',
+        outboundFileName,
         activePhoneNumberId,
       );
       if (payload.media.mimeType.startsWith('image/')) {
@@ -363,7 +370,7 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
           type: 'document',
           document: {
             id: mediaId,
-            filename: payload.media.fileName || 'Nexora_Document.pdf',
+            filename: outboundFileName,
             ...(payload.media.caption || payload.text
               ? { caption: (payload.media.caption || payload.text || '').slice(0, 1024) }
               : {}),
@@ -562,15 +569,47 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
     }
   }
 
-  public async sendTypingIndicator(_jidOrNumber: string, _isTyping: boolean): Promise<void> {
-    // Meta Cloud API does not expose a separate typing endpoint; handled gracefully as no-op
+  public async sendTypingIndicator(jidOrNumber: string, isTyping: boolean): Promise<void> {
+    if (!isTyping || !this.isConfigured()) return;
+    const toDigits = this.normalizeMetaRecipientDigits(jidOrNumber);
+    const lastMessageId = this.lastInboundMessageIdByRecipient.get(toDigits);
+    if (!lastMessageId || lastMessageId.startsWith('webchat-')) return;
+
+    try {
+      const pid =
+        this.inboundPhoneIdByRecipient.get(toDigits) ||
+        this.explicitPhoneNumberId ||
+        this.phoneNumberId;
+      await this.fetchImpl(`${this.graphBase}/${encodeURIComponent(pid)}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          status: 'read',
+          message_id: lastMessageId,
+          typing_indicator: {
+            type: 'text',
+          },
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      // non-fatal
+    }
   }
 
   public async markMessageRead(jid: string, externalMessageId: string): Promise<void> {
     if (!this.isConfigured() || !externalMessageId || externalMessageId.startsWith('webchat-')) return;
     try {
       const toDigits = this.normalizeMetaRecipientDigits(jid);
-      const pid = this.inboundPhoneIdByRecipient.get(toDigits) || this.phoneNumberId;
+      this.lastInboundMessageIdByRecipient.set(toDigits, externalMessageId);
+      const pid =
+        this.inboundPhoneIdByRecipient.get(toDigits) ||
+        this.explicitPhoneNumberId ||
+        this.phoneNumberId;
       await this.fetchImpl(`${this.graphBase}/${encodeURIComponent(pid)}/messages`, {
         method: 'POST',
         headers: {
@@ -581,6 +620,9 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
           messaging_product: 'whatsapp',
           status: 'read',
           message_id: externalMessageId,
+          typing_indicator: {
+            type: 'text',
+          },
         }),
         signal: AbortSignal.timeout(8000),
       });
@@ -644,6 +686,7 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
           if (!externalMessageId || !fromDigits) continue;
           if (!this.deduplicator.tryAcquire(externalMessageId)) continue;
 
+          this.lastInboundMessageIdByRecipient.set(fromDigits, externalMessageId);
           if (inboundMetadataPhoneId) {
             this.inboundPhoneIdByRecipient.set(fromDigits, inboundMetadataPhoneId);
           }

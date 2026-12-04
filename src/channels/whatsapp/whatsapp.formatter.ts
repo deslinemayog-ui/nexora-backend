@@ -10,6 +10,101 @@ const MAX_WHATSAPP_CHUNK_CHARS = 3750;
 export const WA_RULE = '──────────────';
 export const WA_RULE_STRONG = '━━━━━━━━━━━━━━';
 
+const PRESERVED_UPPER_WORDS = new Set([
+  'AI',
+  'CV',
+  'PDF',
+  'SOP',
+  'ATS',
+  'SA',
+  'UK',
+  'US',
+  'EU',
+  'VC',
+  'B2B',
+  'B2C',
+  'HR',
+  'CEO',
+  'CTO',
+  'CFO',
+  'IT',
+  'NDA',
+  'DOCX',
+  'DOC',
+  'ROI',
+  'API',
+  'MBA',
+  'PHD',
+  'ID',
+  'IC',
+]);
+
+/**
+ * Turns machine-generated file names like `nexora_ai_pitch_deck_1796363025449.pdf`
+ * into clean, executive-readable titles such as `Nexora AI - Pitch Deck.pdf`.
+ */
+export function formatWhatsAppFileName(rawFileName: string, fallbackLabel?: string): string {
+  const raw = String(rawFileName || '').trim();
+  const baseName = (raw.split(/[\\/]/).pop() || '').trim();
+  const extMatch = baseName.match(/\.(pdf|docx?|txt|png|jpe?g|webp)$/i);
+  const ext = extMatch ? `.${extMatch[1]!.toLowerCase()}` : '.pdf';
+  const rawStem = extMatch ? baseName.slice(0, -extMatch[0]!.length) : baseName;
+
+  // Strip trailing Unix millisecond/second timestamps or random hex suffixes
+  let stem = rawStem
+    .replace(/(?:[_-]+\d{9,15})+$/g, '')
+    .replace(/(?:[_-]+(?:[0-9a-f]{6,12}|v\d+))$/gi, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (!stem || /^\d+$/.test(stem)) {
+    const cleanFallback = String(fallbackLabel || 'Nexora Document')
+      .replace(/\.pdf$/i, '')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    stem = cleanFallback || 'Nexora Document';
+  }
+
+  const words = stem.split(/\s+/).filter(Boolean);
+  const titledWords = words.map((word) => {
+    const upper = word.toUpperCase();
+    if (PRESERVED_UPPER_WORDS.has(upper)) return upper;
+    if (/^[A-Z0-9]{2,4}$/.test(word) && !/^(AND|FOR|THE)$/i.test(word)) return word;
+    if (/^(and|for|of|in|to|with|the)$/i.test(word)) return word.toLowerCase();
+    return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+  });
+
+  if (titledWords.length > 0) {
+    const first = titledWords[0]!;
+    if (/^[a-z]/.test(first)) {
+      titledWords[0] = first.charAt(0).toUpperCase() + first.slice(1);
+    }
+  }
+
+  let formattedStem = titledWords.join(' ').trim();
+
+  // Separate entity/person name cleanly from recognized document types (e.g. `Nexora AI - Pitch Deck`)
+  formattedStem = formattedStem.replace(
+    /^(.{2,}?)\s+(Pitch Deck|Business Plan|Academic CV|Relocation Dossier|Statement of Purpose|Cover Letter|Curriculum Vitae|Resume|CV|SOP|Transcript|Financials|Report)$/i,
+    '$1 - $2',
+  );
+
+  // Strip leading `sdoc-` prefixes if an ID leaked as filename
+  formattedStem = formattedStem.replace(/^Sdoc\s+/i, '').trim() || 'Nexora Document';
+
+  return `${formattedStem}${ext}`;
+}
+
+export function formatWhatsAppDocTitle(rawFileName: string, fallbackLabel?: string): string {
+  return formatWhatsAppFileName(rawFileName, fallbackLabel).replace(
+    /\.(pdf|docx?|txt|png|jpe?g|webp)$/i,
+    '',
+  );
+}
+
 /**
  * Formats a clean key-value block with subtle hairline bottom borders between rows.
  */
@@ -150,6 +245,12 @@ export function formatForWhatsApp(rawMarkdown: string): string {
     const cleaned = heading.replace(/\*\*/g, '').trim();
     return `*${cleaned}*\n${WA_RULE}`;
   });
+
+  // Replace raw machine-generated backticked PDF filenames (`nexora_ai_pitch_deck_1796363025449.pdf`) cleanly
+  text = text.replace(
+    /`([^`\n]*?\.(?:pdf|docx?))`/gi,
+    (_m, rawFile: string) => `*${formatWhatsAppFileName(rawFile)}*`,
+  );
 
   // Convert **bold** -> *bold* (WhatsApp native bold)
   text = text.replace(/\*\*([^*]+)\*\*/g, '*$1*');

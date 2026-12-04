@@ -21,6 +21,8 @@ import {
 } from './whatsapp-auth.service';
 import {
   formatForWhatsApp,
+  formatWhatsAppDocTitle,
+  formatWhatsAppFileName,
   WA_RULE,
   waBorderedRows,
   waCallout,
@@ -185,11 +187,34 @@ function redesignDocTitle(agentType: AgentType, subMode?: 'DECK' | 'PLAN' | 'BOT
   if (agentType === AgentType.VISA_AGENT) return 'Relocation & Visa Dossier + International CV';
   if (agentType === AgentType.EDUCATION_AGENT) return 'Statement of Purpose & Academic CV';
   if (agentType === AgentType.INVESTOR_AGENT) {
-    if (subMode === 'DECK') return '12-Slide Investor Pitch Deck';
+    if (subMode === 'DECK') return 'Investor Pitch Deck';
     if (subMode === 'PLAN') return 'Investor Business Plan';
     return 'Pitch Deck & Business Plan';
   }
   return 'Document';
+}
+
+function resolveNativeGreetingPrefix(rawText: string): string | undefined {
+  const lower = String(rawText || '').trim().toLowerCase();
+  if (/^(?:sawubona|sanibonani)\b/.test(lower)) return 'Sawubona!';
+  if (/^(?:molo|molweni)\b/.test(lower)) return 'Molo!';
+  if (/^(?:dumela|dumelang)\b/.test(lower)) return 'Dumela!';
+  if (/^thobela\b/.test(lower)) return 'Thobela!';
+  if (/^avuxeni\b/.test(lower)) return 'Avuxeni!';
+  if (/^ndaa\b/.test(lower)) return 'Ndaa!';
+  if (/^lotjhani\b/.test(lower)) return 'Lotjhani!';
+  if (/^(?:goeie\s*m(?:ô|o)re|hallo)\b/.test(lower)) return 'Goeiedag!';
+  if (/^(?:mhoro|makadii)\b/.test(lower)) return 'Mhoro!';
+  if (/^(?:habari|jambo|mambo|salama)\b/.test(lower)) return 'Habari!';
+  if (/^(?:bonjour|salut|bonsoir)\b/.test(lower)) return 'Bonjour!';
+  if (/^(?:olá|ola|oi|bom\s+dia)\b/.test(lower)) return 'Olá!';
+  if (/^(?:hola|buenos\s+d(?:í|i)as)\b/.test(lower)) return 'Hola!';
+  if (/^(?:salam|marhaba)\b/.test(lower)) return 'Marhaba!';
+  if (/^(?:bawo\s+ni)\b/.test(lower)) return 'Bawo ni!';
+  if (/^sannu\b/.test(lower)) return 'Sannu!';
+  if (/^kedu\b/.test(lower)) return 'Kedu!';
+  if (/^namaste\b/.test(lower)) return 'Namaste!';
+  return undefined;
 }
 
 function mapStringToAgentType(agentType?: string): AgentType {
@@ -289,6 +314,7 @@ export class WhatsAppConciergeService {
     identity: ResolvedWhatsAppIdentity,
     customerId: string,
     repository: NexoraRepository,
+    nativeGreeting?: string,
   ): Promise<WhatsAppInteractiveMessage> {
     const [wallet, pricing, overview] = await Promise.all([
       repository.getCustomerWallet(customerId, identity.userUid),
@@ -314,17 +340,19 @@ export class WhatsAppConciergeService {
         ? `Instant · ${identity.email}`
         : `Instant · Tap Account & Sync to link Web`;
 
+    const introLine = nativeGreeting
+      ? `${nativeGreeting} Nexora AI builds your documents and applies autonomously across jobs, visas, investors, scholarships, and live AI video meetings.`
+      : 'Nexora AI builds your documents and applies autonomously across jobs, visas, investors, scholarships, and live AI video meetings.';
+
     const body = waCardSections([
-      waCallout(
-        'Nexora AI builds your documents and applies autonomously across jobs, visas, investors, scholarships, and live AI video meetings.',
-      ),
+      waCallout(introLine),
       waBorderedRows([
         ['Account', accountSummary],
         ['Wallet', `\`$${wallet.balanceDollars}\``],
         ['Workspace', `\`${overview.documents.length} docs\`  ·  \`${overview.tasks.length} tasks\``],
         ['Web App', webBase],
       ]),
-      `_Proctored assessments, live webcam interviews, avatar training & employer portals run on the Web App._`,
+      `_Chat or send voice notes in any language · Employer portals & assessments run on Web._`,
     ]);
 
     return {
@@ -445,7 +473,7 @@ export class WhatsAppConciergeService {
       ['Wallet', `\`$${wallet.balanceDollars}\``],
       [
         'Saved Docs',
-        `\`${overview.documents.length}\`${cvDoc ? `  (${shortLabel(cvDoc.fileName, 26)})` : ''}`,
+        `\`${overview.documents.length}\`${cvDoc ? `  (${shortLabel(formatWhatsAppDocTitle(cvDoc.fileName, cvDoc.title), 26)})` : ''}`,
       ],
       [
         'Tasks',
@@ -695,15 +723,16 @@ export class WhatsAppConciergeService {
       if (handledAction) return handledAction;
     }
 
-    // 1. Global Main Menu / Greeting (`hi`, `hello`, `hey`, `good morning`, `menu`, `start`)
+    // 1. Global Main Menu / Greeting (English + South African, African & international native greetings)
     if (
       !hasMedia &&
-      /^(?:menu|help|start|hi|hello|hey|yo|hie|howzit|good\s+(?:morning|afternoon|evening)|0|commands?|home|main\s+menu)$/i.test(
+      /^(?:menu|help|start|hi|hello|hey|yo|hie|howzit|how\s+far|good\s+(?:morning|afternoon|evening)|0|commands?|home|main\s+menu|sawubona|sanibonani|molo|molweni|dumela|dumelang|thobela|avuxeni|ndaa|lotjhani|goeie\s*m(?:ô|o)re|hallo|mhoro|makadii|habari|jambo|mambo|salama|bonjour|salut|bonsoir|olá|ola|oi|bom\s+dia|hola|buenos\s+d(?:í|i)as|salam|marhaba|bawo\s+ni|sannu|kedu|namaste)$/i.test(
         text,
       )
     ) {
       this.activeSessions.delete(phone);
-      const menu = await this.buildMainMenuInteractive(identity, customerId, repository);
+      const nativeGreeting = resolveNativeGreetingPrefix(text);
+      const menu = await this.buildMainMenuInteractive(identity, customerId, repository, nativeGreeting);
       return interactiveResult(menu, AgentType.RESEARCH_AGENT);
     }
 
@@ -1269,7 +1298,7 @@ export class WhatsAppConciergeService {
         body: waCardSections([
           waBorderedRows([
             ['Agency', agentLabel(agentType)],
-            ['Source File', sourceDoc ? sourceDoc.fileName : 'Profile & Chat Context'],
+            ['Source File', sourceDoc ? formatWhatsAppFileName(sourceDoc.fileName, sourceDoc.title) : 'Profile & Chat Context'],
             ['Output', `Upgraded ${docLabel} PDF`],
           ]),
           waCallout(
@@ -1604,23 +1633,13 @@ export class WhatsAppConciergeService {
 
     const rows: WhatsAppListRow[] = slice.map((d, localIdx) => {
       const globalIdx = start + localIdx;
-      const prefix =
-        d.docType === 'CV'
-          ? 'CV: '
-          : d.docType === 'PITCH_DECK'
-            ? 'Deck: '
-            : d.docType === 'BUSINESS_PLAN'
-              ? 'Plan: '
-              : '';
-      const rawTitle = d.fileName.toLowerCase().includes(prefix.trim().toLowerCase())
-        ? d.fileName
-        : `${prefix}${d.fileName}`;
+      const cleanDocTitle = formatWhatsAppDocTitle(d.fileName, d.title);
       const sizeStr = formatBytes(d.fileSizeBytes);
       const dateStr = formatShortDate(d.createdAt);
       const desc = [agentLabel(d.agentType), sizeStr, dateStr].filter(Boolean).join(' · ');
       return {
         id: `DOC_VIEW:${globalIdx}`,
-        title: shortLabel(rawTitle, 24),
+        title: shortLabel(cleanDocTitle, 24),
         description: shortLabel(desc || d.title, 72),
       };
     });
@@ -1688,8 +1707,10 @@ export class WhatsAppConciergeService {
             ? 'WhatsApp Upload'
             : 'Nexora Vault';
 
+    const cleanFileName = formatWhatsAppFileName(doc.fileName, doc.title);
+    const cleanHeaderTitle = formatWhatsAppDocTitle(doc.fileName, doc.title);
     const rows: Array<[string, string]> = [
-      ['File', doc.fileName],
+      ['File', cleanFileName],
       ['Category', `${doc.docType.replace(/_/g, ' ')} · ${agentLabel(doc.agentType)}`],
       ...(sizeStr ? [['Size', `\`${sizeStr}\``] as [string, string]] : []),
       ['Source', dateStr ? `${sourceLabel} · ${dateStr}` : sourceLabel],
@@ -1698,7 +1719,7 @@ export class WhatsAppConciergeService {
     return interactiveResult(
       {
         kind: 'buttons',
-        header: shortLabel(doc.title || doc.fileName, 58),
+        header: shortLabel(cleanHeaderTitle, 58),
         body: waCardSections([
           waBorderedRows(rows),
           `_Download the original file, use it as-is, or redesign it with AI._`,
@@ -1724,15 +1745,17 @@ export class WhatsAppConciergeService {
     const doc = docs[idx];
     if (!doc) return this.buildDocumentsList(identity, customerId, repository, 0);
 
+    const cleanFileName = formatWhatsAppFileName(doc.fileName, doc.title);
+    const cleanDocTitle = formatWhatsAppDocTitle(doc.fileName, doc.title);
     const loaded = await whatsappAccountSyncService.loadDocumentBuffer(doc);
     if (!loaded) {
       if (doc.downloadUrl && /^https?:\/\//i.test(doc.downloadUrl)) {
         return interactiveResult(
           {
             kind: 'cta_url',
-            header: shortLabel(doc.fileName, 58),
+            header: shortLabel(cleanDocTitle, 58),
             body: waCardSections([
-              waCallout(`Tap below to download ${doc.fileName} from your Nexora Vault.`),
+              waCallout(`Tap below to download *${cleanFileName}* from your Nexora Vault.`),
             ]),
             displayText: 'Download File',
             url: doc.downloadUrl,
@@ -1746,7 +1769,7 @@ export class WhatsAppConciergeService {
           kind: 'buttons',
           header: 'Profile Reference Only',
           body: waCardSections([
-            waCallout(`${doc.fileName} is registered on your profile, but its binary PDF has not been synced to cloud storage yet.`),
+            waCallout(`${cleanFileName} is registered on your profile, but its binary PDF has not been synced to cloud storage yet.`),
             `_Tap Redesign (AI) to build a fresh PDF copy, or attach the file directly here._`,
           ]),
           buttons: [
@@ -1759,11 +1782,12 @@ export class WhatsAppConciergeService {
       );
     }
 
+    const deliveredFileName = formatWhatsAppFileName(loaded.fileName || doc.fileName, doc.title);
     const followUp: WhatsAppInteractiveMessage = {
       kind: 'buttons',
       header: 'Document Delivered',
       body: waCardSections([
-        `Delivered *${doc.fileName}* above.`,
+        `Delivered *${deliveredFileName}* above.`,
         `_Choose your next action below._`,
       ]),
       buttons: [
@@ -1775,13 +1799,13 @@ export class WhatsAppConciergeService {
 
     return {
       handled: true,
-      replyText: `Delivered ${doc.fileName}\n\n${renderInteractiveAsFallbackText(followUp)}`,
+      replyText: `Delivered ${deliveredFileName}\n\n${renderInteractiveAsFallbackText(followUp)}`,
       mediaToSend: [
         {
           buffer: loaded.buffer,
           mimeType: loaded.mimeType,
-          fileName: loaded.fileName,
-          caption: doc.title || doc.fileName,
+          fileName: deliveredFileName,
+          caption: cleanDocTitle,
         },
       ],
       followUpInteractive: followUp,
@@ -1829,13 +1853,15 @@ export class WhatsAppConciergeService {
     this.pinnedAgentByPhone.set(identity.phoneDigits, targetAgent);
     whatsappAuthService.updateProfileForPhone(identity.phoneDigits, { preferredAgent: targetAgent });
 
+    const cleanFileName = formatWhatsAppFileName(doc.fileName, doc.title);
+
     return interactiveResult(
       {
         kind: 'buttons',
         header: 'Document Loaded',
         body: waCardSections([
           waBorderedRows([
-            ['Active File', doc.fileName],
+            ['Active File', cleanFileName],
             ['Agency', agentLabel(targetAgent)],
             ['Status', extracted ? `Parsed \`${extracted.length.toLocaleString()} chars\`` : 'Ready on file'],
           ]),
@@ -2065,7 +2091,9 @@ export class WhatsAppConciergeService {
       const ts = formatDateTime(m.createdAt);
       const cleanContent = formatForWhatsApp(m.content || '').slice(0, 195);
       const suffix = (m.content || '').length > 195 ? '…' : '';
-      const filesTag = m.files?.length ? `\n_File: ${m.files.map((f) => f.fileName).join(', ')}_` : '';
+      const filesTag = m.files?.length
+        ? `\n_File: ${m.files.map((f) => formatWhatsAppFileName(f.fileName, f.docLabel)).join(', ')}_`
+        : '';
       return `${who}${ts ? `  ·  _${ts}_` : ''}\n${cleanContent}${suffix}${filesTag}`;
     });
 
@@ -2174,11 +2202,13 @@ export class WhatsAppConciergeService {
         createdAt: task.updatedAt,
       });
       if (loaded) {
+        const cleanTaskFileName = formatWhatsAppFileName(loaded.fileName || f.fileName, f.docLabel);
+        const cleanTaskDocTitle = formatWhatsAppDocTitle(loaded.fileName || f.fileName, f.docLabel);
         mediaToSend.push({
           buffer: loaded.buffer,
           mimeType: loaded.mimeType,
-          fileName: loaded.fileName,
-          caption: f.docLabel || f.fileName,
+          fileName: cleanTaskFileName,
+          caption: cleanTaskDocTitle,
         });
       }
     }
@@ -2191,7 +2221,7 @@ export class WhatsAppConciergeService {
           body: waCardSections([
             waBorderedRows([
               ['Task', task.title],
-              ['Files', task.attachedFiles.map((f) => f.fileName).join(', ') || 'None'],
+              ['Files', task.attachedFiles.map((f) => formatWhatsAppFileName(f.fileName, f.docLabel)).join(', ') || 'None'],
             ]),
             `_Open My CVs & Docs to access all downloadable files._`,
           ]),
@@ -2246,6 +2276,7 @@ export class WhatsAppConciergeService {
     ]);
 
     const savedCv = docs.find((d) => d.docType === 'CV');
+    const cleanSavedCvName = savedCv ? formatWhatsAppFileName(savedCv.fileName, savedCv.title) : '';
     const unitUsd = (Math.max(1, unitCostCents) / 100).toFixed(2);
     const agentTasksCount = tasks.filter((t) => t.agentType === agentType).length;
 
@@ -2257,7 +2288,7 @@ export class WhatsAppConciergeService {
             header: 'AI Job Agent',
             body: waCardSections([
               waBorderedRows([
-                ['Saved CV', savedCv.fileName],
+                ['Saved CV', cleanSavedCvName],
                 ['Rate', `\`$${unitUsd} / submission\``],
                 ...(agentTasksCount > 0 ? [['Past Tasks', `\`${agentTasksCount}\``] as [string, string]] : []),
               ]),
@@ -2316,7 +2347,7 @@ export class WhatsAppConciergeService {
           body: waCardSections([
             `*Visa & Relocation Agent Active*`,
             waBorderedRows([
-              ...(savedCv ? [['Saved CV', savedCv.fileName] as [string, string]] : []),
+              ...(savedCv ? [['Saved CV', cleanSavedCvName] as [string, string]] : []),
               ['Rate', `\`$${unitUsd} / submission\``],
               ['Deliverables', 'Relocation & Visa Pathway Dossier + International CV'],
             ]),
@@ -2426,7 +2457,7 @@ export class WhatsAppConciergeService {
         body: waCardSections([
           `*Scholarship Agent Active*`,
           waBorderedRows([
-            ...(savedCv ? [['Saved Doc', savedCv.fileName] as [string, string]] : []),
+            ...(savedCv ? [['Saved Doc', cleanSavedCvName] as [string, string]] : []),
             ['Rate', `\`$${unitUsd} / submission\``],
             ['Deliverables', 'Statement of Purpose PDF + Academic CV PDF'],
           ]),

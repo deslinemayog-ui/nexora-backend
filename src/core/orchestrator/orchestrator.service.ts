@@ -16,7 +16,12 @@ import { IncomingWhatsAppMessage } from '../../channels/whatsapp/whatsapp.types'
 import { whatsappAuthService } from '../../channels/whatsapp/whatsapp-auth.service';
 import { whatsappAccountSyncService } from '../../channels/whatsapp/whatsapp-account-sync.service';
 import { whatsappConciergeService } from '../../channels/whatsapp/whatsapp-concierge.service';
-import { formatForWhatsApp, splitWhatsAppChunks } from '../../channels/whatsapp/whatsapp.formatter';
+import {
+  formatForWhatsApp,
+  formatWhatsAppDocTitle,
+  formatWhatsAppFileName,
+  splitWhatsAppChunks,
+} from '../../channels/whatsapp/whatsapp.formatter';
 import { NexoraRepository } from '../../database/repository';
 import { DocumentService } from '../../documents/document.service';
 import { MemoryService } from '../../memory/memory.service';
@@ -278,8 +283,12 @@ export class OrchestratorService {
       }
     }
 
+    let typingHeartbeat: ReturnType<typeof setInterval> | null = null;
     if (!options?.skipWhatsAppSend) {
       await this.whatsappService.setTyping(incoming.senderJid, true);
+      typingHeartbeat = setInterval(() => {
+        void this.whatsappService.setTyping(incoming.senderJid, true).catch(() => undefined);
+      }, 18_000);
     }
 
     try {
@@ -912,11 +921,13 @@ export class OrchestratorService {
           try {
             const pdfBuf = await this.loadGeneratedPdfBuffer(doc.filePath, doc.fileName);
             if (pdfBuf && pdfBuf.byteLength > 0) {
+              const cleanDocName = formatWhatsAppFileName(doc.fileName, doc.docLabel);
+              const cleanDocTitle = formatWhatsAppDocTitle(doc.fileName, doc.docLabel);
               await this.whatsappService.sendMedia(incoming.senderJid, {
                 buffer: pdfBuf,
                 mimeType: 'application/pdf',
-                fileName: doc.fileName,
-                caption: `${doc.docLabel || doc.fileName} (${doc.estimatedPages} page${doc.estimatedPages === 1 ? '' : 's'})`,
+                fileName: cleanDocName,
+                caption: `${cleanDocTitle} (${doc.estimatedPages} page${doc.estimatedPages === 1 ? '' : 's'})`,
               });
             }
           } catch (mediaErr) {
@@ -974,6 +985,10 @@ export class OrchestratorService {
         submittedApplications: executionOutput.submittedApplications,
       };
     } finally {
+      if (typingHeartbeat) {
+        clearInterval(typingHeartbeat);
+        typingHeartbeat = null;
+      }
       if (!options?.skipWhatsAppSend) {
         await this.whatsappService.setTyping(incoming.senderJid, false);
       }

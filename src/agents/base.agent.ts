@@ -212,9 +212,17 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         : `USER ALREADY UPLOADED OWN CV (${uploadedCvDoc.fileName}): DO NOT draft, rewrite, or generate a new CV unless the user explicitly asks to redesign or tailor it. Use their uploaded CV as-is.`
       : '';
 
+    const nativeLanguageBlock = [
+      'NATIVE LANGUAGE & MULTILINGUAL DIRECTIVE (CRITICAL):',
+      '- Automatically detect the language of the user’s latest message (including isiZulu, isiXhosa, Sesotho, Setswana, Sepedi, Xitsonga, Tshivenda, isiNdebele, Afrikaans, Shona, Swahili, French, Portuguese, Spanish, Arabic, Yoruba, Igbo, Hausa, Hindi, Nigerian Pidgin, German, or any other language).',
+      '- Always reply warmly, clearly, and fluently in the EXACT SAME language the user used unless they explicitly ask you to switch languages.',
+      '- When drafting formal application deliverables (CVs, Business Plans, Pitch Decks, Visa Dossiers, SOPs), produce them in the user’s requested language (or clean international English when targeting global portals) while keeping all conversational guidance in their native language.',
+    ].join('\n');
+
     return [
       `You are the ${this.name} within the Nexora AI Autonomous Workforce Platform.`,
       `Role Description: ${this.description}`,
+      nativeLanguageBlock,
       ...directiveBlock,
       cvRuleBlock,
       deepThinkBlock,

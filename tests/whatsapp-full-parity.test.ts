@@ -21,7 +21,12 @@ import {
   resolveActivePhoneNumberId,
   setWhatsAppRuntimeConfig,
 } from '../src/channels/whatsapp/whatsapp-config.service';
-import { formatForWhatsApp, splitWhatsAppChunks } from '../src/channels/whatsapp/whatsapp.formatter';
+import {
+  formatForWhatsApp,
+  formatWhatsAppDocTitle,
+  formatWhatsAppFileName,
+  splitWhatsAppChunks,
+} from '../src/channels/whatsapp/whatsapp.formatter';
 import { createNexoraApplication } from '../src/main';
 import { platformStore } from '../src/modules/platform/platform.store';
 import { pitchRoomService } from '../src/tools/pitch-room.service';
@@ -803,7 +808,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       messageType: 'TEXT',
       textContent: `LINK ${linkCode.code}`,
     });
-    expect(linkedRes.responseText).toContain('Lameck-Ndhlovu-CV.txt');
+    expect(linkedRes.responseText).toContain('Lameck Ndhlovu - CV');
     expect(linkedRes.responseText).toContain('Senior Engineer Job Search');
     const welcomeGraphMsg = graphPayloads
       .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
@@ -853,7 +858,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
       .pop();
     expect(docsDropdown?.body?.interactive?.type).toBe('list');
-    expect(docsDropdown?.body?.interactive?.action?.sections[0].rows[0].title).toContain('Lameck-Ndhlovu');
+    expect(docsDropdown?.body?.interactive?.action?.sections[0].rows[0].title).toContain('Lameck Ndhlovu');
 
     // 6. Tap "My Tasks" (`NAV_TASKS`) -> view task -> read page 0 (msgs 3-6) & page 1 (older msgs 1-2) -> resume task!
     const tasksListRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
@@ -1009,6 +1014,36 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       expect(pickerGraph?.body?.interactive?.type).toBe('list');
       expect(pickerGraph?.body?.interactive?.action?.button).toBe('Select Count');
     }
+
+    // 11. Clean readable PDF naming (no underscores or 13-digit Unix timestamps), native Meta typing indicator & native greetings
+    expect(formatWhatsAppFileName('nexora_ai_pitch_deck_1796363025449.pdf')).toBe('Nexora AI - Pitch Deck.pdf');
+    expect(formatWhatsAppFileName('nexora_ai_business_plan_1796363031771.pdf')).toBe('Nexora AI - Business Plan.pdf');
+    expect(formatWhatsAppFileName('lameck_ndhlovu_cv_1796242166579.pdf')).toBe('Lameck Ndhlovu - CV.pdf');
+    expect(formatWhatsAppDocTitle('nexora_ai_pitch_deck_1796363025449.pdf')).toBe('Nexora AI - Pitch Deck');
+    expect(formatForWhatsApp('Attached `nexora_ai_pitch_deck_1796363025449.pdf`')).toContain(
+      '*Nexora AI - Pitch Deck.pdf*',
+    );
+
+    const typingPayloads = graphPayloads.filter(
+      (g) => g.url.endsWith('/messages') && g.body?.typing_indicator?.type === 'text',
+    );
+    expect(typingPayloads.length).toBeGreaterThan(0);
+
+    const zuluGreet = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.zulu.greet',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Sawubona',
+    });
+    expect(zuluGreet.responseText).toContain('Sawubona!');
+    expect(zuluGreet.responseText).toContain('Chat or send voice notes in any language');
+    const zuluMenuGraph = graphPayloads
+      .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
+      .pop();
+    expect(zuluMenuGraph?.body?.interactive?.action?.button).toBe('Open Nexora Menu');
 
     whatsappAccountSyncService.clearTestAccountData();
   });

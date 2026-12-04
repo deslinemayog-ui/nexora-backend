@@ -218,24 +218,25 @@ function buildFallbackPitchDeck(ctx: StartupContextInput): PitchDeckOptions {
   const slides: PitchDeckSlide[] = [
     {
       kicker: 'The Problem',
-      title: `Critical inefficiencies slowing down ${sector}`,
-      subtitle: `Customers in ${region} face fragmented workflows, high operational costs, and slow turnaround times.`,
+      title: `Behind every stalled dream in ${sector} is exhausting, broken friction`,
+      subtitle: `Capable people and ambitious teams across ${region} lose months of momentum—not from lack of talent, but from manual chaos and slow intermediaries.`,
       bullets: [
-        `Legacy processes in ${sector} rely on manual coordination and disjointed tools.`,
-        `Small and mid-market teams lose significant revenue and time to avoidable bottlenecks.`,
-        `Existing incumbents are either overly expensive or lack modern automation tailored for ${region}.`,
+        `Real human potential in ${sector} gets trapped in disjointed spreadsheets, manual paperwork, and unreturned inquiries.`,
+        `Small teams and everyday professionals burn precious time and money on friction that should take minutes.`,
+        `Existing incumbents are either built only for distant wealthy markets or too slow and costly for ${region}.`,
       ],
-      callout: `${company} eliminates these bottlenecks with a focused, scalable product designed for immediate ROI.`,
+      callout: `Great ideas and careers shouldn't die silently in paperwork—${company} removes the friction so people can build and thrive.`,
     },
     {
       kicker: 'The Solution',
-      title: `Introducing ${company}`,
+      title: `${company}: Turning human ambition directly into finished execution`,
       subtitle: srcHint.slice(0, 220),
       bullets: [
-        `Purpose-built platform delivering faster execution and lower cost in ${sector}.`,
-        `Intuitive onboarding designed for rapid customer adoption and high retention.`,
-        `Scalable technical architecture built to expand across ${region} and global markets.`,
+        `Built with empathy for busy founders and talent—delivering fast, tangible results in ${sector} from day one.`,
+        `Effortless onboarding designed to convert hesitation into immediate, confidence-building outcomes.`,
+        `Resilient, scalable architecture ready to expand from ${region} into high-growth global markets.`,
       ],
+      callout: `You bring the vision and talent; ${company} handles the heavy execution lifting automatically.`,
     },
     {
       kicker: 'Product & Competitive Edge',
@@ -376,8 +377,8 @@ function buildFallbackBusinessPlan(ctx: StartupContextInput): BusinessPlanOption
   const sections: DocumentSection[] = [
     {
       title: '1. Executive Summary & Investment Thesis',
-      subheading: `Investment thesis, live product readiness & ${stage} raise summary`,
-      content: `${company} is raising ${raise} (${stage}) to scale its platform in ${sector} across ${region}. ${summaryBody}\n\nBy combining autonomous execution with verifiable user outcomes, ${company} converts fragmented, time-consuming workflows into a single scalable, high-margin software ecosystem.`,
+      subheading: `Why ${company} exists, the human stakes & ${stage} raise summary`,
+      content: `Every day in ${sector} across ${region}, talented individuals and promising teams watch hard-earned momentum stall—not because they lack skill or grit, but because complex paperwork, fragmented tools, and costly gatekeepers exhaust human willpower.\n\n${company} is raising ${raise} (${stage}) to eliminate that bottleneck permanently. ${summaryBody}\n\nBy uniting deep empathy for the end-user journey with autonomous execution and verifiable outcomes, ${company} turns overlooked human potential into a durable, high-margin software business.`,
       metricsGrid: [
         { label: 'Funding Stage', value: stage },
         { label: 'Target Raise', value: raise },
@@ -385,14 +386,14 @@ function buildFallbackBusinessPlan(ctx: StartupContextInput): BusinessPlanOption
       ],
       calloutBox: {
         title: 'Core Investment Thesis',
-        text: `${company} targets a massive underserved market in ${sector} with capital-efficient digital distribution, 75–85% blended gross margins, and full production software already shipped pre-raise.`,
+        text: `${company} unlocks massive underserved human & commercial demand in ${sector} with capital-efficient digital distribution, 75–85% blended gross margins, and execution software customers immediately feel relief using.`,
         type: 'highlight',
       },
     },
     {
       title: '2. Company Overview & Problem-Solution Fit',
-      subheading: 'Why existing solutions fail customers today',
-      content: `Organizations and individuals in ${sector} struggle with fragmented manual workflows, high agency costs, slow turnaround times, and unreliable intermediaries. ${company} addresses this directly with an integrated platform designed for measurable time-to-value.\n\nInstead of forcing users to stitch together multiple disconnected tools, ${company} automates discovery, document preparation, verification, and end-to-end execution from one unified workspace.`,
+      subheading: 'The human reality behind existing failures & why our solution resonates deeply',
+      content: `Behind every missed opportunity in ${sector} is a deeply human bottleneck: capable people burning out on repetitive coordination, opaque gatekeepers, and unaffordable fees before their best work ever reaches the world. ${company} was built from first-hand frustration with that wasted potential.\n\nInstead of forcing users to wrestle with disconnected tools or abandon goals half-way through, ${company} listens once, drafts the heavy paperwork accurately, verifies requirements, and executes end-to-end from one calm, unified workspace.`,
       bulletPoints: [
         `Directly resolves high-frequency customer bottlenecks in ${sector}.`,
         'Streamlined user experience lowering onboarding friction and operational overhead by 10x.',
@@ -645,13 +646,14 @@ INSTRUCTIONS:
   ]
 }
 - Produce exactly 11 content slides covering: (1) The Problem, (2) The Solution, (3) Product & How It Works, (4) Market Opportunity TAM/SAM/SOM (include metrics), (5) Business Model & Unit Economics (include metrics), (6) Traction & Validation, (7) Go-To-Market Strategy, (8) Competitive Landscape (include tableData), (9) 3-Year Financial Outlook (include tableData), (10) Team & Execution, (11) The Ask & Use of Funds (include metrics + allocation tableData + founder contact callout).
+- EMOTIONAL STORYTELLING & INVESTOR CONVICTION (MANDATORY): Make investors *feel* the human stakes behind the numbers! Open Slide 1 (The Problem) with vivid, relatable human urgency—capture the real frustration, exhausted potential, or unfair barrier people face daily rather than cold corporate buzzwords. Infuse Slide 2 (The Solution), Team, and Vision slides with authentic founder passion, empathy, and moral urgency paired cleanly with verifiable market facts and crisp unit economics.
 - Do NOT fabricate wild fake revenue numbers if the founder is pre-revenue — be honest and investor-credible.
 - Keep it concise and teaser-grade so a founder can safely cold-email VCs without exposing proprietary source code or sensitive operational secrets.`;
 
   const ai = await callOpenClawJson(
     prompt,
     customerId,
-    'You are a top-tier venture capital pitch deck strategist (Sequoia / YC style). Output ONLY valid JSON matching the exact schema requested. Never include markdown fences or prose.',
+    'You are a top-tier venture capital pitch deck strategist (Sequoia / YC style) known for pairing unforgettable emotional human storytelling with disciplined institutional rigor. Output ONLY valid JSON matching the exact schema requested. Never include markdown fences or prose.',
   );
 
   if (ai && Array.isArray(ai.slides) && ai.slides.length >= 6) {
@@ -766,6 +768,7 @@ INSTRUCTIONS:
     }
   ]
 }
+- EMOTIONAL CONVICTION + INSTITUTIONAL RIGOR (MANDATORY): Write with human heart as well as analytical precision. In Sections 1, 2, and 13 especially, bring out the lived human struggle, frustration, and personal conviction behind why this company had to be built—making the reader care deeply about the people served—while backing every strategic claim with structured tables, realistic unit economics, and honest metrics (never fabricate revenue or traction).
 - Produce ${targetSectionCount} comprehensive institutional sections (scaling to fill ${desiredPages} total pages including Cover & TOC):
   1. Executive Summary & Investment Thesis (with metricsGrid & calloutBox)
   2. Company Overview & Problem-Solution Fit
@@ -784,7 +787,7 @@ INSTRUCTIONS:
   const ai = await callOpenClawJson(
     prompt,
     customerId,
-    'You are a senior venture strategy consultant writing an institutional-grade Business Plan. Output ONLY valid JSON matching the exact schema requested. Never include markdown fences or prose.',
+    'You are a senior venture strategy partner writing an institutional-grade Business Plan that blends genuine human emotion and founder conviction with rigorous market and financial depth. Output ONLY valid JSON matching the exact schema requested. Never include markdown fences or prose.',
   );
 
   if (ai && Array.isArray(ai.sections) && ai.sections.length >= 4) {
