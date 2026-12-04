@@ -20,6 +20,56 @@ export type CustomTurnExecutor = (
 ) => Promise<ExecuteAgentTurnOutput>;
 
 /**
+ * Normalizes conversation history + final user prompt into Gemini's strict alternating
+ * `user` / `model` turn structure (leading `model` turns dropped, consecutive identical
+ * roles merged, empty messages stripped, always ending with a single `user` turn).
+ */
+export function normalizeGeminiContents(
+  history: Array<{ role: 'user' | 'assistant'; content: string }>,
+  finalUserText: string,
+): Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> {
+  const sliced = (history || []).slice(-16);
+  const out: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+
+  for (const msg of sliced) {
+    const text = String(msg?.content || '').trim();
+    if (!text) continue;
+    const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
+    if (out.length === 0 && role === 'model') {
+      continue;
+    }
+    const prev = out[out.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts[0]!.text = `${prev.parts[0]!.text}\n\n${text}`;
+    } else {
+      out.push({ role, parts: [{ text }] });
+    }
+  }
+
+  const cleanFinal = String(finalUserText || '').trim();
+  if (cleanFinal) {
+    const last = out[out.length - 1];
+    if (last && last.role === 'user') {
+      // Avoid duplicate raw user message when orchestrator recorded inbound before loading history
+      last.parts[0]!.text = cleanFinal;
+    } else {
+      out.push({ role: 'user', parts: [{ text: cleanFinal }] });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Detects degenerate LLM token repetition loops (e.g. a phrase repeated 5+ times consecutively).
+ */
+export function hasDegenerateRepetitionLoop(text: string): boolean {
+  const s = String(text || '').trim();
+  if (s.length < 40) return false;
+  return /(.{6,45}?)\1{4,}/i.test(s) || /(\b\w+\b(?:\s+\b\w+\b){1,4})(?:\s+\1){4,}/i.test(s);
+}
+
+/**
  * High-level OpenClaw Execution Service.
  * Manages tenant-isolated sessions, prompt-injection boundaries, WebSocket RPC + HTTP
  * execution against the OpenClaw Gateway, streaming progress callbacks, and error recovery.
@@ -127,13 +177,10 @@ export class OpenClawService {
           ].filter((m): m is string => Boolean(m)),
         ),
       );
-      const geminiContents = [
-        ...(input.conversationContext ?? []).map((m) => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content }],
-        })),
-        { role: 'user', parts: [{ text: wrappedUserMessage }] },
-      ];
+      const geminiContents = normalizeGeminiContents(
+        input.conversationContext ?? [],
+        wrappedUserMessage,
+      );
       for (const gModel of geminiModels) {
         try {
           const gRes = await fetch(
@@ -163,7 +210,7 @@ export class OpenClawService {
               .map((p) => p.text ?? '')
               .join('\n')
               .trim();
-            if (gText) {
+            if (gText && !hasDegenerateRepetitionLoop(gText)) {
               return {
                 runId: `gemini-${idempotencyKey}`,
                 sessionKey: input.sessionKey,
@@ -174,9 +221,15 @@ export class OpenClawService {
                 status: 'COMPLETED',
               };
             }
+          } else {
+            const errBody = await gRes.text().catch(() => '');
+            logger.warn(
+              { gModel, status: gRes.status, errBody: errBody.slice(0, 240) },
+              'Direct Gemini API call returned non-OK status; trying next model',
+            );
           }
         } catch (gErr) {
-          logger.debug({ gErr, gModel }, 'Direct Gemini API call failed; trying next model');
+          logger.warn({ gErr, gModel }, 'Direct Gemini API call failed; trying next model');
         }
       }
       return null;
@@ -234,6 +287,12 @@ export class OpenClawService {
 
       const durationMs = Date.now() - startTime;
 
+      if (hasDegenerateRepetitionLoop(extractedText)) {
+        logger.warn({ sessionKey: input.sessionKey }, 'Detected repetition loop from OpenClaw WS response; retrying via Gemini');
+        const recovered = await tryGeminiDirect(25000);
+        if (recovered) return recovered;
+      }
+
       input.onProgress?.({
         runId: wsResult.runId,
         sessionKey: input.sessionKey,
@@ -279,6 +338,12 @@ export class OpenClawService {
 
         const responseText = httpResp.choices?.[0]?.message?.content?.trim() || '';
         const durationMs = Date.now() - startTime;
+
+        if (hasDegenerateRepetitionLoop(responseText)) {
+          logger.warn({ sessionKey: input.sessionKey }, 'Detected repetition loop from OpenClaw HTTP response; retrying via Gemini');
+          const recovered = await tryGeminiDirect(25000);
+          if (recovered) return recovered;
+        }
 
         return {
           runId: httpResp.id || `run-${idempotencyKey}`,

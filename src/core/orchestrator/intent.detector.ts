@@ -157,6 +157,9 @@ export class IntentDetector {
         lower,
       ) ||
       /^(?:jobs?|job\s+help|cv|resume|work\s+opportunities)$/i.test(text) ||
+      /\b(?:basa|mabasa|nditsvagire\w*|tsvaga\s+basa|umsebenzi|imisebenzi|ngifunele\w*|ndikhangelele\w*|mosebetsi|natafuta\s+kazi|kazi|emploi|emprego|trabajo)\b/i.test(
+        lower,
+      ) ||
       options.hasUploadedCv
     ) {
       const cleanCountry = targetCountry?.trim() || 'Target Market';
@@ -284,18 +287,56 @@ export class IntentDetector {
         scopeId: `router-${Date.now()}`,
       });
 
-      const turn = await openclawService.executeAgentTurn({
-        customerId: routerCustomerId,
-        agentType: AgentType.RESEARCH_AGENT,
-        openclawAgentId: 'main',
-        sessionKey,
-        userMessage: `User message: "${trimmed.slice(0, 500)}"`,
-        systemInstructions: routerPrompt,
-        conversationContext: [],
-        allowedTools: [],
-      });
+      let rawRouterText = '';
+      const fastGeminiKey = (process.env.GEMINI_LIVE_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+      if (fastGeminiKey && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+        try {
+          const gRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(fastGeminiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: routerPrompt }] },
+                contents: [{ role: 'user', parts: [{ text: `User message: "${trimmed.slice(0, 500)}"` }] }],
+                generationConfig: {
+                  temperature: 0.1,
+                  maxOutputTokens: 256,
+                  responseMimeType: 'application/json',
+                },
+              }),
+              signal: AbortSignal.timeout(5000),
+            },
+          );
+          if (gRes.ok) {
+            const gJson = (await gRes.json()) as {
+              candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            };
+            rawRouterText = (gJson.candidates?.[0]?.content?.parts || [])
+              .map((p) => p.text || '')
+              .join('')
+              .trim();
+          }
+        } catch {
+          // fallback to openclawService below
+        }
+      }
 
-      const jsonMatch = turn.responseText.match(/\{[\s\S]*\}/);
+      if (!rawRouterText) {
+        const turn = await openclawService.executeAgentTurn({
+          customerId: routerCustomerId,
+          agentType: AgentType.RESEARCH_AGENT,
+          openclawAgentId: 'main',
+          sessionKey,
+          userMessage: `User message: "${trimmed.slice(0, 500)}"`,
+          systemInstructions: routerPrompt,
+          conversationContext: [],
+          allowedTools: [],
+        });
+        rawRouterText = turn.responseText;
+      }
+
+      const jsonMatch = rawRouterText.match(/\{[\s\S]*\}/);
       if (jsonMatch?.[0]) {
         const parsed = JSON.parse(jsonMatch[0]) as {
           agent?: string;
