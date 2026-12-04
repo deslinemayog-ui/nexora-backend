@@ -11,6 +11,8 @@ import {
 } from '../src/channels/whatsapp/whatsapp.types';
 import { whatsappAuthService } from '../src/channels/whatsapp/whatsapp-auth.service';
 import { whatsappAccountSyncService } from '../src/channels/whatsapp/whatsapp-account-sync.service';
+import { whatsappInboxService } from '../src/channels/whatsapp/whatsapp-inbox.service';
+import { env } from '../src/config/env';
 import {
   buildMetaInteractiveObject,
   MetaCloudWhatsAppClient,
@@ -1045,6 +1047,81 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       .pop();
     expect(zuluMenuGraph?.body?.interactive?.action?.button).toBe('Open Nexora Menu');
 
+    // 12. Hidden Admin WhatsApp Inbox (/admin-whatsapp): auth enforcement, thread recording, manual reply & AI takeover pause
+    const unauthThreads = await app.apiServer.inject({
+      method: 'GET',
+      url: '/api/v1/admin/whatsapp/threads',
+    });
+    expect(unauthThreads.statusCode).toBe(401);
+
+    const authThreads = await app.apiServer.inject({
+      method: 'GET',
+      url: '/api/v1/admin/whatsapp/threads',
+      headers: { 'x-admin-api-key': env.ADMIN_API_KEY },
+    });
+    expect(authThreads.statusCode).toBe(200);
+    const listedThreads = authThreads.json().data.threads as Array<{ phoneDigits: string; aiPaused: boolean }>;
+    expect(listedThreads.some((t) => t.phoneDigits === phoneDigits)).toBe(true);
+
+    const adminSendRes = await app.apiServer.inject({
+      method: 'POST',
+      url: `/api/v1/admin/whatsapp/threads/${phoneDigits}/send`,
+      headers: { 'x-admin-api-key': env.ADMIN_API_KEY },
+      payload: {
+        text: 'Hello from Lameck (Admin), handling your request personally.',
+        pauseAi: true,
+      },
+    });
+    expect(adminSendRes.statusCode).toBe(200);
+    expect(adminSendRes.json().data.thread.aiPaused).toBe(true);
+    expect(adminSendRes.json().data.latestMessage.senderKind).toBe('ADMIN');
+
+    const outboundCountBeforePausedInbound = graphPayloads.length;
+    await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/whatsapp/webhook',
+      payload: {
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            id: 'waba-test',
+            changes: [
+              {
+                field: 'messages',
+                value: {
+                  messaging_product: 'whatsapp',
+                  metadata: { phone_number_id: '1438809645986960' },
+                  messages: [
+                    {
+                      id: 'wamid.ui.paused.1',
+                      from: phoneDigits,
+                      timestamp: String(Math.floor(Date.now() / 1000)),
+                      type: 'text',
+                      text: { body: 'Thank you Lameck, checking back in!' },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    // When AI is paused, inbound message is logged in the Admin Inbox WITHOUT triggering AI auto-reply
+    expect(graphPayloads.length).toBe(outboundCountBeforePausedInbound);
+    const threadMsgsRes = await app.apiServer.inject({
+      method: 'GET',
+      url: `/api/v1/admin/whatsapp/threads/${phoneDigits}/messages`,
+      headers: { 'x-admin-api-key': env.ADMIN_API_KEY },
+    });
+    expect(threadMsgsRes.statusCode).toBe(200);
+    const savedMsgs = threadMsgsRes.json().data.messages as Array<{ text: string; senderKind: string }>;
+    expect(savedMsgs.some((m) => m.text === 'Thank you Lameck, checking back in!' && m.senderKind === 'USER')).toBe(
+      true,
+    );
+
+    whatsappInboxService.clearForTests();
     whatsappAccountSyncService.clearTestAccountData();
   });
 });

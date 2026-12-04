@@ -13,6 +13,7 @@ import { ApprovalService } from '../approvals/approval.service';
 import { WhatsAppService } from '../channels/whatsapp/whatsapp.service';
 import { whatsappAuthService } from '../channels/whatsapp/whatsapp-auth.service';
 import { whatsappConciergeService } from '../channels/whatsapp/whatsapp-concierge.service';
+import { whatsappInboxService } from '../channels/whatsapp/whatsapp-inbox.service';
 import {
   getWhatsAppRuntimeConfig,
   setWhatsAppRuntimeConfig,
@@ -23,7 +24,11 @@ import { CustomerService } from '../core/customer/customer.service';
 import { OrchestratorService } from '../core/orchestrator/orchestrator.service';
 import { NexoraRepository } from '../database/repository';
 import { DocumentService } from '../documents/document.service';
-import { requireAdminAuth, requireTenantOrAdminAuth } from '../middleware/auth.middleware';
+import {
+  requireAdminAuth,
+  requireAdminOrFirebaseAdminAuth,
+  requireTenantOrAdminAuth,
+} from '../middleware/auth.middleware';
 import { globalErrorHandler } from '../middleware/error.middleware';
 import { OpenClawService } from '../openclaw/openclaw.service';
 import { ProjectService } from '../projects/project.service';
@@ -167,12 +172,102 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
 
   app.post('/api/v1/whatsapp/send', { preHandler: [requireAdminAuth] }, async (request) => {
     const body = SendWhatsAppSchema.parse(request.body);
-    const receipt = await deps.whatsappService.sendText(body.recipient, body.text);
+    const receipt = await deps.whatsappService.sendText(body.recipient, body.text, undefined, 'ADMIN');
     return {
       ok: true,
       data: receipt,
     };
   });
+
+  // 2a-inbox. Hidden Admin WhatsApp Inbox Console Endpoints (/admin-whatsapp)
+  app.get(
+    '/api/v1/admin/whatsapp/threads',
+    { preHandler: [requireAdminOrFirebaseAdminAuth] },
+    async () => {
+      const threads = await whatsappInboxService.listThreads();
+      const runtimeCfg = await getWhatsAppRuntimeConfig().catch(() => null);
+      return {
+        ok: true,
+        data: {
+          threads,
+          businessNumber: runtimeCfg?.liveBusinessNumber || '+27 10 510 2699',
+          whatsappStatus: deps.whatsappService.getStatus(),
+        },
+      };
+    },
+  );
+
+  app.get(
+    '/api/v1/admin/whatsapp/threads/:phoneDigits/messages',
+    { preHandler: [requireAdminOrFirebaseAdminAuth] },
+    async (request) => {
+      const { phoneDigits } = z.object({ phoneDigits: z.string().min(5) }).parse(request.params);
+      const query = z
+        .object({
+          limit: z.coerce.number().int().min(10).max(300).optional(),
+          markRead: z.string().optional(),
+        })
+        .parse(request.query ?? {});
+      const markRead = query.markRead !== 'false';
+      const result = await whatsappInboxService.getThreadMessages(
+        phoneDigits,
+        query.limit ?? 150,
+        markRead,
+      );
+      return {
+        ok: true,
+        data: result,
+      };
+    },
+  );
+
+  app.post(
+    '/api/v1/admin/whatsapp/threads/:phoneDigits/send',
+    { preHandler: [requireAdminOrFirebaseAdminAuth] },
+    async (request) => {
+      const { phoneDigits } = z.object({ phoneDigits: z.string().min(5) }).parse(request.params);
+      const body = z
+        .object({
+          text: z.string().min(1).max(4096),
+          pauseAi: z.boolean().optional(),
+        })
+        .parse(request.body ?? {});
+
+      if (typeof body.pauseAi === 'boolean') {
+        await whatsappInboxService.setAiPaused(phoneDigits, body.pauseAi);
+      }
+
+      const receipt = await deps.whatsappService.sendText(
+        phoneDigits,
+        body.text,
+        undefined,
+        'ADMIN',
+      );
+      const updated = await whatsappInboxService.getThreadMessages(phoneDigits, 150, true);
+      return {
+        ok: true,
+        data: {
+          receipt,
+          thread: updated.thread,
+          latestMessage: updated.messages[updated.messages.length - 1] ?? null,
+        },
+      };
+    },
+  );
+
+  app.patch(
+    '/api/v1/admin/whatsapp/threads/:phoneDigits/ai-mode',
+    { preHandler: [requireAdminOrFirebaseAdminAuth] },
+    async (request) => {
+      const { phoneDigits } = z.object({ phoneDigits: z.string().min(5) }).parse(request.params);
+      const body = z.object({ aiPaused: z.boolean() }).parse(request.body ?? {});
+      const thread = await whatsappInboxService.setAiPaused(phoneDigits, body.aiPaused);
+      return {
+        ok: true,
+        data: { thread },
+      };
+    },
+  );
 
   // 2a-config. Firebase-backed WhatsApp Development vs LIVE switch (`nexora_system_config/whatsapp`)
   app.get('/api/v1/whatsapp/config', async () => {

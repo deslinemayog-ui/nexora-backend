@@ -2,6 +2,8 @@ import { env } from '../../config/env';
 import { logger } from '../../utils/logger';
 import { BaileysWhatsAppClient } from './baileys.client';
 import { MetaCloudWhatsAppClient, renderInteractiveAsFallbackText } from './meta-cloud.client';
+import { whatsappInboxService, type WhatsAppInboxSenderKind } from './whatsapp-inbox.service';
+import { formatWhatsAppFileName } from './whatsapp.formatter';
 import { MessageDeduplicator } from './whatsapp.events';
 import {
   ConnectionStateSnapshot,
@@ -43,9 +45,15 @@ export class WhatsAppService {
     this.provider.onIncomingMessage(async (msg) => {
       await this.handleProviderIncomingMessage(msg);
     });
+    this.provider.onDeliveryUpdate(async (update) => {
+      whatsappInboxService.updateMessageStatus(update.externalMessageId, update.status);
+    });
     if (this.metaWebhookHelper !== this.provider) {
       this.metaWebhookHelper.onIncomingMessage(async (msg) => {
         await this.handleProviderIncomingMessage(msg);
+      });
+      this.metaWebhookHelper.onDeliveryUpdate(async (update) => {
+        whatsappInboxService.updateMessageStatus(update.externalMessageId, update.status);
       });
     }
   }
@@ -94,36 +102,73 @@ export class WhatsAppService {
     recipientJidOrNumber: string,
     text: string,
     quotedExternalMessageId?: string,
+    senderKind: WhatsAppInboxSenderKind = 'AI',
   ): Promise<OutgoingMessageReceipt> {
-    return this.provider.sendMessage({
+    const receipt = await this.provider.sendMessage({
       recipientJidOrNumber,
       text,
       quotedExternalMessageId,
     });
+    whatsappInboxService.recordOutboundMessage({
+      phoneOrJid: recipientJidOrNumber,
+      text,
+      senderKind: senderKind === 'ADMIN' ? 'ADMIN' : 'AI',
+      messageType: 'TEXT',
+      externalMessageId: receipt.externalMessageId,
+    });
+    return receipt;
   }
 
   public async sendInteractive(
     recipientJidOrNumber: string,
     interactive: WhatsAppInteractiveMessage,
     quotedExternalMessageId?: string,
+    senderKind: WhatsAppInboxSenderKind = 'AI',
   ): Promise<OutgoingMessageReceipt> {
-    return this.provider.sendMessage({
+    const fallbackText = renderInteractiveAsFallbackText(interactive);
+    const receipt = await this.provider.sendMessage({
       recipientJidOrNumber,
       interactive,
-      text: renderInteractiveAsFallbackText(interactive),
+      text: fallbackText,
       quotedExternalMessageId,
     });
+    whatsappInboxService.recordOutboundMessage({
+      phoneOrJid: recipientJidOrNumber,
+      text: fallbackText,
+      senderKind: senderKind === 'ADMIN' ? 'ADMIN' : 'AI',
+      messageType: 'INTERACTIVE',
+      externalMessageId: receipt.externalMessageId,
+    });
+    return receipt;
   }
 
   public async sendMedia(
     recipientJidOrNumber: string,
     media: NonNullable<OutgoingWhatsAppMessage['media']>,
+    senderKind: WhatsAppInboxSenderKind = 'AI',
   ): Promise<OutgoingMessageReceipt> {
-    return this.provider.sendMessage({
+    const isDocument = !media.mimeType.startsWith('image/') && !media.mimeType.startsWith('audio/');
+    const displayFileName = isDocument
+      ? formatWhatsAppFileName(media.fileName || 'Nexora Document.pdf', media.caption)
+      : media.fileName;
+    const receipt = await this.provider.sendMessage({
       recipientJidOrNumber,
       media,
       text: media.caption,
     });
+    whatsappInboxService.recordOutboundMessage({
+      phoneOrJid: recipientJidOrNumber,
+      text: media.caption || displayFileName || 'Document attachment',
+      senderKind: senderKind === 'ADMIN' ? 'ADMIN' : 'AI',
+      messageType: media.mimeType.startsWith('image/')
+        ? 'IMAGE'
+        : media.mimeType.startsWith('audio/')
+          ? 'AUDIO'
+          : 'DOCUMENT',
+      fileName: displayFileName,
+      externalMessageId: receipt.externalMessageId,
+    });
+    return receipt;
   }
 
   public async setTyping(recipientJidOrNumber: string, isTyping: boolean): Promise<void> {
@@ -139,6 +184,29 @@ export class WhatsAppService {
       logger.debug(
         { externalMessageId: message.externalMessageId },
         'Duplicate message suppressed at WhatsAppService layer',
+      );
+      return;
+    }
+
+    const inboundText =
+      message.textContent ||
+      message.interactiveTitle ||
+      message.interactiveId ||
+      (message.media ? `[Attachment: ${message.media.fileName}]` : `[${message.messageType}]`);
+
+    whatsappInboxService.recordInboundMessage({
+      phoneOrJid: message.senderPhoneNumber || message.senderJid,
+      displayName: message.pushName,
+      text: inboundText,
+      messageType: message.messageType,
+      fileName: message.media?.fileName,
+      externalMessageId: message.externalMessageId,
+    });
+
+    if (whatsappInboxService.isAiPaused(message.senderPhoneNumber || message.senderJid)) {
+      logger.info(
+        { phone: message.senderPhoneNumber, externalMessageId: message.externalMessageId },
+        'WhatsApp AI auto-reply paused for conversation (Admin Takeover active)',
       );
       return;
     }

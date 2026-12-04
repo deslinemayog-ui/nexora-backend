@@ -8,6 +8,7 @@ import { PublicVacancyPage } from './pages/PublicVacancyPage';
 import { InteractivePitchRoomPage } from './pages/InteractivePitchRoomPage';
 import { PublicProjectsPortalPage } from './pages/PublicProjectsPortalPage';
 import { PublicVacanciesPortalPage } from './pages/PublicVacanciesPortalPage';
+import { AdminWhatsAppPage } from './pages/AdminWhatsAppPage';
 import './styles.css';
 
 const RootRouter: React.FC = () => {
@@ -47,6 +48,9 @@ const RootRouter: React.FC = () => {
   }
   if (normalized === '/projects') {
     return <PublicProjectsPortalPage onNavigate={navigate} />;
+  }
+  if (normalized === '/admin-whatsapp') {
+    return <AdminWhatsAppPage />;
   }
   if (normalized === '/vacancies') {
     return <PublicVacanciesPortalPage onNavigate={navigate} />;
