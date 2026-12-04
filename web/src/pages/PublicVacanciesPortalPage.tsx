@@ -1,18 +1,29 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Briefcase,
   Building2,
   CheckCircle2,
   ExternalLink,
+  FileCheck,
   Globe,
   MapPin,
+  RefreshCw,
   Search,
   Send,
   Sparkles,
-  X,
 } from 'lucide-react';
 import { NexoraLogo } from '../components/NexoraLogo';
-import { auth, loadCandidateDossier, type CandidateDossier } from '../firebase';
+import {
+  JobPrerequisiteModal,
+  type JobPrerequisiteCvDoc,
+  type JobPrerequisiteFormValues,
+} from '../components/JobPrerequisiteForm';
+import {
+  loadCandidateDossier,
+  saveCandidateDossier,
+  subscribeToAuthChanges,
+  type CandidateDossier,
+} from '../firebase';
 
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL || '';
@@ -37,6 +48,15 @@ interface PortalVacancy {
   externalSource?: string;
 }
 
+type ModalMode = null | 'profile' | 'direct_apply' | 'ai_submit';
+
+function formatPublicVacancySource(source?: string): string {
+  const s = String(source || '').toLowerCase();
+  if (s === 'linkedin') return 'Live · LinkedIn';
+  if (s === 'company_direct') return 'Live · Employer Site';
+  return 'Live · Web Listing';
+}
+
 interface PublicVacanciesPortalPageProps {
   onNavigate: (to: string) => void;
 }
@@ -51,64 +71,54 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
   const [visaOnly, setVisaOnly] = useState(false);
   const [jobAgentPriceUsd, setJobAgentPriceUsd] = useState<number | null>(null);
   const [scrapedRole, setScrapedRole] = useState<string | null>(null);
+  const [isDefaultLiveFeed, setIsDefaultLiveFeed] = useState(false);
+  const [sourcesUsed, setSourcesUsed] = useState<string[]>([]);
 
-  const [applyTarget, setApplyTarget] = useState<PortalVacancy | null>(null);
-  const [savedDossier, setSavedDossier] = useState<CandidateDossier | null>(null);
   const [signedInUid, setSignedInUid] = useState<string | null>(null);
-  const [applyForm, setApplyForm] = useState({
-    candidateName: '',
-    candidateEmail: '',
-    candidatePhone: '',
-    coverNote: '',
+  const [savedDossier, setSavedDossier] = useState<CandidateDossier | null>(null);
+  const [prereqValues, setPrereqValues] = useState<JobPrerequisiteFormValues>({
+    fullName: '',
+    email: '',
+    phone: '',
+    location: '',
+    targetRole: '',
+    portfolioUrl: '',
+    draftingNotes: '',
   });
+  const [cvDoc, setCvDoc] = useState<JobPrerequisiteCvDoc>({ draftRequested: false });
+  const [cvFileDataUrl, setCvFileDataUrl] = useState<string | undefined>(undefined);
+  const [submissionLimit, setSubmissionLimit] = useState<number>(5);
+
+  const [modalMode, setModalMode] = useState<ModalMode>(null);
+  const [applyTarget, setApplyTarget] = useState<PortalVacancy | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [receiptCode, setReceiptCode] = useState('');
 
-  // Load saved JOB_AGENT prerequisites from Firestore so candidates can apply in 1 click using saved CV & details
-  useEffect(() => {
-    let uid = auth.currentUser?.uid || '';
-    if (!uid) {
-      try {
-        const raw = JSON.parse(localStorage.getItem('nexora_auth_user') || 'null');
-        uid = raw?.uid || '';
-      } catch {
-        // ignore
-      }
-    }
-    if (!uid || uid === 'guest-user') return;
-    setSignedInUid(uid);
-    loadCandidateDossier(uid)
-      .then((dossier) => {
-        if (!dossier) return;
-        setSavedDossier(dossier);
-        setApplyForm((prev) => ({
-          candidateName: prev.candidateName || dossier.fullName || '',
-          candidateEmail: prev.candidateEmail || dossier.email || '',
-          candidatePhone: prev.candidatePhone || dossier.phone || '',
-          coverNote:
-            prev.coverNote ||
-            (dossier.targetRole
-              ? `Applying with my verified Nexora JOB_AGENT profile (${dossier.targetRole}${dossier.location ? ` • ${dossier.location}` : ''}).`
-              : ''),
-        }));
-        if (dossier.targetRole && !search) {
-          setSearch(dossier.targetRole);
-          void fetchVacancies(dossier.targetRole, '');
-        }
-      })
-      .catch(() => undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const hasUserTypedSearchRef = useRef(false);
+  const searchRef = useRef('');
+  const countryRef = useRef('');
+  const visaOnlyRef = useRef(false);
+  const skipFirstVisaEffectRef = useRef(true);
 
-  const fetchVacancies = async (overrideRole?: string, overrideCountry?: string) => {
+  searchRef.current = search;
+  countryRef.current = country;
+  visaOnlyRef.current = visaOnly;
+
+  const fetchVacancies = async (
+    overrideRole?: string,
+    overrideCountry?: string,
+    forceRefresh = false,
+  ) => {
     setLoading(true);
     try {
       const qs = new URLSearchParams();
-      const roleVal = (overrideRole !== undefined ? overrideRole : search).trim();
-      const countryVal = (overrideCountry !== undefined ? overrideCountry : country).trim();
+      const roleVal = (overrideRole !== undefined ? overrideRole : searchRef.current).trim();
+      const countryVal = (overrideCountry !== undefined ? overrideCountry : countryRef.current).trim();
       if (roleVal) qs.set('role', roleVal);
       if (countryVal) qs.set('country', countryVal);
-      if (visaOnly) qs.set('visaOnly', 'true');
+      if (visaOnlyRef.current) qs.set('visaOnly', 'true');
+      if (forceRefresh) qs.set('refresh', 'true');
+
       const res = await fetch(`${API_BASE}/api/v1/public/vacancies-portal?${qs.toString()}`);
       const json = await res.json().catch(() => null);
       if (res.ok && json?.ok) {
@@ -117,58 +127,297 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
           setJobAgentPriceUsd(json.meta.jobAgentPerSubmissionUsd);
         }
         setScrapedRole(json.meta?.scrapedRole || null);
+        setIsDefaultLiveFeed(Boolean(json.meta?.isDefaultLiveFeed));
+        setSourcesUsed(Array.isArray(json.meta?.sourcesUsed) ? json.meta.sourcesUsed : []);
       }
     } finally {
       setLoading(false);
     }
   };
 
+  // Subscribe to Firebase Auth changes so signed-in users reliably hydrate saved JOB_AGENT prerequisites
   useEffect(() => {
-    let savedRole = '';
-    try {
-      const prof = JSON.parse(localStorage.getItem('nexora_candidate_profile') || 'null');
-      savedRole = prof?.targetRole || prof?.profession || '';
-    } catch {
-      // ignore
+    let active = true;
+
+    const hydrateDossierForUid = async (uid: string, fallbackName?: string, fallbackEmail?: string) => {
+      if (!uid || uid === 'guest-user') return;
+      setSignedInUid(uid);
+
+      const [dossier, docsJson] = await Promise.all([
+        loadCandidateDossier(uid).catch(() => null),
+        fetch(`${API_BASE}/api/v1/supporting-documents?userUid=${encodeURIComponent(uid)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+
+      if (!active) return;
+
+      const supportingList: Array<Record<string, any>> = Array.isArray(docsJson?.data)
+        ? docsJson.data
+        : [];
+      const savedCvSupporting = supportingList.find(
+        (d) => d.agentType === 'JOB_AGENT' || d.docType === 'CV',
+      );
+
+      if (dossier) {
+        setSavedDossier(dossier);
+        setPrereqValues((prev) => ({
+          fullName: prev.fullName || dossier.fullName || fallbackName || '',
+          email: prev.email || dossier.email || fallbackEmail || '',
+          phone: prev.phone || dossier.phone || '',
+          location: prev.location || dossier.location || '',
+          targetRole: prev.targetRole || dossier.targetRole || '',
+          portfolioUrl: prev.portfolioUrl || dossier.portfolioUrl || '',
+          draftingNotes:
+            prev.draftingNotes || dossier.notes || dossier.prereqFields?.draftingNotes || '',
+        }));
+        if (dossier.cvFileDataUrl) setCvFileDataUrl(dossier.cvFileDataUrl);
+        if (dossier.cvFileName || savedCvSupporting?.fileName) {
+          setCvDoc({
+            fileName: dossier.cvFileName || savedCvSupporting?.fileName,
+            fileSize: dossier.cvFileSize || savedCvSupporting?.fileSizeBytes,
+            downloadUrl: savedCvSupporting?.downloadUrl,
+            draftRequested: false,
+          });
+        }
+        if (dossier.targetRole && !hasUserTypedSearchRef.current && !searchRef.current.trim()) {
+          setSearch(dossier.targetRole);
+          void fetchVacancies(dossier.targetRole, '');
+        }
+      } else {
+        setPrereqValues((prev) => ({
+          ...prev,
+          fullName: prev.fullName || fallbackName || '',
+          email: prev.email || fallbackEmail || '',
+        }));
+        if (savedCvSupporting?.fileName) {
+          setCvDoc({
+            fileName: savedCvSupporting.fileName,
+            fileSize: savedCvSupporting.fileSizeBytes,
+            downloadUrl: savedCvSupporting.downloadUrl,
+            draftRequested: false,
+          });
+        }
+      }
+    };
+
+    const unsubscribe = subscribeToAuthChanges((user) => {
+      if (!active) return;
+      if (user?.uid) {
+        void hydrateDossierForUid(user.uid, user.displayName || '', user.email || '');
+      } else {
+        try {
+          const raw = JSON.parse(localStorage.getItem('nexora_auth_user') || 'null');
+          if (raw?.uid && raw.uid !== 'guest-user') {
+            void hydrateDossierForUid(raw.uid, raw.displayName || '', raw.email || '');
+          }
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Immediately scrape default live multi-sector jobs on initial mount
+  useEffect(() => {
+    void fetchVacancies('', '');
+  }, []);
+
+  // Re-run current live search when Visa Sponsored toggle changes
+  useEffect(() => {
+    if (skipFirstVisaEffectRef.current) {
+      skipFirstVisaEffectRef.current = false;
+      return;
     }
-    if (savedRole) {
-      setSearch(savedRole);
-      void fetchVacancies(savedRole, '');
-    } else {
-      void fetchVacancies('', '');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    void fetchVacancies();
   }, [visaOnly]);
 
-  const handleQuickApply = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!applyTarget) return;
-    setSubmitting(true);
-    setReceiptCode('');
-    try {
-      const res = await fetch(
-        `${API_BASE}/api/v1/public/vacancies-portal/${encodeURIComponent(applyTarget.id)}/apply`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-          ...applyForm,
-          userUid: signedInUid || undefined,
-          cvFileName: savedDossier?.cvFileName || undefined,
-          cvDownloadUrl: savedDossier?.cvFileDataUrl || undefined,
+  const handleCvUpload = (file: File) => {
+    if (!file) return;
+    setCvDoc({ fileName: file.name, fileSize: file.size, draftRequested: false });
+
+    const uid = signedInUid || 'guest-user';
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      setCvFileDataUrl(dataUrl);
+      const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+
+      fetch(`${API_BASE}/api/v1/supporting-documents`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userUid: uid,
+          agentType: 'JOB_AGENT',
+          docType: 'CV',
+          label: 'CV / Resume',
+          fileName: file.name,
+          mimeType: file.type || 'application/pdf',
+          contentBase64: b64,
         }),
-        },
-      );
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.ok) {
-        setReceiptCode(json.data.referenceCode);
-      } else {
-        alert(json?.error || 'Could not submit application.');
+      })
+        .then((r) => r.json())
+        .then((j) => {
+          if (j?.ok && j.data) {
+            setCvDoc({
+              fileName: j.data.fileName || file.name,
+              fileSize: j.data.fileSizeBytes || file.size,
+              downloadUrl: j.data.downloadUrl,
+              draftRequested: false,
+            });
+          }
+        })
+        .catch(() => undefined);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const persistPrerequisites = async (): Promise<CandidateDossier> => {
+    const uid = signedInUid || 'guest-user';
+    const dossier: CandidateDossier = {
+      ...(savedDossier || {}),
+      fullName: prereqValues.fullName.trim(),
+      email: prereqValues.email.trim(),
+      phone: prereqValues.phone.trim(),
+      location: prereqValues.location.trim(),
+      targetRole: prereqValues.targetRole.trim(),
+      portfolioUrl: prereqValues.portfolioUrl.trim(),
+      notes: prereqValues.draftingNotes.trim(),
+      cvFileName: cvDoc.draftRequested ? undefined : cvDoc.fileName,
+      cvFileSize: cvDoc.draftRequested ? undefined : cvDoc.fileSize,
+      cvFileDataUrl: cvDoc.draftRequested ? undefined : cvFileDataUrl,
+      prereqFields: {
+        ...(savedDossier?.prereqFields || {}),
+        draftingNotes: prereqValues.draftingNotes.trim(),
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    setSavedDossier(dossier);
+    await saveCandidateDossier(uid, dossier).catch(() => undefined);
+    return dossier;
+  };
+
+  const openModalForVacancy = (mode: Exclude<ModalMode, null>, vacancy: PortalVacancy | null) => {
+    setReceiptCode('');
+    setApplyTarget(vacancy);
+    setPrereqValues((prev) => ({
+      ...prev,
+      targetRole: prev.targetRole || vacancy?.title || '',
+      location: prev.location || vacancy?.location || '',
+    }));
+    setModalMode(mode);
+  };
+
+  const closeModal = () => {
+    setModalMode(null);
+    setApplyTarget(null);
+    setReceiptCode('');
+  };
+
+  const handleModalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modalMode) return;
+
+    if (modalMode === 'profile') {
+      setSubmitting(true);
+      try {
+        await persistPrerequisites();
+        const roleToScan = prereqValues.targetRole.trim();
+        closeModal();
+        if (roleToScan) {
+          hasUserTypedSearchRef.current = true;
+          setSearch(roleToScan);
+          await fetchVacancies(roleToScan, countryRef.current, true);
+        }
+      } finally {
+        setSubmitting(false);
       }
-    } finally {
-      setSubmitting(false);
+      return;
+    }
+
+    if (modalMode === 'ai_submit') {
+      setSubmitting(true);
+      try {
+        await persistPrerequisites();
+        try {
+          sessionStorage.setItem(
+            'nexora_manual_job_submit',
+            JSON.stringify({
+              title: applyTarget?.title || prereqValues.targetRole,
+              company: applyTarget?.organisationName || '',
+              location: applyTarget?.location || prereqValues.location,
+              applyUrl: applyTarget?.externalApplyUrl || '',
+              submissionLimit,
+              candidateName: prereqValues.fullName.trim(),
+              candidateEmail: prereqValues.email.trim(),
+              candidatePhone: prereqValues.phone.trim(),
+              candidateLocation: prereqValues.location.trim(),
+              candidateRole: prereqValues.targetRole.trim() || applyTarget?.title || '',
+              candidatePortfolio: prereqValues.portfolioUrl.trim(),
+              draftingNotes: prereqValues.draftingNotes.trim(),
+              cvFileName: cvDoc.fileName,
+              cvFileSize: cvDoc.fileSize,
+              cvDownloadUrl: cvDoc.downloadUrl,
+              cvFileDataUrl,
+              draftCvRequested: cvDoc.draftRequested,
+            }),
+          );
+        } catch {
+          // ignore
+        }
+        closeModal();
+        onNavigate('/app');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (modalMode === 'direct_apply' && applyTarget) {
+      setSubmitting(true);
+      setReceiptCode('');
+      try {
+        await persistPrerequisites();
+        const res = await fetch(
+          `${API_BASE}/api/v1/public/vacancies-portal/${encodeURIComponent(applyTarget.id)}/apply`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              candidateName: prereqValues.fullName.trim(),
+              candidateEmail: prereqValues.email.trim(),
+              candidatePhone: prereqValues.phone.trim(),
+              coverNote:
+                prereqValues.draftingNotes.trim() ||
+                (prereqValues.targetRole
+                  ? `Applying with verified JOB_AGENT profile (${prereqValues.targetRole}${prereqValues.location ? ` • ${prereqValues.location}` : ''}).`
+                  : undefined),
+              userUid: signedInUid || undefined,
+              cvFileName: cvDoc.fileName || undefined,
+              cvDownloadUrl: cvDoc.downloadUrl || cvFileDataUrl || undefined,
+            }),
+          },
+        );
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.ok) {
+          setReceiptCode(json.data.referenceCode);
+        } else {
+          alert(json?.error || 'Could not submit application.');
+        }
+      } finally {
+        setSubmitting(false);
+      }
     }
   };
+
+  const prerequisitesReady = Boolean(
+    prereqValues.fullName && prereqValues.email && (cvDoc.fileName || cvDoc.draftRequested),
+  );
 
   return (
     <div
@@ -213,7 +462,16 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
             <NexoraLogo size="sm" showSubtitle={false} />
           </a>
 
-          <nav style={{ display: 'flex', alignItems: 'center', gap: '16px', fontSize: '13px', fontWeight: 600, flexWrap: 'wrap' }}>
+          <nav
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '16px',
+              fontSize: '13px',
+              fontWeight: 600,
+              flexWrap: 'wrap',
+            }}
+          >
             <a
               href="/projects"
               onClick={(e) => {
@@ -246,7 +504,35 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
             </a>
             <button
               type="button"
-              onClick={() => onNavigate('/app')}
+              onClick={() => openModalForVacancy('profile', null)}
+              style={{
+                padding: '7px 13px',
+                borderRadius: '10px',
+                background: prerequisitesReady
+                  ? 'rgba(16,185,129,0.14)'
+                  : 'rgba(255,255,255,0.06)',
+                border: prerequisitesReady
+                  ? '1px solid rgba(16,185,129,0.4)'
+                  : '1px solid rgba(255,255,255,0.14)',
+                color: prerequisitesReady ? '#6ee7b7' : '#e2e8f0',
+                fontWeight: 700,
+                fontSize: '12px',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+              }}
+            >
+              <FileCheck style={{ width: '14px', height: '14px' }} />
+              {prerequisitesReady && cvDoc.fileName
+                ? `Prerequisites Ready (${cvDoc.fileName.slice(0, 18)}${cvDoc.fileName.length > 18 ? '…' : ''})`
+                : prerequisitesReady
+                  ? 'Prerequisites Ready (AI CV)'
+                  : 'JOB_AGENT Prerequisites'}
+            </button>
+            <button
+              type="button"
+              onClick={() => openModalForVacancy('ai_submit', null)}
               style={{
                 padding: '8px 15px',
                 borderRadius: '10px',
@@ -282,33 +568,65 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
             marginBottom: '12px',
           }}
         >
-          <Briefcase className="w-3.5 h-3.5" />
+          <Briefcase style={{ width: '14px', height: '14px' }} />
           Universal Real-Time Vacancies Portal — Every Profession Worldwide
         </div>
 
-        <h1 style={{ fontSize: 'clamp(28px, 4vw, 42px)', fontWeight: 900, letterSpacing: '-0.8px', margin: '0 0 10px' }}>
+        <h1
+          style={{
+            fontSize: 'clamp(28px, 4vw, 42px)',
+            fontWeight: 900,
+            letterSpacing: '-0.8px',
+            margin: '0 0 10px',
+          }}
+        >
           Live Jobs for Every Profession — Powered by Real-Time Scraping
         </h1>
-        <p style={{ fontSize: '15px', color: '#94a3b8', maxWidth: '760px', lineHeight: 1.6, margin: '0 0 24px' }}>
-          Nexora AI is built for everyone — from janitors, cleaners, mechanics, drivers, and retail workers to nurses, teachers, accountants, and engineers. Search your exact profession to scrape real-time live openings, manually review each role, and apply directly or submit with Nexora AI.
+        <p
+          style={{
+            fontSize: '15px',
+            color: '#94a3b8',
+            maxWidth: '760px',
+            lineHeight: 1.6,
+            margin: '0 0 24px',
+          }}
+        >
+          Nexora AI is built for everyone — from janitors, cleaners, mechanics, drivers, and retail workers to nurses, teachers, accountants, and engineers. Browse freshly scraped openings right now, search your exact profession, and apply using your full JOB_AGENT prerequisites.
         </p>
 
         {/* Universal Live Scrape Search Bar */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void fetchVacancies();
+            hasUserTypedSearchRef.current = true;
+            void fetchVacancies(search, country, true);
           }}
-          style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '20px' }}
+          style={{
+            display: 'flex',
+            gap: '10px',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            marginBottom: '16px',
+          }}
         >
           <div style={{ flex: '1 1 280px', position: 'relative' }}>
             <Search
-              className="w-4 h-4 text-slate-400"
-              style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
+              style={{
+                width: '16px',
+                height: '16px',
+                color: '#94a3b8',
+                position: 'absolute',
+                left: '12px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+              }}
             />
             <input
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                hasUserTypedSearchRef.current = true;
+                setSearch(e.target.value);
+              }}
               placeholder="Enter ANY profession (e.g. mechanic, janitor, driver, nurse, cashier, chef, engineer)..."
               style={{
                 width: '100%',
@@ -354,6 +672,29 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
             {loading ? 'Scraping Live Jobs...' : 'Search Live Jobs'}
           </button>
 
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void fetchVacancies(search, country, true)}
+            style={{
+              padding: '10px 14px',
+              borderRadius: '11px',
+              background: 'rgba(255,255,255,0.06)',
+              border: '1px solid rgba(255,255,255,0.14)',
+              color: '#e2e8f0',
+              fontWeight: 700,
+              fontSize: '12.5px',
+              cursor: loading ? 'wait' : 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+            title="Re-scan live job boards right now"
+          >
+            <RefreshCw style={{ width: '14px', height: '14px' }} />
+            Refresh Live Scan
+          </button>
+
           <label
             style={{
               display: 'inline-flex',
@@ -362,28 +703,54 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
               padding: '9px 14px',
               borderRadius: '10px',
               background: visaOnly ? 'rgba(16,185,129,0.2)' : 'rgba(255,255,255,0.05)',
-              border: visaOnly ? '1px solid rgba(16,185,129,0.5)' : '1px solid rgba(255,255,255,0.1)',
+              border: visaOnly
+                ? '1px solid rgba(16,185,129,0.5)'
+                : '1px solid rgba(255,255,255,0.1)',
               color: visaOnly ? '#6ee7b7' : '#cbd5e1',
               fontSize: '12px',
               fontWeight: 700,
               cursor: 'pointer',
             }}
           >
-            <input type="checkbox" checked={visaOnly} onChange={(e) => setVisaOnly(e.target.checked)} />
-            <Globe className="w-3.5 h-3.5" />
+            <input
+              type="checkbox"
+              checked={visaOnly}
+              onChange={(e) => setVisaOnly(e.target.checked)}
+            />
+            <Globe style={{ width: '14px', height: '14px' }} />
             Visa Sponsored Only
           </label>
         </form>
 
-        {scrapedRole && !loading && (
-          <div style={{ fontSize: '12.5px', color: '#7dd3fc', marginBottom: '14px', fontWeight: 600 }}>
-            Showing real-time scraped &amp; company-posted vacancies for &ldquo;{scrapedRole}&rdquo; ({vacancies.length} found)
+        {/* Live Web Scrape Status Strip */}
+        {!loading && vacancies.length > 0 && (
+          <div
+            style={{
+              fontSize: '12.5px',
+              color: '#7dd3fc',
+              marginBottom: '16px',
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <span>
+              {scrapedRole
+                ? `Live web scrape active · Showing ${vacancies.length} openings for “${scrapedRole}”`
+                : isDefaultLiveFeed
+                  ? `Live web scrape active · Showing ${vacancies.length} live multi-sector openings`
+                  : `Showing ${vacancies.length} live vacancies`}
+              {sourcesUsed.length > 0 ? ' across live web job boards' : ''}
+            </span>
           </div>
         )}
 
         {loading ? (
           <div style={{ padding: '60px 0', textAlign: 'center', color: '#94a3b8' }}>
-            Scraping real-time live vacancies...
+            Scanning live job boards across the web...
           </div>
         ) : vacancies.length === 0 ? (
           <div
@@ -397,11 +764,40 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
             }}
           >
             <div style={{ fontSize: '16px', fontWeight: 800, color: '#fff', marginBottom: '6px' }}>
-              Enter your profession above to scrape real-time live jobs
+              No matching live openings found for that filter
             </div>
-            <p style={{ fontSize: '13px', color: '#94a3b8', maxWidth: '520px', margin: '0 auto' }}>
-              We never display fake or dummy vacancies. Type any job title (e.g., <strong>Mechanic</strong>, <strong>Janitor</strong>, <strong>Driver</strong>, <strong>Nurse</strong>, <strong>Accountant</strong>) and click <strong>Search Live Jobs</strong> to pull live employer openings in real time.
+            <p
+              style={{
+                fontSize: '13px',
+                color: '#94a3b8',
+                maxWidth: '520px',
+                margin: '0 auto 14px',
+              }}
+            >
+              Try broadening your job title or clearing the Visa Sponsored filter, or click Refresh Live Scan to query external boards again.
             </p>
+            <button
+              type="button"
+              onClick={() => {
+                hasUserTypedSearchRef.current = false;
+                setSearch('');
+                setCountry('');
+                setVisaOnly(false);
+                void fetchVacancies('', '', true);
+              }}
+              style={{
+                padding: '9px 16px',
+                borderRadius: '10px',
+                background: 'linear-gradient(135deg, #38bdf8, #2563eb)',
+                color: '#fff',
+                fontWeight: 700,
+                fontSize: '12.5px',
+                border: 'none',
+                cursor: 'pointer',
+              }}
+            >
+              Scan All Live Sectors
+            </button>
           </div>
         ) : (
           <div
@@ -426,7 +822,16 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                 }}
               >
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '9px' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '6px',
+                      flexWrap: 'wrap',
+                      marginBottom: '9px',
+                    }}
+                  >
                     <span
                       style={{
                         fontSize: '10.5px',
@@ -464,7 +869,7 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                           textTransform: 'uppercase',
                         }}
                       >
-                        Live · {v.externalSource}
+                        {formatPublicVacancySource(v.externalSource)}
                       </span>
                     ) : null}
                     {v.visaSponsored && (
@@ -483,26 +888,66 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                     )}
                   </div>
 
-                  <h2 style={{ fontSize: '17px', fontWeight: 800, color: '#fff', margin: '0 0 6px', lineHeight: 1.3 }}>
+                  <h2
+                    style={{
+                      fontSize: '17px',
+                      fontWeight: 800,
+                      color: '#fff',
+                      margin: '0 0 6px',
+                      lineHeight: 1.3,
+                    }}
+                  >
                     {v.title}
                   </h2>
 
-                  <div style={{ display: 'flex', gap: '12px', fontSize: '12px', color: '#94a3b8', flexWrap: 'wrap', marginBottom: '10px' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#e2e8f0', fontWeight: 600 }}>
-                      <Building2 className="w-3.5 h-3.5 text-cyan-400" /> {v.organisationName}
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '12px',
+                      fontSize: '12px',
+                      color: '#94a3b8',
+                      flexWrap: 'wrap',
+                      marginBottom: '10px',
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        color: '#e2e8f0',
+                        fontWeight: 600,
+                      }}
+                    >
+                      <Building2 style={{ width: '14px', height: '14px', color: '#22d3ee' }} />
+                      {v.organisationName}
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                      <MapPin className="w-3.5 h-3.5" /> {v.location}
+                      <MapPin style={{ width: '14px', height: '14px' }} /> {v.location}
                     </span>
                   </div>
 
                   {v.salaryRange && (
-                    <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#34d399', marginBottom: '8px' }}>
+                    <div
+                      style={{
+                        fontSize: '12.5px',
+                        fontWeight: 700,
+                        color: '#34d399',
+                        marginBottom: '8px',
+                      }}
+                    >
                       {v.salaryRange}
                     </div>
                   )}
 
-                  <p style={{ fontSize: '12.5px', color: '#cbd5e1', lineHeight: 1.55, margin: '0 0 12px' }}>
+                  <p
+                    style={{
+                      fontSize: '12.5px',
+                      color: '#cbd5e1',
+                      lineHeight: 1.55,
+                      margin: '0 0 12px',
+                    }}
+                  >
                     {v.description.slice(0, 185)}
                     {v.description.length > 185 ? '...' : ''}
                   </p>
@@ -531,10 +976,7 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                   {v.isNexoraCompanyPosted ? (
                     <button
                       type="button"
-                      onClick={() => {
-                        setReceiptCode('');
-                        setApplyTarget(v);
-                      }}
+                      onClick={() => openModalForVacancy('direct_apply', v)}
                       style={{
                         flex: 1,
                         padding: '9px 12px',
@@ -551,7 +993,7 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                         gap: '5px',
                       }}
                     >
-                      <Send className="w-3.5 h-3.5" />
+                      <Send style={{ width: '14px', height: '14px' }} />
                       Apply Directly
                     </button>
                   ) : v.externalApplyUrl ? (
@@ -574,16 +1016,13 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                         gap: '5px',
                       }}
                     >
-                      <ExternalLink className="w-3.5 h-3.5" />
+                      <ExternalLink style={{ width: '14px', height: '14px' }} />
                       Apply on Employer Site
                     </a>
                   ) : (
                     <button
                       type="button"
-                      onClick={() => {
-                        setReceiptCode('');
-                        setApplyTarget(v);
-                      }}
+                      onClick={() => openModalForVacancy('direct_apply', v)}
                       style={{
                         flex: 1,
                         padding: '9px 12px',
@@ -600,28 +1039,14 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                         gap: '5px',
                       }}
                     >
-                      <Send className="w-3.5 h-3.5" />
+                      <Send style={{ width: '14px', height: '14px' }} />
                       Apply Now
                     </button>
                   )}
+
                   <button
                     type="button"
-                    onClick={() => {
-                      try {
-                        sessionStorage.setItem(
-                          'nexora_manual_job_submit',
-                          JSON.stringify({
-                            title: v.title,
-                            company: v.organisationName,
-                            location: v.location,
-                            applyUrl: v.externalApplyUrl || '',
-                          }),
-                        );
-                      } catch {
-                        // ignore
-                      }
-                      onNavigate('/app');
-                    }}
+                    onClick={() => openModalForVacancy('ai_submit', v)}
                     style={{
                       padding: '9px 12px',
                       borderRadius: '9px',
@@ -636,7 +1061,7 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                       gap: '4px',
                     }}
                   >
-                    <Sparkles className="w-3.5 h-3.5" />
+                    <Sparkles style={{ width: '14px', height: '14px' }} />
                     {jobAgentPriceUsd !== null
                       ? `AI Submit ($${jobAgentPriceUsd.toFixed(2)})`
                       : 'AI Submit'}
@@ -648,179 +1073,109 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
         )}
       </section>
 
-      {/* Quick Apply Modal */}
-      {applyTarget && (
-        <div
-          onClick={() => setApplyTarget(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 60,
-            background: 'rgba(0,0,0,0.75)',
-            backdropFilter: 'blur(6px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
-          }}
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleQuickApply}
+      {/* Reusable JOB_AGENT Prerequisites Modal */}
+      <JobPrerequisiteModal
+        open={Boolean(modalMode)}
+        onClose={closeModal}
+        title={
+          modalMode === 'direct_apply'
+            ? 'Direct Application — Prerequisites'
+            : modalMode === 'ai_submit'
+              ? 'AI Job Agent — Prerequisites'
+              : 'Find Employment — Prerequisites'
+        }
+        subtitle={
+          modalMode === 'profile'
+            ? 'Update your personal details and CV once — Nexora uses them across all live vacancies and AI submissions.'
+            : modalMode === 'ai_submit'
+              ? 'Confirm your personal details and CV, then launch Nexora AI to tailor and submit this application.'
+              : 'Confirm your personal details and CV before submitting directly to this employer.'
+        }
+        topBanner={
+          applyTarget ? (
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: '11px',
+                background: 'rgba(56, 189, 248, 0.1)',
+                border: '1px solid rgba(56, 189, 248, 0.35)',
+              }}
+            >
+              <div style={{ fontSize: '13px', fontWeight: 800, color: '#ffffff' }}>
+                {applyTarget.title}
+              </div>
+              <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '2px' }}>
+                {applyTarget.organisationName} • {applyTarget.location}
+              </div>
+            </div>
+          ) : undefined
+        }
+        values={prereqValues}
+        onChange={(patch) => setPrereqValues((prev) => ({ ...prev, ...patch }))}
+        cvDoc={cvDoc}
+        onUploadCvFile={handleCvUpload}
+        onToggleDraftCv={() =>
+          setCvDoc((prev) => ({
+            fileName: undefined,
+            fileSize: undefined,
+            downloadUrl: undefined,
+            draftRequested: !prev.draftRequested,
+          }))
+        }
+        resolvePdfUrl={(doc) =>
+          `${API_BASE}${doc.downloadUrl || `/api/v1/documents/download/${encodeURIComponent(doc.fileName || '')}`}`
+        }
+        showSubmissionLimit={modalMode === 'ai_submit'}
+        submissionLimit={submissionLimit}
+        onSubmissionLimitChange={setSubmissionLimit}
+        unitCostUsd={jobAgentPriceUsd ?? 0.25}
+        submitting={submitting}
+        submitLabel={
+          submitting
+            ? 'Saving...'
+            : modalMode === 'direct_apply'
+              ? 'Submit Direct Application'
+              : modalMode === 'ai_submit'
+                ? 'Continue in JOB_AGENT →'
+                : 'Save Prerequisites & Scan Live Jobs'
+        }
+        onSubmit={handleModalSubmit}
+      >
+        {receiptCode ? (
+          <div
             style={{
-              width: '100%',
-              maxWidth: '470px',
-              background: '#0f172a',
-              border: '1px solid rgba(56,189,248,0.4)',
-              borderRadius: '18px',
-              padding: '24px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
+              padding: '16px',
+              borderRadius: '12px',
+              background: 'rgba(16,185,129,0.14)',
+              color: '#a7f3d0',
+              fontSize: '13px',
+              lineHeight: 1.55,
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <h3 style={{ fontSize: '15.5px', fontWeight: 800, margin: 0 }}>{applyTarget.title}</h3>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8' }}>
-                  {applyTarget.organisationName} • {applyTarget.location}
-                </div>
-              </div>
-              <button type="button" onClick={() => setApplyTarget(null)} style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}>
-                <X className="w-4 h-4" />
+            <CheckCircle2
+              style={{ width: '24px', height: '24px', color: '#34d399', marginBottom: '8px' }}
+            />
+            <div>
+              Application submitted! Reference: <strong>{receiptCode}</strong>. Want Nexora AI to
+              apply to additional verified sponsors automatically?{' '}
+              <button
+                type="button"
+                onClick={() => onNavigate('/app')}
+                style={{
+                  color: '#38bdf8',
+                  fontWeight: 800,
+                  background: 'none',
+                  border: 'none',
+                  cursor: 'pointer',
+                  textDecoration: 'underline',
+                }}
+              >
+                Open Autonomous Agent →
               </button>
             </div>
-
-            {receiptCode ? (
-              <div style={{ padding: '16px', borderRadius: '12px', background: 'rgba(16,185,129,0.14)', color: '#a7f3d0', fontSize: '13px', lineHeight: 1.55 }}>
-                <CheckCircle2 className="w-6 h-6 text-emerald-400 mb-2" />
-                Application submitted! Reference: <strong>{receiptCode}</strong>. Want Nexora AI to apply to 10+ similar verified sponsors automatically?{' '}
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/app')}
-                  style={{ color: '#38bdf8', fontWeight: 800, background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
-                >
-                  Open Autonomous Agent →
-                </button>
-              </div>
-            ) : (
-              <>
-                {/* JOB_AGENT Prerequisites Status Card */}
-                <div
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: '11px',
-                    background: savedDossier?.cvFileName
-                      ? 'rgba(16, 185, 129, 0.12)'
-                      : 'rgba(245, 158, 11, 0.12)',
-                    border: savedDossier?.cvFileName
-                      ? '1px solid rgba(16, 185, 129, 0.35)'
-                      : '1px solid rgba(251, 191, 36, 0.35)',
-                    fontSize: '11.5px',
-                    color: savedDossier?.cvFileName ? '#a7f3d0' : '#fde68a',
-                    lineHeight: 1.45,
-                  }}
-                >
-                  <div style={{ fontWeight: 800, marginBottom: '4px' }}>
-                    {savedDossier?.cvFileName
-                      ? '✓ JOB_AGENT Prerequisites Loaded (1-Click Ready)'
-                      : 'JOB_AGENT Prerequisites'}
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '11px' }}>
-                    <span>
-                      • Saved CV:{' '}
-                      <strong>{savedDossier?.cvFileName || 'Not uploaded yet'}</strong>
-                    </span>
-                    <span>
-                      • Profile &amp; Contact:{' '}
-                      <strong>
-                        {savedDossier?.fullName && savedDossier?.email
-                          ? `${savedDossier.fullName} (${savedDossier.email})`
-                          : 'Fill below or sign in to auto-fill'}
-                      </strong>
-                    </span>
-                    {savedDossier?.targetRole && (
-                      <span>
-                        • Target Role:{' '}
-                        <strong>{savedDossier.targetRole}</strong>
-                      </span>
-                    )}
-                    {savedDossier?.location && (
-                      <span>
-                        • Location:{' '}
-                        <strong>{savedDossier.location}</strong>
-                      </span>
-                    )}
-                  </div>
-                  {!savedDossier?.cvFileName && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('/app')}
-                      style={{
-                        marginTop: '6px',
-                        background: 'none',
-                        border: 'none',
-                        padding: 0,
-                        color: '#7dd3fc',
-                        fontWeight: 700,
-                        fontSize: '11px',
-                        textDecoration: 'underline',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Upload your CV in JOB_AGENT Prerequisites →
-                    </button>
-                  )}
-                </div>
-
-                <input
-                  required
-                  placeholder="Full Name *"
-                  value={applyForm.candidateName}
-                  onChange={(e) => setApplyForm({ ...applyForm, candidateName: e.target.value })}
-                  className="auth-input"
-                />
-                <input
-                  required
-                  type="email"
-                  placeholder="Email Address *"
-                  value={applyForm.candidateEmail}
-                  onChange={(e) => setApplyForm({ ...applyForm, candidateEmail: e.target.value })}
-                  className="auth-input"
-                />
-                <input
-                  placeholder="Phone Number (with country code)"
-                  value={applyForm.candidatePhone}
-                  onChange={(e) => setApplyForm({ ...applyForm, candidatePhone: e.target.value })}
-                  className="auth-input"
-                />
-                <textarea
-                  rows={3}
-                  placeholder="Brief summary of your qualifications, licensing (e.g. SANC/NMC/SACE/Red Seal), and experience..."
-                  value={applyForm.coverNote}
-                  onChange={(e) => setApplyForm({ ...applyForm, coverNote: e.target.value })}
-                  className="auth-input"
-                />
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  style={{
-                    padding: '11px',
-                    borderRadius: '10px',
-                    background: 'linear-gradient(135deg, #2563eb, #4f46e5)',
-                    color: '#fff',
-                    fontWeight: 800,
-                    border: 'none',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {submitting ? 'Submitting Application...' : 'Submit Application'}
-                </button>
-              </>
-            )}
-          </form>
-        </div>
-      )}
+          </div>
+        ) : undefined}
+      </JobPrerequisiteModal>
     </div>
   );
 };

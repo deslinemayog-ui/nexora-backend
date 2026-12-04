@@ -505,12 +505,23 @@ const DEFAULT_FIRESTORE_AGENTS: Omit<FirestoreAgentConfig, 'id'>[] = [
     sortOrder: 5,
     isActive: true,
   },
+  {
+    agentType: 'BUSINESS_AGENT',
+    taskKey: 'grow-business',
+    name: 'Grow My Business',
+    description: 'Discover B2B leads daily, send 1-page brochure & pitch prospects live with your AI Twin',
+    costPerSubmissionCents: 50,
+    costPerSubmissionDollars: '0.50',
+    billingUnit: 'per_submission',
+    sortOrder: 6,
+    isActive: true,
+  },
 ];
 
 const REMOVED_AGENT_DOC_IDS = new Set(['PITCH_TWIN_AGENT', 'AUTOPILOT_AGENT']);
 
 /**
- * Load all 5 specialist agents & fees directly from Firebase Firestore (`agents` collection),
+ * Load all specialist agents & fees directly from Firebase Firestore (`agents` collection),
  * seeding any missing agent documents and cleaning up any stray non-agent docs.
  */
 export async function loadOrSeedFirestoreAgents(): Promise<FirestoreAgentConfig[]> {

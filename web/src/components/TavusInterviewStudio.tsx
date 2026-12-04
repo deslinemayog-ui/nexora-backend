@@ -219,7 +219,7 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
                 interviewId: linkedInterview.id,
                 role: linkedInterview.jobTitle,
                 companyName: linkedInterview.companyName,
-                interviewType: 'Tavus Human AI Video Interview',
+                interviewType: 'AI Human Video Interview',
                 interviewProvider: 'TAVUS',
                 durationSeconds: Math.max(1, elapsedSecRef.current),
                 hasVideo,
@@ -340,7 +340,7 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
       });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.ok || !json?.conversationUrl) {
-        throw new Error(json?.error || `Could not start Tavus interview (${res.status})`);
+        throw new Error(json?.error || `Could not start AI video interview (${res.status})`);
       }
 
       conversationIdRef.current = json.conversationId;
@@ -416,7 +416,7 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
       // Fallback: start recording even if only local audio is present after 3s
       window.setTimeout(() => tryStartRecording(), 3000);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to join Tavus Human AI interview.');
+      setErrorMsg(err?.message || 'Failed to join AI video interview.');
       await teardownCall(false);
       setCallState('idle');
       setStatusLabel('Ready to join');
@@ -509,7 +509,7 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                {callState === 'live' ? `● LIVE • ${formatTimer(elapsedSec)}` : 'TAVUS HUMAN VIDEO'}
+                {callState === 'live' ? `● LIVE • ${formatTimer(elapsedSec)}` : 'AI HUMAN VIDEO'}
               </span>
               {callState === 'live' && (
                 <span
@@ -556,7 +556,7 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
           >
             <div style={{ fontSize: '12.5px', color: '#d1fae5' }}>
               <div>
-                <strong>{linkedInterview.jobTitle}</strong> — {linkedInterview.companyName} (Tavus Human AI)
+                <strong>{linkedInterview.jobTitle}</strong> — {linkedInterview.companyName} (Nexora Human AI)
                 {linkedInterview.interviewDate ? (
                   <span style={{ color: '#94a3b8', marginLeft: '8px', fontSize: '11.5px' }}>
                     • {linkedInterview.interviewDate} at {linkedInterview.interviewTime} ({linkedInterview.timezone || 'UTC'})

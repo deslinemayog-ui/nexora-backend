@@ -1,0 +1,786 @@
+import fs from 'fs/promises';
+import pdfParse from 'pdf-parse';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createNexoraApplication } from '../src/main';
+import {
+  buildLeadSearchQueries,
+  businessGrowthService,
+  classifyLeadReplyIntent,
+  decodeCloudflareEmail,
+  extractBusinessEmailFromHtml,
+  isValidBusinessLeadEmail,
+} from '../src/modules/business-growth/business-growth.service';
+import { businessGrowthStore } from '../src/modules/business-growth/business-growth.store';
+import {
+  resetEmailDeliveryConfigForTests,
+  setEmailDeliveryConfig,
+} from '../src/tools/email.service';
+import { verifiedContactsStore } from '../src/tools/verified-contacts.store';
+import {
+  extractDecodedSearchText,
+  matchReplyToSubmission,
+} from '../src/tools/imap-monitor.service';
+
+describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
+  const filesToClean: string[] = [];
+
+  afterEach(async () => {
+    resetEmailDeliveryConfigForTests();
+    businessGrowthService.clearTestHooks();
+    businessGrowthStore.clearForTests();
+    for (const f of filesToClean.splice(0)) {
+      await fs.unlink(f).catch(() => undefined);
+    }
+  });
+
+  it('builds Outreach Kit + 1-page PDF brochure, runs Review/Auto-Send, Follow-ups, FAQ Auto-Reply & WhatsApp Boss Report', async () => {
+    await setEmailDeliveryConfig('LIVE', 'info@empiredigitals.org', true);
+    const sentEmails: Array<{
+      to: string;
+      subject: string;
+      html: string;
+      attachmentName?: string;
+    }> = [];
+    const sentWhatsAppMsgs: Array<{ to: string; text: string }> = [];
+
+    verifiedContactsStore.blacklistEmail('blocked@badfirm.co.za', 'Previously bounced');
+
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'Cape Tax & Co',
+          websiteUrl: 'https://capetax.co.za',
+          contactEmail: 'hello@capetax.co.za',
+          contactName: 'Thabo',
+          location: 'Cape Town',
+          source: 'serpapi_google',
+          fitScore: 91,
+        },
+        {
+          companyName: 'TableBay Books',
+          websiteUrl: 'https://tablebaybooks.co.za',
+          contactEmail: 'info@tablebaybooks.co.za',
+          contactName: 'Naledi',
+          location: 'Cape Town',
+          source: 'serpapi_google_maps',
+          fitScore: 87,
+        },
+        {
+          companyName: 'Blocked Bounced Firm',
+          websiteUrl: 'https://badfirm.co.za',
+          contactEmail: 'blocked@badfirm.co.za',
+          location: 'Cape Town',
+          source: 'serpapi_google',
+        },
+        {
+          // Duplicate domain of Cape Tax & Co — should dedupe cleanly
+          companyName: 'Cape Tax Duplicate',
+          websiteUrl: 'https://www.capetax.co.za/about',
+          contactEmail: 'founder@capetax.co.za',
+          location: 'Cape Town',
+          source: 'serpapi_google',
+        },
+      ],
+      sendEmail: async (params) => {
+        sentEmails.push({
+          to: params.to,
+          subject: params.subject,
+          html: params.html,
+          attachmentName: params.attachmentName,
+        });
+        return { messageId: `<msg-${sentEmails.length}@nexora.test>` };
+      },
+      sendWhatsApp: async (to, text) => {
+        sentWhatsAppMsgs.push({ to, text });
+      },
+    });
+
+    // 1. Create campaign + upload TXT company profile -> builds Outreach Kit + 1-Page Brochure PDF
+    const campaign = await businessGrowthService.createCampaignAndBuildKit({
+      userUid: 'biz-owner-1',
+      ownerName: 'Lameck Ndhlovu',
+      ownerEmail: 'lameck@apexaccounting.co.za',
+      ownerWhatsApp: '+27820001122',
+      companyName: 'Apex Cloud Advisory',
+      websiteUrl: 'https://apexadvisory.co.za',
+      uploadedFile: {
+        fileName: 'apex-profile.txt',
+        mimeType: 'text/plain',
+        contentBase64: Buffer.from(
+          'Apex Cloud Advisory automates SARS compliance, monthly bookkeeping, and payroll for Cape Town SMEs starting at R2,500/month.',
+          'utf8',
+        ).toString('base64'),
+      },
+      targetCustomer: 'SMEs in Cape Town needing accounting',
+      targetRegion: 'Cape Town',
+      bookingLink: 'https://cal.com/apex-advisory/15min',
+      outreachMode: 'REVIEW_BEFORE_SEND',
+      autoReplyMode: 'DRAFT_FOR_APPROVAL',
+      dailyLimit: 5,
+    });
+
+    expect(campaign.outreachKit).toBeDefined();
+    expect(campaign.outreachKit!.emailSequence).toHaveLength(3);
+    expect(campaign.outreachKit!.faqRules.length).toBeGreaterThanOrEqual(3);
+    const brochure = campaign.outreachKit!.brochurePdf;
+    expect(brochure).toBeDefined();
+    if (brochure?.filePath) filesToClean.push(brochure.filePath);
+
+    const pdfBuf = await fs.readFile(brochure!.filePath);
+    const parsedPdf = await pdfParse(pdfBuf);
+    expect(parsedPdf.numpages).toBe(1);
+    expect(parsedPdf.text).toContain('Apex Cloud Advisory');
+    expect(parsedPdf.text).toContain('https://cal.com/apex-advisory/15min');
+
+    // 2. Discover leads -> blacklists & duplicate domain filtered out -> 2 leads queued for review
+    const discRes = await businessGrowthService.discoverLeadsForCampaign(campaign.id);
+    expect(discRes.discovered).toHaveLength(2);
+    expect(discRes.skippedDuplicates).toBe(1);
+    expect(discRes.message).toContain('Discovered 2 new B2B lead(s)');
+    expect(discRes.autoSentCount).toBe(0);
+    expect(discRes.discovered.every((l) => l.status === 'PENDING_REVIEW')).toBe(true);
+
+    const capeLead = discRes.discovered.find((l) => l.companyName === 'Cape Tax & Co')!;
+    const tableBayLead = discRes.discovered.find((l) => l.companyName === 'TableBay Books')!;
+
+    // 3. Approve only Cape Tax & Co (skipping TableBay Books for later) -> sends email + attaches brochure
+    const sendRes = await businessGrowthService.approveAndSendLeads(campaign.id, {
+      leadIds: [capeLead.id],
+    });
+    expect(sendRes.sentCount).toBe(1);
+    expect(sentEmails).toHaveLength(1);
+    expect(sentEmails[0]!.to).toBe('hello@capetax.co.za');
+    expect(sentEmails[0]!.attachmentName).toBe(brochure!.fileName);
+    expect(sentEmails[0]!.html).toContain(capeLead.receiptId);
+
+    // 4. Approve TableBay too so we can test OPT_OUT vs INTERESTED in IMAP poll
+    await businessGrowthService.approveAndSendLeads(campaign.id, {
+      leadIds: [tableBayLead.id],
+    });
+    expect(sentEmails).toHaveLength(2);
+
+    // 5. Simulate IMAP replies: Cape Tax asks about pricing & wants a call; TableBay says STOP
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [],
+      sendEmail: async (params) => {
+        sentEmails.push({
+          to: params.to,
+          subject: params.subject,
+          html: params.html,
+          attachmentName: params.attachmentName,
+        });
+        return { messageId: `<msg-${sentEmails.length}@nexora.test>` };
+      },
+      sendWhatsApp: async (to, text) => {
+        sentWhatsAppMsgs.push({ to, text });
+      },
+      pollImap: async () => [
+        {
+          id: 'imap-1',
+          receiptId: capeLead.receiptId,
+          direction: 'INBOUND',
+          from: 'Thabo <hello@capetax.co.za>',
+          to: 'lameck@apexaccounting.co.za',
+          subject: `Re: Quick question for Cape Tax & Co`,
+          body: 'Hi Lameck, sounds interesting! How does pricing work and can we book a quick call next week?',
+          receivedAt: new Date().toISOString(),
+          isInterview: false,
+          messageId: '<reply-cape-1@capetax.co.za>',
+        },
+        {
+          id: 'imap-2',
+          receiptId: tableBayLead.receiptId,
+          direction: 'INBOUND',
+          from: 'Naledi <info@tablebaybooks.co.za>',
+          to: 'lameck@apexaccounting.co.za',
+          subject: `Re: Quick question for TableBay Books`,
+          body: 'STOP - please unsubscribe and remove me from this list.',
+          receivedAt: new Date().toISOString(),
+          isInterview: false,
+          messageId: '<reply-tb-1@tablebaybooks.co.za>',
+        },
+      ],
+    });
+
+    const pollRes = await businessGrowthService.pollInboxAndAutoReply(campaign.id);
+    expect(pollRes.repliesProcessed).toBe(2);
+    expect(pollRes.draftedReplyCount).toBe(1);
+    expect(pollRes.optedOutCount).toBe(1);
+
+    const updatedCape = businessGrowthStore.getLead(capeLead.id)!;
+    const updatedTableBay = businessGrowthStore.getLead(tableBayLead.id)!;
+    expect(updatedCape.status).toBe('MEETING_BOOKED');
+    expect(updatedCape.pendingReplyDraft?.body).toContain('https://cal.com/apex-advisory/15min');
+    expect(updatedTableBay.status).toBe('OPTED_OUT');
+    expect(updatedTableBay.nextFollowUpAt).toBeUndefined();
+
+    // 6. Follow-up sweep MUST NOT email OPTED_OUT or already-replied leads even far in the future
+    const fuRes = await businessGrowthService.runFollowUpSweep(
+      campaign.id,
+      Date.now() + 10 * 24 * 60 * 60 * 1000,
+    );
+    expect(fuRes.followUpsSent).toBe(0);
+
+    // 7. Owner approves & sends the FAQ-grounded reply for Cape Tax & Co
+    const afterApproveReply = await businessGrowthService.approveAndSendLeadReply(
+      campaign.id,
+      capeLead.id,
+    );
+    expect(afterApproveReply.pendingReplyDraft).toBeUndefined();
+    expect(sentEmails).toHaveLength(3);
+    expect(sentEmails[2]!.subject).toContain('Re:');
+
+    // 8. Daily WhatsApp Boss Report includes real stats & sends to owner WhatsApp
+    const reportRes = await businessGrowthService.sendDailyWhatsAppReport(campaign.id);
+    expect(reportRes.sent).toBe(true);
+    expect(sentWhatsAppMsgs).toHaveLength(1);
+    expect(sentWhatsAppMsgs[0]!.to).toBe('+27820001122');
+    expect(reportRes.reportText).toContain('Apex Cloud Advisory');
+    expect(reportRes.reportText).toContain('Meetings Booked');
+
+    expect(classifyLeadReplyIntent('Re: Question', 'Please schedule a slot on Zoom')).toBe(
+      'MEETING_REQUEST',
+    );
+  }, 30000);
+
+  it('supports AUTO_SEND + AUTO_REPLY mode and exposes REST endpoints under /api/v1/grow-business/*', async () => {
+    await setEmailDeliveryConfig('LIVE', 'info@empiredigitals.org', true);
+    const sentEmails: Array<{ to: string; subject: string }> = [];
+    const app = await createNexoraApplication({ useInMemoryStores: true });
+
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'Stellenbosch Logistics',
+          websiteUrl: 'https://stellogistics.co.za',
+          contactEmail: 'ops@stellogistics.co.za',
+          location: 'Cape Town',
+          source: 'serpapi_google',
+        },
+      ],
+      sendEmail: async (params) => {
+        sentEmails.push({ to: params.to, subject: params.subject });
+        return { messageId: `<auto-${sentEmails.length}@nexora.test>` };
+      },
+      pollImap: async (targets) => [
+        {
+          id: 'imap-auto-1',
+          receiptId: targets[0]?.receiptId,
+          direction: 'INBOUND',
+          from: 'ops@stellogistics.co.za',
+          to: 'sales@nexorab2b.co.za',
+          subject: 'Pricing inquiry',
+          body: 'Interested! Please send pricing info.',
+          receivedAt: new Date().toISOString(),
+          isInterview: false,
+          messageId: '<inq-auto-1@stellogistics.co.za>',
+        },
+      ],
+    });
+
+    const createRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/grow-business/campaigns',
+      payload: {
+        userUid: 'api-owner-1',
+        ownerName: 'Tariro Moyo',
+        ownerEmail: 'tariro@nexorab2b.co.za',
+        companyName: 'BoltLedger SA',
+        targetCustomer: 'Logistics SMEs in Western Cape',
+        targetRegion: 'Cape Town',
+        bookingLink: 'https://cal.com/boltledger/demo',
+        outreachMode: 'AUTO_SEND',
+        autoReplyMode: 'AUTO_REPLY',
+      },
+    });
+    expect(createRes.statusCode).toBe(200);
+    const created = createRes.json().data;
+    if (created.outreachKit?.brochurePdf?.filePath) {
+      filesToClean.push(created.outreachKit.brochurePdf.filePath);
+    }
+
+    const discoverRes = await app.apiServer.inject({
+      method: 'POST',
+      url: `/api/v1/grow-business/campaigns/${created.id}/discover`,
+      payload: { limit: 3 },
+    });
+    expect(discoverRes.statusCode).toBe(200);
+    expect(discoverRes.json().data.autoSentCount).toBe(1);
+    expect(sentEmails).toHaveLength(1);
+
+    const pollRes = await app.apiServer.inject({
+      method: 'POST',
+      url: `/api/v1/grow-business/campaigns/${created.id}/poll-inbox`,
+      payload: {},
+    });
+    expect(pollRes.statusCode).toBe(200);
+    expect(pollRes.json().data.autoRepliedCount).toBe(1);
+    expect(sentEmails).toHaveLength(2);
+
+    const listRes = await app.apiServer.inject({
+      method: 'GET',
+      url: '/api/v1/grow-business/campaigns?userUid=api-owner-1',
+    });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json().data).toHaveLength(1);
+
+    const delRes = await app.apiServer.inject({
+      method: 'DELETE',
+      url: `/api/v1/grow-business/campaigns/${created.id}`,
+    });
+    expect(delRes.statusCode).toBe(200);
+    expect(delRes.json().deleted).toBe(true);
+
+    await app.stop();
+  }, 30000);
+
+  it('supports no-brochure onboarding and Representative AI Twin Sales Room end-to-end', async () => {
+    const app = await createNexoraApplication({ useInMemoryStores: true });
+
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'Savanna Freight Ltd',
+          websiteUrl: 'https://savannafreight.co.za',
+          contactEmail: 'fleet@savannafreight.co.za',
+          contactName: 'Kabelo',
+          location: 'Johannesburg',
+          source: 'serpapi_google',
+        },
+      ],
+    });
+
+    // 1. Create campaign with NO brochure file and NO websiteUrl — only quick summary + Representative AI Twin selected
+    const createRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/grow-business/campaigns',
+      payload: {
+        userUid: 'twin-owner-1',
+        ownerName: 'Chido Moyo',
+        ownerEmail: 'chido@zimfleet.co.za',
+        companyName: 'ZimFleet Telematics',
+        companyProfileText:
+          'We provide live GPS fleet tracking, fuel theft alerts, and driver safety scoring from R199 per vehicle/month with 24-hour installation.',
+        targetCustomer: 'Logistics and delivery fleets in Johannesburg',
+        targetRegion: 'Johannesburg',
+        representativeTwinEnabled: true,
+        representativeFaceId: 'r7473bbefa5d',
+        representativeFaceName: 'Thandiwe Twin',
+        representativeMaxMinutesPerCall: 5,
+      },
+    });
+    expect(createRes.statusCode).toBe(200);
+    const created = createRes.json().data;
+    if (created.outreachKit?.brochurePdf?.filePath) {
+      filesToClean.push(created.outreachKit.brochurePdf.filePath);
+    }
+
+    // 2. Auto-generates Sales Room URL & 1-Page Brochure PDF even without uploaded brochure
+    expect(created.salesRoomSlug).toBeTruthy();
+    expect(created.salesRoomUrl).toContain(`/sales-room/${created.salesRoomSlug}`);
+    expect(created.representativeTwinEnabled).toBe(true);
+    expect(created.representativeFaceId).toBe('r7473bbefa5d');
+    expect(created.outreachKit.brochurePdf).toBeDefined();
+
+    // Verify brochure PDF actually exists and embeds the Sales Room URL CTA
+    const pdfBuf = await fs.readFile(created.outreachKit.brochurePdf.filePath);
+    const parsedPdf = await pdfParse(pdfBuf);
+    expect(parsedPdf.numpages).toBe(1);
+    expect(parsedPdf.text).toContain('ZimFleet Telematics');
+    expect(parsedPdf.text).toContain(`/sales-room/${created.salesRoomSlug}`);
+
+    // Verify Outreach Kit emails & FAQs invite prospects to hear more at the Sales Room URL
+    const step1Body = created.outreachKit.emailSequence[0].body as string;
+    expect(step1Body.toLowerCase()).toContain('if you are ready to hear more');
+    expect(step1Body).toContain(`/sales-room/${created.salesRoomSlug}`);
+
+    // Discover a lead and inspect personalized draft body
+    const discRes = await app.apiServer.inject({
+      method: 'POST',
+      url: `/api/v1/grow-business/campaigns/${created.id}/discover`,
+      payload: { limit: 2 },
+    });
+    expect(discRes.statusCode).toBe(200);
+    const discoveredLead = discRes.json().data.discovered[0];
+    expect(discoveredLead.draftBody.toLowerCase()).toContain('if you are ready to hear more');
+    expect(discoveredLead.draftBody).toContain(created.salesRoomUrl);
+
+    // 3. Public Sales Room GET returns company showcase + Representative AI Twin details
+    const roomRes = await app.apiServer.inject({
+      method: 'GET',
+      url: `/api/v1/sales-room/${created.salesRoomSlug}`,
+    });
+    expect(roomRes.statusCode).toBe(200);
+    const roomData = roomRes.json().data;
+    expect(roomData.companyName).toBe('ZimFleet Telematics');
+    expect(roomData.representativeTwinEnabled).toBe(true);
+    expect(roomData.representativeFaceName).toBe('Thandiwe Twin');
+
+    // 4. Public Sales Room Q&A returns grounded sales pitch answer
+    const chatRes = await app.apiServer.inject({
+      method: 'POST',
+      url: `/api/v1/sales-room/${created.salesRoomSlug}/chat`,
+      payload: {
+        visitorName: 'Kabelo',
+        question: 'How does your pricing work and how quickly can we start?',
+      },
+    });
+    expect(chatRes.statusCode).toBe(200);
+    expect(chatRes.json().data.answer).toBeTruthy();
+
+    // 5. Public Sales Room Booking creates a MEETING_BOOKED lead & increments meetingsBooked
+    const bookRes = await app.apiServer.inject({
+      method: 'POST',
+      url: `/api/v1/sales-room/${created.salesRoomSlug}/book`,
+      payload: {
+        name: 'Kabelo Ndlovu',
+        email: 'kabelo@savannafreight.co.za',
+        company: 'Savanna Freight Ltd',
+        phone: '+27831112233',
+        notes: 'Need tracking for 25 trucks starting next month.',
+      },
+    });
+    expect(bookRes.statusCode).toBe(200);
+    expect(bookRes.json().data.status).toBe('MEETING_BOOKED');
+
+    const updatedCampaign = await businessGrowthService.getCampaign(created.id);
+    expect(updatedCampaign?.stats.meetingsBooked).toBe(1);
+
+    await app.stop();
+  }, 30000);
+
+  it('enforces isGrowMyBusinessLive boolean and redirects emails to testRecipientEmail when false', async () => {
+    const dispatched: Array<{ to: string; subject: string; html: string; attachmentName?: string }> = [];
+    const app = await createNexoraApplication({ useInMemoryStores: true });
+
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'Pretoria Steel Works',
+          websiteUrl: 'https://pretoriasteel.co.za',
+          contactEmail: 'buyer@pretoriasteel.co.za',
+          contactName: 'Sipho',
+          location: 'Pretoria',
+          source: 'serpapi_google',
+        },
+        {
+          companyName: 'Durban Port Logistics',
+          websiteUrl: 'https://durbanport.co.za',
+          contactEmail: 'ops@durbanport.co.za',
+          contactName: 'Zanele',
+          location: 'Durban',
+          source: 'serpapi_google',
+        },
+        {
+          companyName: 'Gqeberha Motors',
+          websiteUrl: 'https://gqeberhamotors.co.za',
+          contactEmail: 'fleet@gqeberhamotors.co.za',
+          contactName: 'Buhle',
+          location: 'Gqeberha',
+          source: 'serpapi_google',
+        },
+      ],
+      sendEmail: async (params) => {
+        dispatched.push({
+          to: params.to,
+          subject: params.subject,
+          html: params.html,
+          attachmentName: params.attachmentName,
+        });
+        return { messageId: `<gmb-${dispatched.length}@nexora.test>` };
+      },
+    });
+
+    // Verify BUSINESS_AGENT is registered in /api/v1/agents at $0.50 per lead
+    const agentsRes = await app.apiServer.inject({ method: 'GET', url: '/api/v1/agents' });
+    expect(agentsRes.statusCode).toBe(200);
+    const bizAgent = agentsRes
+      .json()
+      .data.find((a: any) => a.agentType === 'BUSINESS_AGENT');
+    expect(bizAgent).toBeDefined();
+    expect(bizAgent.costPerSubmissionCents).toBe(50);
+    expect(bizAgent.costPerSubmissionDollars).toBe('0.50');
+
+    const campaign = await businessGrowthService.createCampaignAndBuildKit({
+      userUid: 'safety-owner-1',
+      ownerName: 'Lameck Ndhlovu',
+      ownerEmail: 'info@empiredigitals.org',
+      companyName: 'Nexora AI',
+      companyProfileText: 'Autonomous AI Sales Employees & Live AI Video Twins.',
+      targetCustomer: 'SMEs in South Africa',
+      targetRegion: 'South Africa',
+      representativeTwinEnabled: true,
+      representativeFaceId: 'r7473bbefa5d',
+      representativeFaceName: 'Thandiwe Twin',
+    });
+    if (campaign.outreachKit?.brochurePdf?.filePath) {
+      filesToClean.push(campaign.outreachKit.brochurePdf.filePath);
+    }
+
+    const disc = await businessGrowthService.discoverLeadsForCampaign(campaign.id, { limit: 3 });
+    expect(disc.discovered).toHaveLength(3);
+    const [lead1, lead2, lead3] = disc.discovered;
+
+    // 1. Default config (mode=TEST, isGrowMyBusinessLive=false) -> redirects cleanly to info@empiredigitals.org using unified Nexora template
+    await businessGrowthService.approveAndSendLeads(campaign.id, { leadIds: [lead1!.id] });
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]!.to).toBe('info@empiredigitals.org');
+    expect(dispatched[0]!.subject).not.toContain('[TEST →');
+    expect(dispatched[0]!.html).toContain('BUSINESS PARTNERSHIP & OUTREACH');
+    expect(dispatched[0]!.html).toContain('Company Overview &amp; Outreach Summary');
+    expect(dispatched[0]!.html).toContain('Prepared and submitted via <strong>Nexora AI</strong>');
+    expect(dispatched[0]!.html).toContain('Join Live AI Sales Meeting');
+    expect(dispatched[0]!.html).toContain(lead1!.contactEmail);
+    expect(dispatched[0]!.attachmentName).toBe(campaign.outreachKit?.brochurePdf?.fileName);
+
+    // 2. Even if global mode=LIVE, if isGrowMyBusinessLive=false -> STILL redirects to info@empiredigitals.org
+    const toggleRes1 = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/system/email-mode',
+      payload: { mode: 'LIVE', isGrowMyBusinessLive: false },
+    });
+    expect(toggleRes1.statusCode).toBe(200);
+    expect(toggleRes1.json().data.isGrowMyBusinessLive).toBe(false);
+
+    await businessGrowthService.approveAndSendLeads(campaign.id, { leadIds: [lead2!.id] });
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched[1]!.to).toBe('info@empiredigitals.org');
+    expect(dispatched[1]!.subject).not.toContain('[TEST →');
+
+    // 3. Only when BOTH mode=LIVE AND isGrowMyBusinessLive=true -> dispatches to real prospect email
+    const toggleRes2 = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/system/email-mode',
+      payload: { isGrowMyBusinessLive: true },
+    });
+    expect(toggleRes2.statusCode).toBe(200);
+    expect(toggleRes2.json().data.mode).toBe('LIVE');
+    expect(toggleRes2.json().data.isGrowMyBusinessLive).toBe(true);
+
+    await businessGrowthService.approveAndSendLeads(campaign.id, { leadIds: [lead3!.id] });
+    expect(dispatched).toHaveLength(3);
+    expect(dispatched[2]!.to).toBe(lead3!.contactEmail);
+    expect(dispatched[2]!.subject).not.toContain('[TEST →');
+
+    await app.stop();
+  }, 30000);
+
+  it('routes replyTo to Zoho IMAP inbox and matches base64, In-Reply-To, and test-mode quoted replies', async () => {
+    const capturedReplyTos: Array<string | undefined> = [];
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'RPO Recruitment',
+          websiteUrl: 'https://rporecruitment.co.za',
+          contactEmail: 'careers@rporecruitment.co.za',
+          location: 'Johannesburg',
+          source: 'serpapi_google',
+        },
+      ],
+      sendEmail: async (params) => {
+        capturedReplyTos.push(params.replyTo);
+        return { messageId: '<out-rpo-999@zoho.com>' };
+      },
+    });
+
+    const campaign = await businessGrowthService.createCampaignAndBuildKit({
+      userUid: 'reply-owner-1',
+      ownerName: 'Lameck Ndhlovu',
+      ownerEmail: 'founder-personal@gmail.com',
+      companyName: 'Nexora AI',
+      companyProfileText: 'Autonomous B2B AI agents.',
+      targetCustomer: 'Recruitment agencies',
+      targetRegion: 'South Africa',
+    });
+    if (campaign.outreachKit?.brochurePdf?.filePath) {
+      filesToClean.push(campaign.outreachKit.brochurePdf.filePath);
+    }
+
+    const disc = await businessGrowthService.discoverLeadsForCampaign(campaign.id, { limit: 1 });
+    const lead = disc.discovered[0]!;
+    await businessGrowthService.approveAndSendLeads(campaign.id, { leadIds: [lead.id] });
+
+    // Outbound replyTo MUST match REPLY_TO_EMAIL / monitored IMAP inbox (empiredigitalspty@gmail.com) rather than campaign ownerEmail
+    const expectedImapInbox =
+      process.env.REPLY_TO_EMAIL ||
+      process.env.IMAP_USER ||
+      process.env.SMTP_USER ||
+      'mrdocs@empiredigitals.org';
+    expect(capturedReplyTos[0]).toBe(expectedImapInbox);
+    expect(capturedReplyTos[0]).not.toBe('founder-personal@gmail.com');
+
+    const targets = [
+      {
+        receiptId: lead.receiptId,
+        targetName: lead.companyName,
+        contactEmail: lead.contactEmail,
+        deliveredToEmail: 'info@empiredigitals.org',
+        messageIds: ['<out-rpo-999@zoho.com>'],
+      },
+    ];
+
+    // 1. Base64-encoded quoted MIME body containing BIZ- receipt ID
+    const quotedHtmlB64 = Buffer.from(
+      `<p>Sounds good, let us chat tomorrow.</p><div>Ref ${lead.receiptId}</div>`,
+      'utf8',
+    ).toString('base64');
+    const rawMime = [
+      'From: info@empiredigitals.org',
+      'Subject: Re: Quick question',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/alternative; boundary="b123"',
+      '',
+      '--b123',
+      'Content-Type: text/html; charset="UTF-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      quotedHtmlB64,
+      '--b123--',
+    ].join('\r\n');
+    const decoded = extractDecodedSearchText(rawMime);
+    expect(decoded).toContain(lead.receiptId);
+
+    const matchByB64Receipt = matchReplyToSubmission(
+      {
+        subject: 'Re: Quick question',
+        body: decoded,
+        fromAddress: 'info@empiredigitals.org',
+        fromName: 'Lameck',
+      },
+      targets,
+    );
+    expect(matchByB64Receipt?.receiptId).toBe(lead.receiptId);
+
+    // 2. Match strictly by In-Reply-To Message-ID header even if body/subject lack receipt & company name
+    const matchByThreadId = matchReplyToSubmission(
+      {
+        subject: 'Re: Hello',
+        body: 'Yes please send more details.',
+        fromAddress: 'info@empiredigitals.org',
+        fromName: 'Lameck',
+        inReplyTo: '<out-rpo-999@zoho.com>',
+      },
+      targets,
+    );
+    expect(matchByThreadId?.receiptId).toBe(lead.receiptId);
+
+    // 3. Match shared test inbox reply by quoted Intended Recipient email
+    const matchByQuotedEmail = matchReplyToSubmission(
+      {
+        subject: 'Re: Streamlining outreach',
+        body: 'Yes let us meet. Intended Recipient: careers@rporecruitment.co.za',
+        fromAddress: 'info@empiredigitals.org',
+        fromName: 'Lameck',
+      },
+      targets,
+    );
+    expect(matchByQuotedEmail?.receiptId).toBe(lead.receiptId);
+  }, 30000);
+
+  it('accepts B2B emails, decodes Cloudflare protection, splits segments, retains UNVERIFIED leads & hides internal APIs', async () => {
+    // 1. B2B email validator allows sales/marketing/bookings/contactus while rejecting noreply/privacy
+    expect(isValidBusinessLeadEmail('sales@caperecruiters.co.za')).toBe(true);
+    expect(isValidBusinessLeadEmail('contactus@growthhub.co.za')).toBe(true);
+    expect(isValidBusinessLeadEmail('marketing@brandcraft.co.za')).toBe(true);
+    expect(isValidBusinessLeadEmail('bookings@cleantech.co.za')).toBe(true);
+    expect(isValidBusinessLeadEmail('info@summitfirm.co.za')).toBe(true);
+    expect(isValidBusinessLeadEmail('noreply@summitfirm.co.za')).toBe(false);
+    expect(isValidBusinessLeadEmail('privacy@summitfirm.co.za')).toBe(false);
+    expect(isValidBusinessLeadEmail('errors@sentry.io')).toBe(false);
+
+    // 2. Cloudflare XOR decoding & same-domain preference
+    const key = 0x42;
+    const rawAddr = 'hello@rpo.co.za';
+    const encodedHex =
+      key.toString(16).padStart(2, '0') +
+      Array.from(rawAddr)
+        .map((ch) => (ch.charCodeAt(0) ^ key).toString(16).padStart(2, '0'))
+        .join('');
+    expect(decodeCloudflareEmail(encodedHex)).toBe('hello@rpo.co.za');
+
+    const extracted = extractBusinessEmailFromHtml(
+      `<div>Site by <a href="mailto:agency@otherstudio.com">studio</a> | Contact <a href="/cdn-cgi/l/email-protection" data-cfemail="${encodedHex}">Email</a></div>`,
+      'https://rpo.co.za',
+    );
+    expect(extracted).toBe('hello@rpo.co.za');
+
+    // 3. Multi-segment query builder splits comma-separated targets
+    expect(buildLeadSearchQueries('job recruiters, small businesses', 'South Africa')).toEqual([
+      'job recruiters South Africa',
+      'small businesses South Africa',
+    ]);
+
+    // 4. Discovery keeps UNVERIFIED leads in PENDING_REVIEW even in AUTO_SEND mode & supports email override
+    const sentEmails: Array<{ to: string; subject: string }> = [];
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'RPO Sales Partners',
+          websiteUrl: 'https://rposales.co.za',
+          contactEmail: 'sales@rposales.co.za',
+          emailVerificationStatus: 'VERIFIED',
+          location: 'Johannesburg',
+          source: 'local_directory',
+        },
+        {
+          companyName: 'Unverified Builders Pty',
+          websiteUrl: 'https://unverifiedbuilders.co.za',
+          contactEmail: 'info@unverifiedbuilders.co.za',
+          emailVerificationStatus: 'UNVERIFIED',
+          phone: '+27 11 555 0199',
+          location: 'Pretoria',
+          source: 'business_maps',
+        },
+      ],
+      sendEmail: async (params) => {
+        sentEmails.push({ to: params.to, subject: params.subject });
+        return { messageId: `<msg-unv-${sentEmails.length}@nexora.test>` };
+      },
+    });
+
+    const campaign = await businessGrowthService.createCampaignAndBuildKit({
+      userUid: 'biz-unverified-test',
+      ownerName: 'Lameck',
+      ownerEmail: 'lameck@nexora.test',
+      companyName: 'Nexora AI',
+      targetCustomer: 'job recruiters, small businesses',
+      targetRegion: 'South Africa',
+      outreachMode: 'AUTO_SEND',
+      companyProfileText: 'AI automation platform for recruiting and SME operations.',
+    });
+
+    const disc = await businessGrowthService.discoverLeadsForCampaign(campaign.id);
+    expect(disc.discovered).toHaveLength(2);
+    expect(disc.autoSentCount).toBe(1);
+    expect(sentEmails).toHaveLength(1);
+    expect(disc.message).not.toMatch(/serpapi/i);
+    expect(disc.message).toMatch(/1 verified, 1 unverified/i);
+
+    const leads = businessGrowthStore.listLeads(campaign.id);
+    const verifiedLead = leads.find((l) => l.companyName === 'RPO Sales Partners');
+    const unverifiedLead = leads.find((l) => l.companyName === 'Unverified Builders Pty');
+    expect(verifiedLead?.status).toBe('SENT');
+    expect(unverifiedLead?.status).toBe('PENDING_REVIEW');
+    expect(unverifiedLead?.emailVerificationStatus).toBe('UNVERIFIED');
+
+    // Confirm/override contactEmail when approving unverified lead
+    const approveRes = await businessGrowthService.approveAndSendLeads(campaign.id, {
+      leadIds: [unverifiedLead!.id],
+      overrides: {
+        [unverifiedLead!.id]: {
+          contactEmail: 'director@unverifiedbuilders.co.za',
+        },
+      },
+    });
+    expect(approveRes.sentCount).toBe(1);
+    const updatedUnverified = businessGrowthStore.getLead(unverifiedLead!.id);
+    expect(updatedUnverified?.contactEmail).toBe('director@unverifiedbuilders.co.za');
+    expect(updatedUnverified?.emailVerificationStatus).toBe('VERIFIED');
+    expect(updatedUnverified?.status).toBe('SENT');
+
+    // 5. Empty/no-key discovery message does not leak internal API names
+    businessGrowthService.setTestHooks({ searchLeads: async () => [] });
+    const emptyDisc = await businessGrowthService.discoverLeadsForCampaign(campaign.id);
+    expect(emptyDisc.message).not.toMatch(/serpapi/i);
+  }, 30000);
+});

@@ -40,6 +40,8 @@ import {
 } from '../tools/autonomous-worker.service';
 import { documentGeneratorService } from '../tools/document-generator.service';
 import { generateStructuredBusinessPlanWithAI } from '../tools/investor-documents.service';
+import { businessGrowthService } from '../modules/business-growth/business-growth.service';
+import { businessGrowthStore } from '../modules/business-growth/business-growth.store';
 import pdfParse from 'pdf-parse';
 import { imapMonitorService } from '../tools/imap-monitor.service';
 import { autopilotService } from '../tools/autopilot.service';
@@ -2241,6 +2243,293 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
 
   registerPitchRoomRoutes(app);
   registerLiveInterviewWebSocket(app);
+
+  // ============================================================================
+  // AI Sales & Marketing Agent ("Grow My Business" B2B Outreach & Auto-Reply)
+  // ============================================================================
+
+  app.get('/api/v1/grow-business/campaigns', async (request) => {
+    const q = z.object({ userUid: z.string().optional() }).parse(request.query ?? {});
+    const campaigns = await businessGrowthService.listCampaigns(q.userUid);
+    return { ok: true, data: campaigns };
+  });
+
+  app.post('/api/v1/grow-business/campaigns', async (request) => {
+    const body = z
+      .object({
+        userUid: z.string().min(1).default('guest-user'),
+        ownerName: z.string().min(1),
+        ownerEmail: z.string().email(),
+        ownerWhatsApp: z.string().optional(),
+        companyName: z.string().min(1),
+        websiteUrl: z.string().optional(),
+        companyProfileText: z.string().optional(),
+        uploadedFile: z
+          .object({
+            fileName: z.string().min(1),
+            mimeType: z.string().min(1),
+            contentBase64: z.string().min(1),
+          })
+          .optional(),
+        targetCustomer: z.string().min(2),
+        targetRegion: z.string().optional(),
+        bookingLink: z.string().optional(),
+        representativeTwinEnabled: z.boolean().optional(),
+        representativeFaceId: z.string().optional(),
+        representativeFaceName: z.string().optional(),
+        representativeFaceThumbnailUrl: z.string().optional(),
+        representativeVoiceId: z.string().optional(),
+        representativeVoiceName: z.string().optional(),
+        representativeMaxMinutesPerCall: z.number().int().min(1).max(30).optional(),
+        outreachMode: z.enum(['REVIEW_BEFORE_SEND', 'AUTO_SEND']).optional(),
+        autoReplyMode: z.enum(['DRAFT_FOR_APPROVAL', 'AUTO_REPLY']).optional(),
+        dailyLimit: z.number().int().min(1).max(25).optional(),
+        reportHourLocal: z.number().int().min(0).max(23).optional(),
+      })
+      .parse(request.body ?? {});
+
+    const campaign = await businessGrowthService.createCampaignAndBuildKit(body);
+    return { ok: true, data: campaign };
+  });
+
+  app.patch('/api/v1/grow-business/campaigns/:id', async (request, reply) => {
+    const params = z.object({ id: z.string().min(1) }).parse(request.params);
+    const body = z
+      .object({
+        status: z.enum(['ACTIVE', 'PAUSED', 'DRAFT']).optional(),
+        outreachMode: z.enum(['REVIEW_BEFORE_SEND', 'AUTO_SEND']).optional(),
+        autoReplyMode: z.enum(['DRAFT_FOR_APPROVAL', 'AUTO_REPLY']).optional(),
+        dailyLimit: z.number().int().min(1).max(25).optional(),
+        bookingLink: z.string().optional(),
+        ownerWhatsApp: z.string().optional(),
+        targetCustomer: z.string().optional(),
+        targetRegion: z.string().optional(),
+        reportHourLocal: z.number().int().min(0).max(23).optional(),
+        representativeTwinEnabled: z.boolean().optional(),
+        representativeFaceId: z.string().optional(),
+        representativeFaceName: z.string().optional(),
+        representativeFaceThumbnailUrl: z.string().optional(),
+        representativeVoiceId: z.string().optional(),
+        representativeVoiceName: z.string().optional(),
+        representativeMaxMinutesPerCall: z.number().int().min(1).max(30).optional(),
+        emailSequence: z
+          .array(
+            z.object({
+              step: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+              delayDays: z.number().int().min(0).max(30),
+              label: z.string(),
+              subject: z.string(),
+              body: z.string(),
+            }),
+          )
+          .optional(),
+        faqRules: z
+          .array(
+            z.object({
+              id: z.string(),
+              question: z.string(),
+              approvedAnswer: z.string(),
+            }),
+          )
+          .optional(),
+        doNotPromiseRules: z.array(z.string()).optional(),
+      })
+      .parse(request.body ?? {});
+
+    try {
+      const updated = await businessGrowthService.updateCampaign(params.id, body);
+      return { ok: true, data: updated };
+    } catch {
+      return reply.status(404).send({ ok: false, error: 'Campaign not found' });
+    }
+  });
+
+  app.delete('/api/v1/grow-business/campaigns/:id', async (request) => {
+    const params = z.object({ id: z.string().min(1) }).parse(request.params);
+    const deleted = await businessGrowthStore.deleteCampaign(params.id);
+    return { ok: true, deleted };
+  });
+
+  app.post('/api/v1/grow-business/campaigns/:id/rebuild-kit', async (request, reply) => {
+    const params = z.object({ id: z.string().min(1) }).parse(request.params);
+    try {
+      const updated = await businessGrowthService.rebuildOutreachKit(params.id);
+      return { ok: true, data: updated };
+    } catch {
+      return reply.status(404).send({ ok: false, error: 'Campaign not found' });
+    }
+  });
+
+  app.get('/api/v1/grow-business/campaigns/:id/leads', async (request) => {
+    const params = z.object({ id: z.string().min(1) }).parse(request.params);
+    const leads = await businessGrowthService.listLeads(params.id);
+    return { ok: true, data: leads };
+  });
+
+  app.post('/api/v1/grow-business/campaigns/:id/discover', async (request, reply) => {
+    const params = z.object({ id: z.string().min(1) }).parse(request.params);
+    const body = z
+      .object({
+        limit: z.number().int().min(1).max(25).optional(),
+        autoDispatch: z.boolean().optional(),
+      })
+      .parse(request.body ?? {});
+    try {
+      const result = await businessGrowthService.discoverLeadsForCampaign(params.id, body);
+      return { ok: true, data: result };
+    } catch {
+      return reply.status(404).send({ ok: false, error: 'Campaign not found' });
+    }
+  });
+
+  app.post('/api/v1/grow-business/campaigns/:id/leads/approve', async (request, reply) => {
+    const params = z.object({ id: z.string().min(1) }).parse(request.params);
+    const body = z
+      .object({
+        leadIds: z.array(z.string()).optional(),
+        overrides: z
+          .record(
+            z.object({
+              subject: z.string().optional(),
+              body: z.string().optional(),
+              contactEmail: z.string().email().optional(),
+            }),
+          )
+          .optional(),
+      })
+      .parse(request.body ?? {});
+    try {
+      const result = await businessGrowthService.approveAndSendLeads(params.id, body);
+      return { ok: true, data: result };
+    } catch {
+      return reply.status(404).send({ ok: false, error: 'Campaign not found' });
+    }
+  });
+
+  app.post('/api/v1/grow-business/campaigns/:id/leads/:leadId/skip', async (request, reply) => {
+    const params = z.object({ id: z.string().min(1), leadId: z.string().min(1) }).parse(request.params);
+    try {
+      const lead = await businessGrowthService.skipLead(params.id, params.leadId);
+      return { ok: true, data: lead };
+    } catch {
+      return reply.status(404).send({ ok: false, error: 'Lead not found' });
+    }
+  });
+
+  app.post('/api/v1/grow-business/campaigns/:id/poll-inbox', async (request, reply) => {
+    const params = z.object({ id: z.string().min(1) }).parse(request.params);
+    try {
+      const result = await businessGrowthService.pollInboxAndAutoReply(params.id);
+      return { ok: true, data: result };
+    } catch {
+      return reply.status(404).send({ ok: false, error: 'Campaign not found' });
+    }
+  });
+
+  app.post(
+    '/api/v1/grow-business/campaigns/:id/leads/:leadId/approve-reply',
+    async (request, reply) => {
+      const params = z.object({ id: z.string().min(1), leadId: z.string().min(1) }).parse(request.params);
+      const body = z
+        .object({
+          subject: z.string().optional(),
+          body: z.string().optional(),
+        })
+        .parse(request.body ?? {});
+      try {
+        const lead = await businessGrowthService.approveAndSendLeadReply(
+          params.id,
+          params.leadId,
+          body,
+        );
+        return { ok: true, data: lead };
+      } catch {
+        return reply.status(404).send({ ok: false, error: 'Lead or campaign not found' });
+      }
+    },
+  );
+
+  app.post('/api/v1/grow-business/campaigns/:id/whatsapp-report', async (request, reply) => {
+    const params = z.object({ id: z.string().min(1) }).parse(request.params);
+    try {
+      const result = await businessGrowthService.sendDailyWhatsAppReport(params.id);
+      return { ok: true, data: result };
+    } catch {
+      return reply.status(404).send({ ok: false, error: 'Campaign not found' });
+    }
+  });
+
+  // Public AI Representative Sales Room Routes
+  app.get('/api/v1/sales-room/:slug', async (request, reply) => {
+    const params = z.object({ slug: z.string().min(1) }).parse(request.params);
+    const room = await businessGrowthService.getPublicSalesRoom(params.slug);
+    if (!room) {
+      return reply.status(404).send({ ok: false, error: 'Sales Room not found' });
+    }
+    return { ok: true, data: room };
+  });
+
+  app.post('/api/v1/sales-room/:slug/chat', async (request, reply) => {
+    const params = z.object({ slug: z.string().min(1) }).parse(request.params);
+    const body = z
+      .object({
+        question: z.string().min(1),
+        visitorName: z.string().optional(),
+        history: z
+          .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string() }))
+          .optional(),
+      })
+      .parse(request.body ?? {});
+
+    const res = await businessGrowthService.answerSalesRoomQuestion(params.slug, body);
+    if (!res.ok) {
+      return reply.status(res.status || 404).send({ ok: false, error: res.error });
+    }
+    return { ok: true, data: { answer: res.answer, suggestedActions: res.suggestedActions } };
+  });
+
+  app.post('/api/v1/sales-room/:slug/tavus/start', async (request, reply) => {
+    const params = z.object({ slug: z.string().min(1) }).parse(request.params);
+    const body = z.object({ visitorName: z.string().optional() }).parse(request.body ?? {});
+    const res = await businessGrowthService.startSalesRoomTwinCall(params.slug, body);
+    if (!res.ok) {
+      return reply.status(res.status || 500).send({ ok: false, error: res.error });
+    }
+    return {
+      ok: true,
+      data: {
+        conversationId: res.conversationId,
+        conversationUrl: res.conversationUrl,
+        replicaId: res.replicaId,
+        replicaName: res.replicaName,
+        maxDurationSeconds: res.maxDurationSeconds,
+      },
+    };
+  });
+
+  app.post('/api/v1/sales-room/:slug/tavus/end', async (request) => {
+    const body = z.object({ conversationId: z.string().min(1) }).parse(request.body ?? {});
+    await businessGrowthService.endSalesRoomTwinCall(body.conversationId);
+    return { ok: true };
+  });
+
+  app.post('/api/v1/sales-room/:slug/book', async (request, reply) => {
+    const params = z.object({ slug: z.string().min(1) }).parse(request.params);
+    const body = z
+      .object({
+        name: z.string().min(1),
+        email: z.string().email(),
+        company: z.string().optional(),
+        phone: z.string().optional(),
+        notes: z.string().optional(),
+      })
+      .parse(request.body ?? {});
+    const res = await businessGrowthService.bookSalesRoomCallback(params.slug, body);
+    if (!res.ok) {
+      return reply.status(res.status || 404).send({ ok: false, error: res.error });
+    }
+    return { ok: true, data: res.lead };
+  });
 
   return app;
 }

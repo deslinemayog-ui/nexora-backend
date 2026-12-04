@@ -34,8 +34,15 @@ interface PortalVacancyView {
   requiresAssessment?: boolean;
 }
 
-const LIVE_VACANCIES_CACHE = new Map<string, { expiresAt: number; items: PortalVacancyView[] }>();
+const LIVE_VACANCIES_CACHE = new Map<
+  string,
+  { expiresAt: number; items: PortalVacancyView[]; sourcesUsed: string[] }
+>();
 const LIVE_VACANCIES_TTL_MS = 10 * 60 * 1000;
+
+export function clearLiveVacanciesCache(): void {
+  LIVE_VACANCIES_CACHE.clear();
+}
 
 function mapLiveListingToPortalVacancy(job: JobApiListing): PortalVacancyView {
   const pseudoVac = {
@@ -74,54 +81,102 @@ function mapLiveListingToPortalVacancy(job: JobApiListing): PortalVacancyView {
   };
 }
 
-async function fetchCachedLiveExternalVacancies(opts: {
+export async function fetchCachedLiveExternalVacancies(opts: {
   roleQuery?: string;
   country?: string;
-}): Promise<PortalVacancyView[]> {
+  forceRefresh?: boolean;
+  bypassTestGuard?: boolean;
+}): Promise<{ items: PortalVacancyView[]; sourcesUsed: string[] }> {
   // Skip live external network scraping inside unit tests to keep tests fast and deterministic
-  if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
-    return [];
+  if ((process.env.NODE_ENV === 'test' || process.env.VITEST) && !opts.bypassTestGuard) {
+    return { items: [], sourcesUsed: [] };
   }
 
   const roleClean = (opts.roleQuery || '').trim();
   const countryClean = (opts.country || '').trim();
-  // Only scrape real-time external jobs when the candidate enters a profession/keyword or CV role
-  if (!roleClean) {
-    return [];
-  }
+  const cacheKey = `${(roleClean || '__default__').toLowerCase()}::${countryClean.toLowerCase()}`;
 
-  const cacheKey = `${roleClean.toLowerCase()}::${countryClean.toLowerCase()}`;
-  const cached = LIVE_VACANCIES_CACHE.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.items;
+  if (!opts.forceRefresh) {
+    const cached = LIVE_VACANCIES_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { items: cached.items, sourcesUsed: cached.sourcesUsed };
+    }
   }
 
   try {
-    const batch = await jobSearchApiService.searchJobs({
-      role: roleClean,
-      targetCountry: countryClean || undefined,
-      limit: 20,
-      requireVerifiedEmail: false,
-    });
+    const batches: Array<{ jobs: JobApiListing[]; sourcesUsed: string[] }> = [];
+
+    if (roleClean) {
+      const batch = await jobSearchApiService.searchJobs({
+        role: roleClean,
+        targetCountry: countryClean || undefined,
+        limit: 24,
+        requireVerifiedEmail: false,
+        skipEnrichment: true,
+      });
+      if (batch) batches.push(batch);
+    } else {
+      const settled = await Promise.allSettled([
+        jobSearchApiService.searchJobs({
+          role: 'software engineer',
+          searchTitles: ['project manager'],
+          targetCountry: countryClean || undefined,
+          limit: 14,
+          requireVerifiedEmail: false,
+          skipEnrichment: true,
+        }),
+        jobSearchApiService.searchJobs({
+          role: 'nurse',
+          searchTitles: ['accountant', 'mechanic', 'sales'],
+          targetCountry: countryClean || undefined,
+          limit: 14,
+          requireVerifiedEmail: false,
+          skipEnrichment: true,
+        }),
+      ]);
+      for (const res of settled) {
+        if (res.status === 'fulfilled' && res.value) {
+          batches.push(res.value);
+        }
+      }
+    }
+
+    // Interleave jobs across multi-sector batches so all sectors appear near the top
+    const interleavedJobs: JobApiListing[] = [];
+    const maxLen = Math.max(0, ...batches.map((b) => (b.jobs || []).length));
+    for (let i = 0; i < maxLen; i++) {
+      for (const batch of batches) {
+        const job = batch.jobs?.[i];
+        if (job) interleavedJobs.push(job);
+      }
+    }
 
     const seen = new Set<string>();
     const results: PortalVacancyView[] = [];
-    for (const job of batch?.jobs || []) {
+    for (const job of interleavedJobs) {
       const applyUrl = (job.applyUrl || job.url || '').trim();
       if (!applyUrl || !/^https?:\/\//i.test(applyUrl)) continue;
-      const dedupeKey = `${(job.company || '').toLowerCase()}::${(job.title || '').toLowerCase()}`;
+      const dedupeKey = `${(job.company || '').toLowerCase().trim()}::${(job.title || '').toLowerCase().trim()}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
       results.push(mapLiveListingToPortalVacancy(job));
+      if (!roleClean && results.length >= 28) break;
     }
 
-    LIVE_VACANCIES_CACHE.set(cacheKey, {
-      expiresAt: Date.now() + LIVE_VACANCIES_TTL_MS,
-      items: results,
-    });
-    return results;
+    const sourcesUsed = Array.from(
+      new Set(batches.flatMap((b) => (Array.isArray(b.sourcesUsed) ? b.sourcesUsed : []))),
+    );
+
+    if (results.length > 0) {
+      LIVE_VACANCIES_CACHE.set(cacheKey, {
+        expiresAt: Date.now() + LIVE_VACANCIES_TTL_MS,
+        items: results,
+        sourcesUsed,
+      });
+    }
+    return { items: results, sourcesUsed };
   } catch {
-    return [];
+    return { items: [], sourcesUsed: [] };
   }
 }
 
@@ -714,6 +769,7 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
         role: z.string().optional(),
         country: z.string().optional(),
         visaOnly: z.string().optional(),
+        refresh: z.string().optional(),
       })
       .parse(request.query ?? {});
 
@@ -746,12 +802,14 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
       }));
 
     const roleQuery = (q.role || q.search || '').trim();
+    const forceRefresh = q.refresh === 'true' || q.refresh === '1';
     const liveExternal = await fetchCachedLiveExternalVacancies({
       roleQuery,
       country: q.country,
+      forceRefresh,
     });
 
-    const combined = [...livePublished, ...liveExternal];
+    const combined = [...livePublished, ...liveExternal.items];
 
     const sec = (q.sector || '').trim().toLowerCase();
     const cat = (q.category || '').trim().toLowerCase();
@@ -777,7 +835,9 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
       meta: {
         totalCount: filtered.length,
         nexoraCompanyCount: livePublished.length,
-        liveExternalCount: liveExternal.length,
+        liveExternalCount: liveExternal.items.length,
+        sourcesUsed: liveExternal.sourcesUsed,
+        isDefaultLiveFeed: !roleQuery,
         scrapedRole: roleQuery || null,
         jobAgentPerSubmissionUsd: pricing.jobAgentPerSubmissionUsd,
         jobAgentPerSubmissionCents: pricing.jobAgentPerSubmissionCents,

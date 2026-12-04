@@ -43,6 +43,8 @@ export interface SubmissionLookupTarget {
   contactEmail?: string;
   deliveredToEmail?: string;
   portalUrl?: string;
+  messageIds?: string[];
+  agentType?: string;
 }
 
 const outboundThreadsByReceipt = new Map<string, SubmissionThreadMessage[]>();
@@ -179,6 +181,30 @@ export function extractFailedRecipientFromBounce(params: {
   return undefined;
 }
 
+export function isBusinessOutreachEmail(params: {
+  subject?: string;
+  body?: string;
+  searchableText?: string;
+  receiptId?: string;
+  agentType?: string;
+}): boolean {
+  if (params.receiptId && /^BIZ-/i.test(params.receiptId.trim())) {
+    return true;
+  }
+  if (params.agentType === 'BUSINESS_AGENT') {
+    return true;
+  }
+  const combined = `${params.subject || ''}\n${params.body || ''}\n${params.searchableText || ''}`;
+  return (
+    /\bBIZ-[A-Z0-9]{6,10}\b/i.test(combined) ||
+    /\bBusiness\s+Partnership\s*(?:&|&amp;)\s*Outreach\b/i.test(combined) ||
+    /\bCompany\s+Overview\s*(?:&|&amp;)\s*Outreach\s+Summary\b/i.test(combined) ||
+    /\bJoin\s+Live\s+AI\s+Sales\s+Meeting\b/i.test(combined) ||
+    /\/sales-room\/[a-z0-9-]+/i.test(combined) ||
+    /\bReply\s+STOP\s+to\s+opt\s+out\b/i.test(combined)
+  );
+}
+
 /**
  * Classifies whether an inbound email represents an interview / shortlist invitation.
  */
@@ -187,9 +213,31 @@ export function classifyInterviewEmail(params: {
   body: string;
   fromName?: string;
   fromAddress?: string;
+  receiptId?: string;
+  searchableText?: string;
+  agentType?: string;
 }): { isInterview: boolean; companyName: string; summary: string } {
   const fromLower = (params.fromAddress || '').toLowerCase();
   const combined = `${params.subject}\n${params.body}`;
+
+  // Infer company name from sender display name, domain, or subject
+  let companyName = (params.fromName || '').replace(/["<>]/g, '').trim();
+  if (!companyName || /@/.test(companyName)) {
+    const domain = (params.fromAddress || '').split('@')[1] || '';
+    const domainRoot = domain.split('.')[0] || '';
+    companyName = domainRoot
+      ? domainRoot.charAt(0).toUpperCase() + domainRoot.slice(1)
+      : 'Employer';
+  }
+
+  // Never classify Grow My Business B2B sales/outreach replies as job interviews
+  if (isBusinessOutreachEmail(params)) {
+    return {
+      isInterview: false,
+      companyName,
+      summary: '',
+    };
+  }
 
   // Never classify automated no-reply digests / newsletters / security alerts as interview invitations
   if (
@@ -211,16 +259,6 @@ export function classifyInterviewEmail(params: {
 
   const isInterview = interviewPattern.test(combined) && !rejectionPattern.test(combined);
 
-  // Infer company name from sender display name, domain, or subject
-  let companyName = (params.fromName || '').replace(/["<>]/g, '').trim();
-  if (!companyName || /@/.test(companyName)) {
-    const domain = (params.fromAddress || '').split('@')[1] || '';
-    const domainRoot = domain.split('.')[0] || '';
-    companyName = domainRoot
-      ? domainRoot.charAt(0).toUpperCase() + domainRoot.slice(1)
-      : 'Employer';
-  }
-
   const cleanBody = params.body.replace(/\s+/g, ' ').trim();
   const summary = isInterview
     ? `${companyName} invited you to an interview/call: "${params.subject}"${cleanBody ? ` — ${cleanBody.slice(0, 140)}` : ''}`
@@ -229,14 +267,43 @@ export function classifyInterviewEmail(params: {
   return { isInterview, companyName, summary };
 }
 
+function normalizeMessageIdToken(id?: string): string {
+  return String(id || '')
+    .trim()
+    .replace(/^<|>$/g, '')
+    .toLowerCase();
+}
+
+function extractMessageIdTokens(raw?: string): Set<string> {
+  const out = new Set<string>();
+  const matches = String(raw || '').match(/<[^<>\s]+@[^<>\s]+>/g) || [];
+  for (const m of matches) {
+    const clean = normalizeMessageIdToken(m);
+    if (clean) out.add(clean);
+  }
+  const bare = normalizeMessageIdToken(raw);
+  if (bare && bare.includes('@') && !bare.includes(' ')) {
+    out.add(bare);
+  }
+  return out;
+}
+
 /**
  * Matches an inbound email to a known submission receipt by:
- * 1) Exact SUB-XXXXXXXX receipt ID
- * 2) Exact/highest-scoring targetName match in subject/body
- * 3) Non-shared sender email match
+ * 1) RFC 5322 In-Reply-To / References Message-ID match
+ * 2) Exact SUB-XXXXXXXX or BIZ-XXXXXXXX receipt ID
+ * 3) Reply ("Re:") targetName or quoted contactEmail match (including shared test inbox replies)
+ * 4) Non-shared sender email match
  */
 export function matchReplyToSubmission(
-  reply: { subject: string; body: string; fromAddress: string; fromName: string },
+  reply: {
+    subject: string;
+    body: string;
+    fromAddress: string;
+    fromName: string;
+    inReplyTo?: string;
+    references?: string;
+  },
   submissions: SubmissionLookupTarget[],
 ): SubmissionLookupTarget | undefined {
   if (submissions.length === 0) return undefined;
@@ -244,27 +311,56 @@ export function matchReplyToSubmission(
   const subjectLower = reply.subject.toLowerCase();
   const haystack = `${reply.subject}\n${reply.body}`.toLowerCase();
   const fromEmail = reply.fromAddress.toLowerCase();
+  const isReSubject = /^re:/i.test(reply.subject.trim());
 
-  // 1. Strict REF / Receipt ID match (e.g. SUB-1234ABCD)
+  // 0. Strict RFC 5322 In-Reply-To / References Message-ID match (handles replies even when body/subject are changed)
+  const replyThreadIds = new Set<string>([
+    ...extractMessageIdTokens(reply.inReplyTo),
+    ...extractMessageIdTokens(reply.references),
+  ]);
+  if (replyThreadIds.size > 0) {
+    for (const sub of submissions) {
+      for (const mid of sub.messageIds || []) {
+        const cleanMid = normalizeMessageIdToken(mid);
+        if (cleanMid && replyThreadIds.has(cleanMid)) {
+          return sub;
+        }
+      }
+    }
+  }
+
+  // 1. Strict REF / Receipt ID match (e.g. SUB-1234ABCD or BIZ-1234ABCD)
   for (const sub of submissions) {
     if (sub.receiptId && haystack.includes(sub.receiptId.toLowerCase())) {
       return sub;
     }
   }
 
-  // 2. Strict reply subject match: must be a reply ("Re:") and contain the exact targetName
-  if (/^re:/i.test(reply.subject.trim())) {
-    const exactSubjectMatch = submissions.find(
-      (sub) => sub.targetName && sub.targetName.length >= 6 && subjectLower.includes(sub.targetName.toLowerCase()),
-    );
+  // 2. Strict reply match: must be a reply ("Re:") and contain the exact targetName OR quoted contactEmail
+  if (isReSubject) {
+    const exactSubjectMatch = submissions.find((sub) => {
+      const name = (sub.targetName || '').trim().toLowerCase();
+      if (!name || name.length < 3) return false;
+      if (name.length >= 6) return subjectLower.includes(name);
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|\\b)${escaped}(?:$|\\b)`, 'i').test(reply.subject);
+    });
     if (exactSubjectMatch) {
       return exactSubjectMatch;
+    }
+
+    // Handles test-mode replies from info@empiredigitals.org where quoted body preserves "Intended Recipient: <lead@company.com>"
+    const quotedEmailMatch = submissions.find(
+      (sub) => sub.contactEmail && haystack.includes(sub.contactEmail.toLowerCase()),
+    );
+    if (quotedEmailMatch) {
+      return quotedEmailMatch;
     }
   }
 
   // 3. Exact non-shared sender email match ONLY for actual replies ("Re:")
   const sharedTestEmail = (process.env.TEST_RECIPIENT_EMAIL || 'info@empiredigitals.org').toLowerCase();
-  if (/^re:/i.test(reply.subject.trim()) && fromEmail && fromEmail !== sharedTestEmail) {
+  if (isReSubject && fromEmail && fromEmail !== sharedTestEmail) {
     for (const sub of submissions) {
       const contact = (sub.contactEmail || '').toLowerCase();
       const delivered = (sub.deliveredToEmail || '').toLowerCase();
@@ -392,13 +488,50 @@ function extractReadableTextFromRawEmail(raw: string): string {
     .replace(/\s*-{2,}\s*Original Message\s*-{2,}[\s\S]*$/i, '')
     .replace(/\s*On\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[\s\S]*?\bwrote:\s*[\s\S]*$/i, '')
     .replace(/\s*From:\s*[\s\S]*?\b(?:Sent|Date)\s*:\s*[\s\S]*$/i, '')
-    .replace(/\s*Application Submission\s*[•·-]\s*Ref\s+SUB-[\s\S]*$/i, '')
+    .replace(/\s*(?:Application Submission|Business Partnership & Outreach)\s*[•·-]\s*Ref\s+(?:SUB|BIZ)-[\s\S]*$/i, '')
     .replace(/\s*>+\s.*$/gm, '')
     .replace(/=\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim();
 
   return text.slice(0, 1800);
+}
+
+/**
+ * Decodes text/plain and text/html MIME sections (including base64 & quoted-printable quoted chains)
+ * WITHOUT stripping quoted threads, so BIZ-/SUB- receipt IDs and Intended Recipient lines always match.
+ */
+export function extractDecodedSearchText(raw: string): string {
+  const sections: string[] = [raw.slice(0, 8000)];
+  const partRegex =
+    /Content-Type:\s*text\/(?:plain|html)[^\n]*\r?\n((?:[^\n]*\r?\n)*?)\r?\n([\s\S]*?)(?=\r?\n--[a-zA-Z0-9_=-]+|$)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = partRegex.exec(raw)) !== null) {
+    const headers = match[1] || '';
+    let content = match[2] || '';
+    if (/Content-Transfer-Encoding:\s*base64/i.test(headers)) {
+      try {
+        const decoded = Buffer.from(content.replace(/\s+/g, ''), 'base64').toString('utf8');
+        if (decoded && /[a-zA-Z0-9]{2,}/.test(decoded)) content = decoded;
+      } catch {
+        // ignore decode error
+      }
+    } else if (/Content-Transfer-Encoding:\s*quoted-printable/i.test(headers) || /=3D|=C2=A0/i.test(content)) {
+      content = decodeQuotedPrintable(content);
+    }
+    const stripped = content
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (stripped) sections.push(stripped);
+  }
+  return sections.join('\n').slice(0, 40000);
 }
 
 export class ImapMonitorService {
@@ -463,14 +596,23 @@ export class ImapMonitorService {
       }
     }
 
+    const receiptMatch =
+      params.receiptId ||
+      `${params.subject}\n${params.body}`.match(/\b(?:SUB|BIZ)-[A-Z0-9]{6,10}\b/i)?.[0];
+    const isBizOutreach = isBusinessOutreachEmail({
+      subject: params.subject,
+      body: params.body,
+      receiptId: receiptMatch,
+    });
+
     const classification = bounceCheck.isBounce
       ? { isInterview: false, companyName: 'Mail Delivery Subsystem', summary: bounceCheck.reason }
       : classifyInterviewEmail({
           subject: params.subject,
           body: params.body,
           fromAddress: params.from,
+          receiptId: receiptMatch,
         });
-    const receiptMatch = params.receiptId || `${params.subject}\n${params.body}`.match(/SUB-[A-Z0-9]{6,10}/i)?.[0];
 
     const entry: SubmissionThreadMessage = {
       id: `wh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -481,9 +623,9 @@ export class ImapMonitorService {
       subject: params.subject,
       body: params.body,
       receivedAt: params.receivedAt || new Date().toISOString(),
-      isInterview: !bounceCheck.isBounce && !portalOnlyCheck.isPortalOnly && classification.isInterview,
+      isInterview: !bounceCheck.isBounce && !portalOnlyCheck.isPortalOnly && !isBizOutreach && classification.isInterview,
       interviewSummary:
-        !bounceCheck.isBounce && !portalOnlyCheck.isPortalOnly && classification.isInterview
+        !bounceCheck.isBounce && !portalOnlyCheck.isPortalOnly && !isBizOutreach && classification.isInterview
           ? classification.summary
           : undefined,
       isBounce: bounceCheck.isBounce,
@@ -576,6 +718,15 @@ export class ImapMonitorService {
 
             const rawSource = message.source ? message.source.toString('utf8') : '';
             const body = extractReadableTextFromRawEmail(rawSource);
+            const searchableText = extractDecodedSearchText(rawSource);
+            const headerBlock = rawSource.split(/\r?\n\r?\n/)[0] || '';
+            const inReplyTo =
+              message.envelope?.inReplyTo ||
+              headerBlock.match(/^In-Reply-To:\s*(.+)$/im)?.[1]?.trim();
+            const references = headerBlock
+              .match(/^References:\s*([\s\S]*?)(?=\r?\n[^\s]|$)/im)?.[1]
+              ?.replace(/\r?\n\s+/g, ' ')
+              .trim();
 
             const bounceCheck = detectBounceEmail({
               subject,
@@ -605,31 +756,44 @@ export class ImapMonitorService {
               }
             }
 
-            // Skip automated newsletters, bulk marketing emails, and Nexora's own outbound dispatches (but NEVER skip bounces or portal-only auto-replies!)
+            const hasReceiptOrThread =
+              /^re:/i.test(subject.trim()) ||
+              Boolean(inReplyTo) ||
+              /\b(?:SUB|BIZ)-[A-Z0-9]{6,10}\b/i.test(searchableText);
+
+            // Skip automated newsletters & bulk marketing emails (but NEVER skip bounces, portal auto-replies, or genuine Re:/receipt replies)
             const isNewsletterOrBulk =
               !bounceCheck.isBounce &&
               !portalOnlyCheck.isPortalOnly &&
+              !hasReceiptOrThread &&
               (/(?:no[-_.]?reply|noreply|newsletter|marketing|updates@|hello@ollama\.com)/i.test(fromAddress) ||
                 /\bList-Unsubscribe:/i.test(rawSource.slice(0, 4000)) ||
                 /\b(?:unsubscribe|opted in to receive updates)\b/i.test(body));
             const isOwnOutbound =
               !bounceCheck.isBounce &&
-              ((fromAddress && fromAddress.toLowerCase() === imapUser.toLowerCase() && !/^re:/i.test(subject)) ||
+              ((fromAddress && fromAddress.toLowerCase() === imapUser.toLowerCase() && !/^re:/i.test(subject) && !inReplyTo) ||
                 /^\s*Dear Hiring Team at\b/i.test(body) ||
-                /^\s*Application Submission\s*[•·-]\s*Ref\s+SUB-/i.test(body));
+                /^\s*(?:Application Submission|Business Partnership & Outreach)\s*[•·-]\s*Ref\s+(?:SUB|BIZ)-/i.test(body));
             if (isNewsletterOrBulk || isOwnOutbound || (!body && !bounceCheck.isBounce)) {
               continue;
             }
 
-            // Match against rawSource + subject so stripped SUB-XXXX receipts in quoted threads & bounce DSNs still match!
+            // Match against decoded searchable MIME text + In-Reply-To / References headers
             let matched = matchReplyToSubmission(
-              { subject, body: `${body}\n${rawSource.slice(0, 8000)}`, fromAddress, fromName },
+              {
+                subject,
+                body: `${body}\n${searchableText}`,
+                fromAddress,
+                fromName,
+                inReplyTo,
+                references,
+              },
               submissions,
             );
 
-            // For bounce DSNs or portal-only replies, also match by recipient email address in rawSource
+            // For bounce DSNs or portal-only replies, also match by recipient email address in decoded MIME text
             if (!matched && (bounceCheck.isBounce || portalOnlyCheck.isPortalOnly) && submissions.length > 0) {
-              const rawLower = rawSource.slice(0, 8000).toLowerCase();
+              const rawLower = searchableText.toLowerCase();
               matched = submissions.find(
                 (sub) =>
                   (sub.contactEmail && rawLower.includes(sub.contactEmail.toLowerCase())) ||
@@ -658,11 +822,19 @@ export class ImapMonitorService {
               if (blocked) blacklistedEmailSet.add(matched.contactEmail.toLowerCase());
             }
 
-            // Skip unrelated inbox noise (newsletters, Google security alerts, Ollama updates, etc.)
-            // Only surface messages that actually match a tracked submission (or contain a SUB- receipt / application reply when no submissions filter is passed)
+            const isBizOutreach = isBusinessOutreachEmail({
+              subject,
+              body,
+              searchableText,
+              receiptId: matched?.receiptId,
+              agentType: matched?.agentType,
+            });
+
+            // Skip unrelated inbox noise AND exclude business outreach replies when polling application submissions/interviews without explicit BIZ targets
             const looksLikeApplicationReply =
-              /\bSUB-[A-Z0-9]{6,10}\b/i.test(`${subject}\n${body}\n${rawSource.slice(0, 4000)}`) ||
-              /\b(?:job\s+application|relocation|investor|scholarship\s+application)\b/i.test(subject);
+              !isBizOutreach &&
+              (/\bSUB-[A-Z0-9]{6,10}\b/i.test(`${subject}\n${body}\n${searchableText}`) ||
+                /\b(?:job\s+application|relocation|investor|scholarship\s+application)\b/i.test(subject));
 
             if (submissions.length > 0 ? !matched : !looksLikeApplicationReply) {
               continue;
@@ -671,7 +843,7 @@ export class ImapMonitorService {
             if (bounceCheck.isBounce) {
               const bouncedId =
                 matched?.receiptId ||
-                `${subject}\n${body}\n${rawSource.slice(0, 6000)}`.match(/\b(SUB-[A-Z0-9]{6,10})\b/i)?.[1]?.toUpperCase();
+                `${subject}\n${body}\n${searchableText}`.match(/\b((?:SUB|BIZ)-[A-Z0-9]{6,10})\b/i)?.[1]?.toUpperCase();
               if (bouncedId) {
                 bouncedReceiptSet.add(bouncedId);
               }
@@ -686,9 +858,13 @@ export class ImapMonitorService {
                     body,
                     fromName,
                     fromAddress,
+                    receiptId: matched?.receiptId,
+                    searchableText,
+                    agentType: matched?.agentType,
                   });
 
             const companyName = matched?.targetName || classification.companyName;
+            const isInterviewInvite = !isBizOutreach && classification.isInterview;
             const msgRecord: SubmissionThreadMessage = {
               id: `imap-${uid}`,
               receiptId: matched?.receiptId,
@@ -698,8 +874,8 @@ export class ImapMonitorService {
               subject,
               body: bounceCheck.isBounce ? `[BOUNCED — AUTO-REFUNDED] ${bounceCheck.reason}\n${body}` : body,
               receivedAt,
-              isInterview: classification.isInterview,
-              interviewSummary: classification.isInterview ? classification.summary : undefined,
+              isInterview: isInterviewInvite,
+              interviewSummary: isInterviewInvite ? classification.summary : undefined,
               isBounce: bounceCheck.isBounce,
               bounceReason: bounceCheck.isBounce ? bounceCheck.reason : undefined,
               companyName,
@@ -708,7 +884,7 @@ export class ImapMonitorService {
 
             replies.push(msgRecord);
 
-            if (classification.isInterview) {
+            if (isInterviewInvite) {
               interviews.push({
                 id: `interview-${uid}`,
                 receiptId: matched?.receiptId,

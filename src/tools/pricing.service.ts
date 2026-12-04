@@ -7,6 +7,8 @@ export interface LivePricingConfig {
   investorAgentPerSubmissionUsd: number;
   educationAgentPerSubmissionCents: number;
   educationAgentPerSubmissionUsd: number;
+  businessAgentPerSubmissionCents: number;
+  businessAgentPerSubmissionUsd: number;
   autopilotPerSubmissionCents: number;
   autopilotPerSubmissionUsd: number;
   tavusHourlyRateCents: number;
@@ -56,6 +58,7 @@ export async function getLivePricingConfig(forceRefresh = false): Promise<LivePr
   let visaCents = Number(process.env.VISA_AGENT_COST_CENTS || 200);
   let investorCents = Number(process.env.INVESTOR_AGENT_COST_CENTS || 100);
   let educationCents = Number(process.env.EDUCATION_AGENT_COST_CENTS || 100);
+  let businessCents = Number(process.env.BUSINESS_AGENT_COST_CENTS || 50);
   let autopilotCents = Number(process.env.AUTOPILOT_AGENT_COST_CENTS || 10);
   let hireAgentHourlyCents = Number(process.env.HIRE_AGENT_HOURLY_RATE_CENTS || 2900);
   let tavusHourlyCents = Number(process.env.TAVUS_HOURLY_RATE_CENTS || hireAgentHourlyCents);
@@ -84,6 +87,7 @@ export async function getLivePricingConfig(forceRefresh = false): Promise<LivePr
             else if (docId === 'VISA_AGENT') visaCents = cents;
             else if (docId === 'INVESTOR_AGENT') investorCents = cents;
             else if (docId === 'EDUCATION_AGENT') educationCents = cents;
+            else if (docId === 'BUSINESS_AGENT') businessCents = cents;
             else if (docId === 'MEETING_AGENT') {
               hireAgentHourlyCents = cents;
               tavusHourlyCents = cents;
@@ -105,6 +109,8 @@ export async function getLivePricingConfig(forceRefresh = false): Promise<LivePr
     investorAgentPerSubmissionUsd: centsToUsd(investorCents),
     educationAgentPerSubmissionCents: educationCents,
     educationAgentPerSubmissionUsd: centsToUsd(educationCents),
+    businessAgentPerSubmissionCents: businessCents,
+    businessAgentPerSubmissionUsd: centsToUsd(businessCents),
     autopilotPerSubmissionCents: autopilotCents,
     autopilotPerSubmissionUsd: centsToUsd(autopilotCents),
     tavusHourlyRateCents: tavusHourlyCents,

@@ -1,0 +1,2488 @@
+import crypto from 'crypto';
+import fs from 'fs/promises';
+import path from 'path';
+import zlib from 'zlib';
+import pdfParse from 'pdf-parse';
+import { waBorderedRows, waCallout, waCardSections } from '../../channels/whatsapp/whatsapp.formatter';
+import type { WhatsAppService } from '../../channels/whatsapp/whatsapp.service';
+import type { NexoraRepository } from '../../database/repository';
+import { AgentType } from '../../database/types';
+import { logger } from '../../utils/logger';
+import { callOpenClawJson } from '../../tools/cv-ai-matcher.service';
+import {
+  documentGeneratorService,
+  type GeneratedDocumentResult,
+} from '../../tools/document-generator.service';
+import {
+  buildApplicationEmailHtml,
+  getEmailDeliveryConfig,
+  sendMail,
+} from '../../tools/email.service';
+import { hasValidMailDomain, isNoiseOrAggregatorHost } from '../../tools/email-verifier.service';
+import {
+  imapMonitorService,
+  type SubmissionLookupTarget,
+  type SubmissionThreadMessage,
+} from '../../tools/imap-monitor.service';
+import { getJobSearchApiConfig } from '../../tools/job-search-config.service';
+import {
+  fetchHtmlQuick,
+  stripHtml,
+} from '../../tools/job-search-api.service';
+import { verifiedContactsStore } from '../../tools/verified-contacts.store';
+import {
+  businessGrowthStore,
+  emptyCampaignStats,
+  type AutoReplyMode,
+  type BusinessGrowthCampaign,
+  type BusinessGrowthLead,
+  type BusinessGrowthOutreachKit,
+  type CampaignStatus,
+  type FaqGuardrailRule,
+  type OutreachEmailTemplate,
+  type OutreachMode,
+} from './business-growth.store';
+
+export interface DiscoveredLeadCandidate {
+  companyName: string;
+  websiteUrl?: string;
+  contactEmail: string;
+  emailVerificationStatus?: 'VERIFIED' | 'UNVERIFIED';
+  contactName?: string;
+  phone?: string;
+  location?: string;
+  source: string;
+  snippet?: string;
+  fitScore?: number;
+  fitReason?: string;
+}
+
+export interface CreateCampaignInput {
+  userUid: string;
+  ownerName: string;
+  ownerEmail: string;
+  ownerWhatsApp?: string;
+  companyName: string;
+  websiteUrl?: string;
+  companyProfileText?: string;
+  uploadedFile?: {
+    fileName: string;
+    mimeType: string;
+    contentBase64: string;
+  };
+  targetCustomer: string;
+  targetRegion?: string;
+  bookingLink?: string;
+  representativeTwinEnabled?: boolean;
+  representativeFaceId?: string;
+  representativeFaceName?: string;
+  representativeFaceThumbnailUrl?: string;
+  representativeVoiceId?: string;
+  representativeVoiceName?: string;
+  representativeMaxMinutesPerCall?: number;
+  outreachMode?: OutreachMode;
+  autoReplyMode?: AutoReplyMode;
+  dailyLimit?: number;
+  reportHourLocal?: number;
+  status?: CampaignStatus;
+}
+
+export interface BusinessGrowthTestHooks {
+  searchLeads?: (campaign: BusinessGrowthCampaign, limit: number) => Promise<DiscoveredLeadCandidate[]>;
+  sendEmail?: (params: {
+    to: string;
+    subject: string;
+    html: string;
+    replyTo?: string;
+    attachmentPath?: string;
+    attachmentName?: string;
+  }) => Promise<{ messageId?: string }>;
+  pollImap?: (submissions: SubmissionLookupTarget[]) => Promise<SubmissionThreadMessage[]>;
+  sendWhatsApp?: (to: string, text: string) => Promise<void>;
+}
+
+const EXCLUDED_LEAD_DOMAINS = new Set([
+  'facebook.com',
+  'instagram.com',
+  'linkedin.com',
+  'twitter.com',
+  'x.com',
+  'youtube.com',
+  'tiktok.com',
+  'wikipedia.org',
+  'yelp.com',
+  'yellowpages.com',
+  'kompass.com',
+  'clutch.co',
+  'indeed.com',
+  'glassdoor.com',
+  'pnet.co.za',
+  'careers24.com',
+  'bark.com',
+  'thumbtack.com',
+  'trustpilot.com',
+  'hello-peter.co.za',
+  'hellopeter.com',
+]);
+
+function normalizeDomain(urlOrDomain?: string): string {
+  if (!urlOrDomain) return '';
+  try {
+    const withProto = urlOrDomain.startsWith('http') ? urlOrDomain : `https://${urlOrDomain}`;
+    return new URL(withProto).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return String(urlOrDomain)
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/^www\./, '')
+      .split('/')[0]!
+      .trim();
+  }
+}
+
+function isExcludedLeadHost(websiteUrl?: string): boolean {
+  const host = normalizeDomain(websiteUrl);
+  if (!host) return false;
+  if (isNoiseOrAggregatorHost(host)) return true;
+  for (const blocked of EXCLUDED_LEAD_DOMAINS) {
+    if (host === blocked || host.endsWith(`.${blocked}`)) return true;
+  }
+  return false;
+}
+
+function buildConciseLeadSearchQuery(targetCustomer: string, targetRegion?: string): string {
+  const stopWords = new Set([
+    'a', 'an', 'the', 'and', 'or', 'for', 'to', 'of', 'in', 'on', 'with', 'who', 'that', 'which',
+    'are', 'looking', 'need', 'needing', 'want', 'wanting', 'seeking', 'interested', 'help',
+    'automate', 'automating', 'improve', 'streamline', 'grow', 'growing', 'manage', 'managing',
+  ]);
+  const words = String(targetCustomer || '')
+    .replace(/[,;|/()]+/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2);
+  const meaningful = words.filter((w) => !stopWords.has(w.toLowerCase()));
+  const core = (meaningful.length >= 2 ? meaningful : words).slice(0, 5).join(' ');
+  return [core, targetRegion].filter(Boolean).join(' ').trim();
+}
+
+export function buildLeadSearchQueries(targetCustomer: string, targetRegion?: string): string[] {
+  const segments = String(targetCustomer || '')
+    .split(/[,;|]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+  if (segments.length <= 1) {
+    const single = buildConciseLeadSearchQuery(targetCustomer, targetRegion);
+    return single ? [single] : [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const seg of segments) {
+    const q = buildConciseLeadSearchQuery(seg, targetRegion);
+    const key = q.toLowerCase();
+    if (q && !seen.has(key)) {
+      seen.add(key);
+      out.push(q);
+    }
+  }
+  return out;
+}
+
+const B2B_PLACEHOLDER_DOMAINS = new Set([
+  'domain.com',
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'email.com',
+  'company.com',
+  'yourdomain.com',
+  'yourcompany.com',
+  'placeholder.com',
+  'sentry.io',
+  'wixpress.com',
+]);
+
+const B2B_BLOCKED_LOCAL_PATTERN =
+  /^(?:noreply|no-reply|donotreply|do-not-reply|mailer-daemon|postmaster|webmaster|hostmaster|abuse|spam|privacy|gdpr|popia|dpo|dmca|fraud|reportfraud|security|phishing|unsubscribe|optout|opt-out|alerts?|notifications?|whistleblow\w*|ombud\w*|accessibility|newsletter|daemon)$/i;
+
+const B2B_PLACEHOLDER_LOCAL_PATTERN =
+  /^(?:your\.?email|your-?name|firstname\.lastname|name|user|test|sample|placeholder|example|someone|email)$/i;
+
+export function decodeCloudflareEmail(hex: string): string | undefined {
+  const clean = String(hex || '').trim().replace(/[^0-9a-fA-F]/g, '');
+  if (clean.length < 4 || clean.length % 2 !== 0) return undefined;
+  try {
+    const key = parseInt(clean.slice(0, 2), 16);
+    if (Number.isNaN(key)) return undefined;
+    let out = '';
+    for (let i = 2; i < clean.length; i += 2) {
+      const byte = parseInt(clean.slice(i, i + 2), 16);
+      if (Number.isNaN(byte)) return undefined;
+      out += String.fromCharCode(byte ^ key);
+    }
+    return out.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function isValidBusinessLeadEmail(email?: string): email is string {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean || clean.length > 120) return false;
+  if (!/^[^\s@<>()[\],;:]+@[^\s@<>()[\],;:]+\.[a-z]{2,12}$/i.test(clean)) return false;
+  if (/\.(?:png|jpe?g|gif|svg|webp|ico|css|js|mjs|woff2?|ttf|eot|pdf|map)$/i.test(clean)) {
+    return false;
+  }
+  const [local, domain] = clean.split('@');
+  if (!local || !domain) return false;
+  if (B2B_PLACEHOLDER_LOCAL_PATTERN.test(local)) return false;
+  if (B2B_BLOCKED_LOCAL_PATTERN.test(local)) return false;
+  if (B2B_PLACEHOLDER_DOMAINS.has(domain) || isNoiseOrAggregatorHost(domain)) return false;
+  return true;
+}
+
+export function extractBusinessEmailFromHtml(
+  rawHtmlOrText: string,
+  websiteHost?: string,
+): string | undefined {
+  const raw = String(rawHtmlOrText || '');
+  if (!raw) return undefined;
+
+  const candidatePool: string[] = [];
+
+  // 1. Decode Cloudflare obfuscated emails (data-cfemail and /cdn-cgi/l/email-protection#)
+  for (const m of raw.matchAll(/data-cfemail=["']([0-9a-fA-F]+)["']/gi)) {
+    const decoded = decodeCloudflareEmail(m[1]!);
+    if (decoded) candidatePool.push(decoded);
+  }
+  for (const m of raw.matchAll(/\/cdn-cgi\/l\/email-protection#([0-9a-fA-F]+)/gi)) {
+    const decoded = decodeCloudflareEmail(m[1]!);
+    if (decoded) candidatePool.push(decoded);
+  }
+
+  // 2. Decode HTML entities and scan mailto links + visible text
+  const decodedText = raw
+    .replace(/&#64;|&#x40;/gi, '@')
+    .replace(/&#46;|&#x2e;/gi, '.')
+    .replace(/&amp;/gi, '&');
+
+  for (const m of decodedText.matchAll(/mailto:([^"'?\s<>#]+)/gi)) {
+    candidatePool.push(decodeURIComponent(m[1] || '').trim());
+  }
+
+  const plainText = decodedText
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ');
+
+  for (const m of plainText.matchAll(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,12}/g)) {
+    candidatePool.push(m[0]);
+  }
+
+  const uniqueValid = Array.from(
+    new Set(candidatePool.map((c) => c.trim().toLowerCase())),
+  ).filter(isValidBusinessLeadEmail);
+
+  if (uniqueValid.length === 0) return undefined;
+
+  const cleanHost = normalizeDomain(websiteHost);
+  const preferredLocal =
+    /^(?:partnerships?|business|sales|founder|ceo|director|hello|info|contact|contactus|enquiries|inquiries|marketing|office|admin|bookings)$/i;
+
+  uniqueValid.sort((a, b) => {
+    const [aLocal, aDom] = a.split('@');
+    const [bLocal, bDom] = b.split('@');
+    const aSameDomain = cleanHost && (aDom === cleanHost || aDom!.endsWith(`.${cleanHost}`)) ? 100 : 0;
+    const bSameDomain = cleanHost && (bDom === cleanHost || bDom!.endsWith(`.${cleanHost}`)) ? 100 : 0;
+    const aPref = preferredLocal.test(aLocal || '') ? 20 : 0;
+    const bPref = preferredLocal.test(bLocal || '') ? 20 : 0;
+    return bSameDomain + bPref - (aSameDomain + aPref);
+  });
+
+  return uniqueValid[0];
+}
+
+function todayYmd(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function getPublicWebBaseUrl(): string {
+  return (
+    process.env.PUBLIC_WEB_APP_URL ||
+    process.env.PUBLIC_APP_URL ||
+    'https://nexoraai.empiredigitals.org'
+  ).replace(/\/+$/, '');
+}
+
+function makeSalesRoomSlug(companyName: string): string {
+  const base =
+    String(companyName || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36) || 'sales';
+  const suffix = crypto.randomBytes(3).toString('hex');
+  return `${base}-${suffix}`;
+}
+
+function extractDocxTextFromBuffer(buf: Buffer): string {
+  try {
+    let offset = 0;
+    while (offset + 30 < buf.length) {
+      if (buf.readUInt32LE(offset) !== 0x04034b50) {
+        offset += 1;
+        continue;
+      }
+      const method = buf.readUInt16LE(offset + 8);
+      const compSize = buf.readUInt32LE(offset + 18);
+      const nameLen = buf.readUInt16LE(offset + 26);
+      const extraLen = buf.readUInt16LE(offset + 28);
+      const name = buf.subarray(offset + 30, offset + 30 + nameLen).toString('utf8');
+      const dataStart = offset + 30 + nameLen + extraLen;
+      if (name === 'word/document.xml' && compSize > 0 && dataStart + compSize <= buf.length) {
+        const compData = buf.subarray(dataStart, dataStart + compSize);
+        const xmlBuf = method === 8 ? zlib.inflateRawSync(compData) : compData;
+        return xmlBuf
+          .toString('utf8')
+          .replace(/<\/w:p>/g, '\n')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/[ \t]+/g, ' ')
+          .replace(/\n\s+/g, '\n')
+          .trim()
+          .slice(0, 18000);
+      }
+      offset = dataStart + Math.max(1, compSize);
+    }
+  } catch {
+    // ignore invalid docx
+  }
+  return '';
+}
+
+function renderTemplate(text: string, vars: Record<string, string>): string {
+  let out = String(text || '');
+  for (const [k, v] of Object.entries(vars)) {
+    out = out.replace(new RegExp(`\\{\\{\\s*${k}\\s*\\}\\}`, 'gi'), v);
+  }
+  return out;
+}
+
+function plainTextToHtml(text: string): string {
+  const escaped = String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const paragraphs = escaped
+    .split(/\n{2,}/)
+    .map((p) => `<p style="margin:0 0 12px 0;line-height:1.55;">${p.replace(/\n/g, '<br/>')}</p>`)
+    .join('');
+  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;font-size:14px;color:#0f172a;max-width:640px;">${paragraphs}</div>`;
+}
+
+export function classifyLeadReplyIntent(
+  subject: string,
+  body: string,
+): 'BOUNCED' | 'OPT_OUT' | 'MEETING_REQUEST' | 'INTERESTED' | 'QUESTION' {
+  const combined = `${subject}\n${body}`.trim();
+  if (
+    /\b(?:delivery\s+status\s+notification|undeliverable|address\s+not\s+found|550\s+5\.1\.1|mailbox\s+unavailable|mailer-daemon)\b/i.test(
+      combined,
+    )
+  ) {
+    return 'BOUNCED';
+  }
+  if (
+    /\b(?:unsubscribe|stop|remove\s+me|not\s+interested|do\s+not\s+contact|opt[\s-]?out|no\s+thanks|take\s+me\s+off)\b/i.test(
+      combined,
+    )
+  ) {
+    return 'OPT_OUT';
+  }
+  if (
+    /\b(?:book|schedule|calendar|calendly|slot|call\s+me|let'?s\s+(?:meet|chat|talk)|zoom|google\s+meet|teams|available\s+(?:on|next|tomorrow|this\s+week)|what\s+time)\b/i.test(
+      combined,
+    )
+  ) {
+    return 'MEETING_REQUEST';
+  }
+  if (
+    /\b(?:interested|send\s+(?:more|info|pricing|proposal|quote|deck|brochure)|tell\s+me\s+more|sounds\s+(?:good|great|relevant)|pricing|how\s+much|rates|quote)\b/i.test(
+      combined,
+    )
+  ) {
+    return 'INTERESTED';
+  }
+  return 'QUESTION';
+}
+
+export class BusinessGrowthService {
+  private repository: NexoraRepository | null = null;
+  private whatsappService: WhatsAppService | null = null;
+  private schedulerTimer: ReturnType<typeof setInterval> | null = null;
+  private testHooks: BusinessGrowthTestHooks = {};
+
+  public bindServices(params: {
+    repository?: NexoraRepository;
+    whatsappService?: WhatsAppService;
+  }): void {
+    if (params.repository) this.repository = params.repository;
+    if (params.whatsappService) this.whatsappService = params.whatsappService;
+  }
+
+  public setTestHooks(hooks: BusinessGrowthTestHooks): void {
+    this.testHooks = { ...hooks };
+  }
+
+  public clearTestHooks(): void {
+    this.testHooks = {};
+  }
+
+  /**
+   * Starts the autonomous B2B Sales & Marketing scheduler (15-min tick in production):
+   * daily SerpAPI lead discovery, Day-3/Day-7 follow-ups, Zoho/IMAP auto-replies, and daily Boss Reports.
+   */
+  public startScheduler(): void {
+    if (this.schedulerTimer || process.env.NODE_ENV === 'test' || process.env.VITEST) return;
+    this.schedulerTimer = setInterval(() => {
+      void this.runAutonomousTick().catch((err) =>
+        logger.warn({ err }, 'BusinessGrowthService autonomous tick error'),
+      );
+    }, 15 * 60 * 1000);
+    logger.info('Nexora Business Growth AI Sales & Marketing scheduler started (15-min tick)');
+  }
+
+  public stopScheduler(): void {
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+  }
+
+  public async runAutonomousTick(now = new Date()): Promise<void> {
+    await businessGrowthStore.ensureFresh(60_000);
+    const active = businessGrowthStore.listCampaigns().filter((c) => c.status === 'ACTIVE');
+    const today = todayYmd();
+    const currentHour = now.getHours();
+
+    for (const campaign of active) {
+      try {
+        if (campaign.lastDiscoveryDate !== today) {
+          await this.discoverLeadsForCampaign(campaign.id, {
+            limit: campaign.dailyLimit,
+            autoDispatch: campaign.outreachMode === 'AUTO_SEND',
+          });
+          const refreshed = businessGrowthStore.getCampaign(campaign.id);
+          if (refreshed) {
+            refreshed.lastDiscoveryDate = today;
+            businessGrowthStore.saveCampaign(refreshed);
+          }
+        }
+
+        if (campaign.outreachMode === 'AUTO_SEND') {
+          await this.runFollowUpSweep(campaign.id);
+        }
+
+        await this.pollInboxAndAutoReply(campaign.id);
+
+        if (
+          campaign.ownerWhatsApp &&
+          campaign.lastReportDate !== today &&
+          currentHour >= campaign.reportHourLocal
+        ) {
+          await this.sendDailyWhatsAppReport(campaign.id);
+        }
+      } catch (err) {
+        logger.warn({ err, campaignId: campaign.id }, 'Autonomous growth campaign cycle failed');
+      }
+    }
+  }
+
+  public async listCampaigns(userUid?: string): Promise<BusinessGrowthCampaign[]> {
+    await businessGrowthStore.ensureFresh();
+    const list = businessGrowthStore.listCampaigns(userUid);
+    for (const c of list) {
+      this.ensureSalesRoomUrls(c);
+    }
+    return list;
+  }
+
+  public async getCampaign(campaignId: string): Promise<BusinessGrowthCampaign | undefined> {
+    await businessGrowthStore.ensureFresh();
+    const c = businessGrowthStore.getCampaign(campaignId);
+    if (c) this.ensureSalesRoomUrls(c);
+    return c;
+  }
+
+  private ensureSalesRoomUrls(campaign: BusinessGrowthCampaign): void {
+    let changed = false;
+    if (!campaign.salesRoomSlug) {
+      campaign.salesRoomSlug = makeSalesRoomSlug(campaign.companyName);
+      changed = true;
+    }
+    const expectedUrl = `${getPublicWebBaseUrl()}/sales-room/${campaign.salesRoomSlug}`;
+    if (!campaign.salesRoomUrl) {
+      campaign.salesRoomUrl = expectedUrl;
+      changed = true;
+    }
+    if (typeof campaign.representativeTwinEnabled !== 'boolean') {
+      campaign.representativeTwinEnabled = Boolean(campaign.representativeFaceId);
+      changed = true;
+    }
+    if (changed) {
+      businessGrowthStore.saveCampaign(campaign);
+    }
+  }
+
+  public getEffectiveMeetingLink(campaign: BusinessGrowthCampaign): string | undefined {
+    if (campaign.representativeTwinEnabled && campaign.salesRoomUrl) {
+      return campaign.salesRoomUrl;
+    }
+    return campaign.bookingLink;
+  }
+
+  public async listLeads(campaignId: string): Promise<BusinessGrowthLead[]> {
+    await businessGrowthStore.ensureFresh();
+    return businessGrowthStore.listLeads(campaignId);
+  }
+
+  public async createCampaignAndBuildKit(
+    input: CreateCampaignInput,
+  ): Promise<BusinessGrowthCampaign> {
+    await businessGrowthStore.ensureFresh();
+
+    const extractedParts: string[] = [];
+    if (input.companyProfileText?.trim()) {
+      extractedParts.push(input.companyProfileText.trim());
+    }
+
+    if (input.uploadedFile?.contentBase64) {
+      const uploadedText = await this.extractUploadedProfileText(input.uploadedFile);
+      if (uploadedText) extractedParts.push(`Uploaded Company Profile:\n${uploadedText}`);
+    }
+
+    if (input.websiteUrl?.trim()) {
+      const siteSummary = await this.scrapeWebsiteKnowledge(input.websiteUrl.trim());
+      if (siteSummary) extractedParts.push(`Website Summary:\n${siteSummary}`);
+    }
+
+    const knowledgeText =
+      extractedParts.join('\n\n').slice(0, 18000) ||
+      `${input.companyName} serves ${input.targetCustomer}${input.targetRegion ? ` in ${input.targetRegion}` : ''}.`;
+
+    const nowIso = new Date().toISOString();
+    const salesRoomSlug = makeSalesRoomSlug(input.companyName);
+    const salesRoomUrl = `${getPublicWebBaseUrl()}/sales-room/${salesRoomSlug}`;
+    const representativeTwinEnabled =
+      input.representativeTwinEnabled ?? Boolean(input.representativeFaceId?.trim());
+    const representativeMaxMinutesPerCall = Math.max(
+      1,
+      Math.min(30, Math.round(input.representativeMaxMinutesPerCall ?? 5)),
+    );
+
+    const campaign: BusinessGrowthCampaign = {
+      id: `bgc-${crypto.randomUUID().slice(0, 10)}`,
+      userUid: input.userUid || 'guest-user',
+      ownerName: input.ownerName.trim() || input.companyName.trim(),
+      ownerEmail: input.ownerEmail.trim(),
+      ownerWhatsApp: input.ownerWhatsApp?.trim() || undefined,
+      companyName: input.companyName.trim(),
+      websiteUrl: input.websiteUrl?.trim() || undefined,
+      uploadedProfileFileName: input.uploadedFile?.fileName,
+      companyKnowledgeText: knowledgeText,
+      targetCustomer: input.targetCustomer.trim(),
+      targetRegion: input.targetRegion?.trim() || undefined,
+      bookingLink: input.bookingLink?.trim() || undefined,
+      salesRoomSlug,
+      salesRoomUrl,
+      representativeTwinEnabled,
+      representativeFaceId: input.representativeFaceId?.trim() || undefined,
+      representativeFaceName: input.representativeFaceName?.trim() || undefined,
+      representativeFaceThumbnailUrl: input.representativeFaceThumbnailUrl?.trim() || undefined,
+      representativeVoiceId: input.representativeVoiceId?.trim() || undefined,
+      representativeVoiceName: input.representativeVoiceName?.trim() || undefined,
+      representativeMaxMinutesPerCall,
+      outreachMode: input.outreachMode ?? 'REVIEW_BEFORE_SEND',
+      autoReplyMode: input.autoReplyMode ?? 'DRAFT_FOR_APPROVAL',
+      dailyLimit: Math.max(1, Math.min(25, Math.round(input.dailyLimit ?? 10))),
+      status: input.status ?? 'ACTIVE',
+      reportHourLocal: Math.max(0, Math.min(23, Math.round(input.reportHourLocal ?? 18))),
+      stats: emptyCampaignStats(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    campaign.outreachKit = await this.buildOutreachKit(campaign);
+    return businessGrowthStore.saveCampaign(campaign);
+  }
+
+  public async rebuildOutreachKit(campaignId: string): Promise<BusinessGrowthCampaign> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaign(campaignId);
+    if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
+    campaign.outreachKit = await this.buildOutreachKit(campaign);
+    return businessGrowthStore.saveCampaign(campaign);
+  }
+
+  public async updateCampaign(
+    campaignId: string,
+    patch: Partial<
+      Pick<
+        BusinessGrowthCampaign,
+        | 'status'
+        | 'outreachMode'
+        | 'autoReplyMode'
+        | 'dailyLimit'
+        | 'bookingLink'
+        | 'ownerWhatsApp'
+        | 'targetCustomer'
+        | 'targetRegion'
+        | 'reportHourLocal'
+        | 'representativeTwinEnabled'
+        | 'representativeFaceId'
+        | 'representativeFaceName'
+        | 'representativeFaceThumbnailUrl'
+        | 'representativeVoiceId'
+        | 'representativeVoiceName'
+        | 'representativeMaxMinutesPerCall'
+      >
+    > & {
+      emailSequence?: OutreachEmailTemplate[];
+      faqRules?: FaqGuardrailRule[];
+      doNotPromiseRules?: string[];
+    },
+  ): Promise<BusinessGrowthCampaign> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaign(campaignId);
+    if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
+
+    this.ensureSalesRoomUrls(campaign);
+
+    if (patch.status) campaign.status = patch.status;
+    if (patch.outreachMode) campaign.outreachMode = patch.outreachMode;
+    if (patch.autoReplyMode) campaign.autoReplyMode = patch.autoReplyMode;
+    if (typeof patch.dailyLimit === 'number') {
+      campaign.dailyLimit = Math.max(1, Math.min(25, Math.round(patch.dailyLimit)));
+    }
+    if (patch.bookingLink !== undefined) campaign.bookingLink = patch.bookingLink.trim() || undefined;
+    if (patch.ownerWhatsApp !== undefined) {
+      campaign.ownerWhatsApp = patch.ownerWhatsApp.trim() || undefined;
+    }
+    if (patch.targetCustomer !== undefined && patch.targetCustomer.trim()) {
+      campaign.targetCustomer = patch.targetCustomer.trim();
+    }
+    if (patch.targetRegion !== undefined) {
+      campaign.targetRegion = patch.targetRegion.trim() || undefined;
+    }
+    if (typeof patch.reportHourLocal === 'number') {
+      campaign.reportHourLocal = Math.max(0, Math.min(23, Math.round(patch.reportHourLocal)));
+    }
+    if (typeof patch.representativeTwinEnabled === 'boolean') {
+      campaign.representativeTwinEnabled = patch.representativeTwinEnabled;
+    }
+    if (patch.representativeFaceId !== undefined) {
+      campaign.representativeFaceId = patch.representativeFaceId.trim() || undefined;
+    }
+    if (patch.representativeFaceName !== undefined) {
+      campaign.representativeFaceName = patch.representativeFaceName.trim() || undefined;
+    }
+    if (patch.representativeFaceThumbnailUrl !== undefined) {
+      campaign.representativeFaceThumbnailUrl =
+        patch.representativeFaceThumbnailUrl.trim() || undefined;
+    }
+    if (patch.representativeVoiceId !== undefined) {
+      campaign.representativeVoiceId = patch.representativeVoiceId.trim() || undefined;
+    }
+    if (patch.representativeVoiceName !== undefined) {
+      campaign.representativeVoiceName = patch.representativeVoiceName.trim() || undefined;
+    }
+    if (typeof patch.representativeMaxMinutesPerCall === 'number') {
+      campaign.representativeMaxMinutesPerCall = Math.max(
+        1,
+        Math.min(30, Math.round(patch.representativeMaxMinutesPerCall)),
+      );
+    }
+    if (campaign.outreachKit) {
+      if (Array.isArray(patch.emailSequence) && patch.emailSequence.length > 0) {
+        campaign.outreachKit.emailSequence = patch.emailSequence.slice(0, 3);
+      }
+      if (Array.isArray(patch.faqRules)) {
+        campaign.outreachKit.faqRules = patch.faqRules.slice(0, 12);
+      }
+      if (Array.isArray(patch.doNotPromiseRules)) {
+        campaign.outreachKit.doNotPromiseRules = patch.doNotPromiseRules.filter(Boolean).slice(0, 12);
+      }
+    }
+
+    return businessGrowthStore.saveCampaign(campaign);
+  }
+
+  private async extractUploadedProfileText(file: {
+    fileName: string;
+    mimeType: string;
+    contentBase64: string;
+  }): Promise<string> {
+    try {
+      const buf = Buffer.from(file.contentBase64, 'base64');
+      if (!buf.length) return '';
+      const lower = `${file.fileName} ${file.mimeType}`.toLowerCase();
+      if (lower.includes('pdf')) {
+        const parsed = await pdfParse(buf);
+        return (parsed.text || '').replace(/\s+\n/g, '\n').trim().slice(0, 16000);
+      }
+      if (lower.includes('docx') || lower.includes('wordprocessingml')) {
+        const docx = extractDocxTextFromBuffer(buf);
+        if (docx) return docx;
+      }
+      return buf.toString('utf8').replace(/\0/g, '').trim().slice(0, 16000);
+    } catch {
+      return '';
+    }
+  }
+
+  private async scrapeWebsiteKnowledge(websiteUrl: string): Promise<string> {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return '';
+    try {
+      const home = await fetchHtmlQuick(websiteUrl, 5000);
+      if (!home?.html) return '';
+      const baseText = stripHtml(home.html).slice(0, 4500);
+      const origin = new URL(home.finalUrl || websiteUrl).origin;
+      const about = await fetchHtmlQuick(`${origin}/about`, 3500).catch(() => null);
+      const aboutText = about?.html ? stripHtml(about.html).slice(0, 2500) : '';
+      return [baseText, aboutText].filter(Boolean).join('\n\n').slice(0, 6500);
+    } catch {
+      return '';
+    }
+  }
+
+  private async buildOutreachKit(
+    campaign: BusinessGrowthCampaign,
+  ): Promise<BusinessGrowthOutreachKit> {
+    this.ensureSalesRoomUrls(campaign);
+    const fallbackKit = this.buildFallbackOutreachKit(campaign);
+    const effectiveLink = this.getEffectiveMeetingLink(campaign);
+    const repLabel = campaign.representativeFaceName || campaign.ownerName;
+
+    const twinInstruction = campaign.representativeTwinEnabled
+      ? `REPRESENTATIVE AI TWIN MEETING ROOM ENABLED: ${campaign.salesRoomUrl} (Representative: ${repLabel}).
+IMPORTANT: In email step 1 (and step 3), include a clear sentence saying: "If you are ready to hear more, please click the meeting link below to speak live with our AI representative (${repLabel}'s AI Twin) about how ${campaign.companyName} can help:" followed immediately by ${campaign.salesRoomUrl}.`
+      : '';
+
+    const prompt = `Build a B2B Sales & Marketing Outreach Kit JSON for "${campaign.companyName}".
+TARGET CUSTOMER: ${campaign.targetCustomer}
+TARGET REGION: ${campaign.targetRegion || 'Global'}
+MEETING / BOOKING LINK: ${effectiveLink || 'Reply to email to schedule'}
+${twinInstruction}
+OWNER: ${campaign.ownerName} (${campaign.ownerEmail})
+COMPANY KNOWLEDGE / BROCHURE / WEBSITE:
+${campaign.companyKnowledgeText.slice(0, 7500)}
+
+Return ONLY valid JSON:
+{
+  "headline": "concise punchy 1-line value proposition (max 14 words)",
+  "valueProposition": "2-sentence persuasive summary of the pain solved and business outcome",
+  "services": ["3 to 5 core concrete deliverables or service pillars"],
+  "proofPoints": ["3 to 4 realistic credibility/ROI highlights grounded strictly in the source text"],
+  "pricingSummary": "1 concise sentence on pricing or engagement model (never invent fake discounts)",
+  "emailSequence": [
+    {
+      "step": 1,
+      "delayDays": 0,
+      "label": "Initial Personalized Intro",
+      "subject": "short B2B subject mentioning {{leadCompany}} (no spammy ALL CAPS)",
+      "body": "concise 90-120 word email addressing {{leadCompany}}, introducing {{companyName}}, referencing our attached 1-page overview brochure, and inviting them with: If you are ready to hear more, please click the meeting link below: {{meetingLink}}"
+    },
+    {
+      "step": 2,
+      "delayDays": 3,
+      "label": "Day 3 Value Follow-Up",
+      "subject": "Re: Quick follow-up for {{leadCompany}}",
+      "body": "polite 70-word bump highlighting 1 tangible benefit and linking {{meetingLink}}"
+    },
+    {
+      "step": 3,
+      "delayDays": 7,
+      "label": "Day 7 Brief Closing Check-In",
+      "subject": "Closing the loop — {{companyName}} x {{leadCompany}}",
+      "body": "polite 55-word final nudge inviting them to click {{meetingLink}} when ready"
+    }
+  ],
+  "faqRules": [
+    {"id": "faq-pricing", "question": "How does pricing work?", "approvedAnswer": "concise accurate answer based on company knowledge"},
+    {"id": "faq-onboarding", "question": "How fast can we get started?", "approvedAnswer": "concise onboarding timeline answer"},
+    {"id": "faq-scope", "question": "What services are included?", "approvedAnswer": "concise scope summary"},
+    {"id": "faq-meeting", "question": "Can we schedule a call?", "approvedAnswer": "Direct AI Sales Room or calendar meeting link"}
+  ],
+  "doNotPromiseRules": [
+    "Never invent unapproved discounts, custom guarantees, or legal/regulatory promises not stated in the company vault.",
+    "Always escalate custom enterprise RFPs or contract negotiations to the founder."
+  ]
+}`;
+
+    const ai = await callOpenClawJson(
+      prompt,
+      campaign.userUid || campaign.id,
+      'You are an elite B2B revenue operations strategist. Output ONLY valid JSON matching the exact schema requested. Never include markdown fences.',
+      45000,
+    );
+
+    const parsedSequence: OutreachEmailTemplate[] =
+      Array.isArray(ai?.emailSequence) && ai.emailSequence.length >= 2
+        ? ai.emailSequence.slice(0, 3).map((e: any, idx: number) => ({
+            step: (idx + 1) as 1 | 2 | 3,
+            delayDays: Number.isFinite(Number(e?.delayDays)) ? Number(e.delayDays) : idx * 3,
+            label: String(e?.label || fallbackKit.emailSequence[idx]?.label || `Step ${idx + 1}`),
+            subject: String(
+              e?.subject || fallbackKit.emailSequence[idx]?.subject || 'Quick introduction',
+            ),
+            body: String(e?.body || fallbackKit.emailSequence[idx]?.body || ''),
+          }))
+        : fallbackKit.emailSequence;
+
+    // Guarantee that if Representative AI Twin is enabled, step 1 clearly invites prospects to click the Sales Room link
+    if (campaign.representativeTwinEnabled && campaign.salesRoomUrl && parsedSequence[0]) {
+      const step1Body = parsedSequence[0].body;
+      const hasUrl =
+        step1Body.includes(campaign.salesRoomUrl) ||
+        /\{\{\s*(?:meetingLink|bookingLink)\s*\}\}/i.test(step1Body);
+      const hasHearMore = /ready to hear more/i.test(step1Body);
+      if (!hasUrl || !hasHearMore) {
+        parsedSequence[0] = {
+          ...parsedSequence[0],
+          body: `${step1Body.trim()}\n\nIf you are ready to hear more, please click the meeting link below to speak live with our AI representative (${repLabel}'s AI Twin):\n${campaign.salesRoomUrl}`,
+        };
+      }
+    }
+
+    const parsedFaqRules: FaqGuardrailRule[] =
+      Array.isArray(ai?.faqRules) && ai.faqRules.length > 0
+        ? ai.faqRules.slice(0, 8).map((r: any, idx: number) => ({
+            id: String(r?.id || `faq-${idx + 1}`),
+            question: String(r?.question || ''),
+            approvedAnswer: String(r?.approvedAnswer || ''),
+          }))
+        : fallbackKit.faqRules;
+
+    if (campaign.representativeTwinEnabled && campaign.salesRoomUrl) {
+      const meetingRuleIdx = parsedFaqRules.findIndex((r) => r.id === 'faq-meeting');
+      const twinAnswer = `If you are ready to hear more, please click the meeting link below to speak live with ${campaign.companyName}'s AI representative: ${campaign.salesRoomUrl}`;
+      if (meetingRuleIdx >= 0 && !parsedFaqRules[meetingRuleIdx]!.approvedAnswer.includes(campaign.salesRoomUrl)) {
+        parsedFaqRules[meetingRuleIdx] = {
+          ...parsedFaqRules[meetingRuleIdx]!,
+          approvedAnswer: twinAnswer,
+        };
+      } else if (meetingRuleIdx < 0) {
+        parsedFaqRules.push({
+          id: 'faq-meeting',
+          question: 'Can we schedule a call or demo?',
+          approvedAnswer: twinAnswer,
+        });
+      }
+    }
+
+    const parsedKit: BusinessGrowthOutreachKit = {
+      headline:
+        typeof ai?.headline === 'string' && ai.headline.trim()
+          ? ai.headline.trim()
+          : fallbackKit.headline,
+      valueProposition:
+        typeof ai?.valueProposition === 'string' && ai.valueProposition.trim()
+          ? ai.valueProposition.trim()
+          : fallbackKit.valueProposition,
+      services:
+        Array.isArray(ai?.services) && ai.services.length > 0
+          ? ai.services.map(String).filter(Boolean).slice(0, 6)
+          : fallbackKit.services,
+      proofPoints:
+        Array.isArray(ai?.proofPoints) && ai.proofPoints.length > 0
+          ? ai.proofPoints.map(String).filter(Boolean).slice(0, 5)
+          : fallbackKit.proofPoints,
+      pricingSummary:
+        typeof ai?.pricingSummary === 'string' && ai.pricingSummary.trim()
+          ? ai.pricingSummary.trim()
+          : fallbackKit.pricingSummary,
+      emailSequence: parsedSequence,
+      faqRules: parsedFaqRules,
+      doNotPromiseRules:
+        Array.isArray(ai?.doNotPromiseRules) && ai.doNotPromiseRules.length > 0
+          ? ai.doNotPromiseRules.map(String).filter(Boolean).slice(0, 8)
+          : fallbackKit.doNotPromiseRules,
+    };
+
+    try {
+      const brochurePdf = await documentGeneratorService.generateCompanyBrochurePdf({
+        companyName: campaign.companyName,
+        headline: parsedKit.headline,
+        valueProposition: parsedKit.valueProposition,
+        services: parsedKit.services,
+        proofPoints: parsedKit.proofPoints,
+        pricingSummary: parsedKit.pricingSummary,
+        targetCustomer: campaign.targetCustomer,
+        location: campaign.targetRegion,
+        websiteUrl: campaign.websiteUrl,
+        bookingLink: effectiveLink,
+        contactName: campaign.ownerName,
+        contactEmail: campaign.ownerEmail,
+        contactPhone: campaign.ownerWhatsApp,
+      });
+      parsedKit.brochurePdf = brochurePdf;
+    } catch (err) {
+      logger.warn({ err, campaignId: campaign.id }, 'Could not compile 1-page brochure PDF');
+    }
+
+    return parsedKit;
+  }
+
+  private buildFallbackOutreachKit(campaign: BusinessGrowthCampaign): BusinessGrowthOutreachKit {
+    const company = campaign.companyName;
+    const target = campaign.targetCustomer;
+    const regionLabel = campaign.targetRegion ? ` across ${campaign.targetRegion}` : '';
+    const snippet = campaign.companyKnowledgeText
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 260);
+    const repLabel = campaign.representativeFaceName || campaign.ownerName;
+    const effectiveLink = this.getEffectiveMeetingLink(campaign);
+
+    const ctaLine =
+      campaign.representativeTwinEnabled && campaign.salesRoomUrl
+        ? `If you are ready to hear more, please click the meeting link below to speak live with our AI representative (${repLabel}'s AI Twin), who will explain our offering and answer any questions:\n${campaign.salesRoomUrl}`
+        : campaign.bookingLink
+          ? `Book a quick 15-minute intro directly here: ${campaign.bookingLink}`
+          : `Just reply to this email with a good time for a quick 15-minute call.`;
+
+    const followUpCta =
+      campaign.representativeTwinEnabled && campaign.salesRoomUrl
+        ? `If you are ready to hear more, click the meeting link below anytime to meet our AI representative:\n${campaign.salesRoomUrl}`
+        : ctaLine;
+
+    return {
+      headline: `Helping ${target}${regionLabel} streamline operations & accelerate measurable growth`,
+      valueProposition: `${company} partners with ${target}${regionLabel} to deliver fast, reliable execution backed by dedicated specialist support. ${snippet}`,
+      services: [
+        `Dedicated Advisory & Service Delivery tailored for ${target}`,
+        'Transparent Monthly Reporting & SLA-Backed Turnaround',
+        'Rapid Onboarding & Ongoing Dedicated Account Support',
+      ],
+      proofPoints: [
+        `Specialized focus on ${target}${regionLabel}`,
+        'Clear, predictable engagement structure with fast onboarding',
+        'Single point of accountability from kickoff through delivery',
+      ],
+      pricingSummary: `Flexible engagement packages scoped clearly to team size and volume—custom quotes provided during discovery.`,
+      emailSequence: [
+        {
+          step: 1,
+          delayDays: 0,
+          label: 'Initial Personalized Intro',
+          subject: `Quick question for {{leadCompany}} — ${company}`,
+          body: `Hi {{leadName}},\n\nI noticed {{leadCompany}} operates in the same space where we help ${target}${regionLabel}.\n\nAt ${company}, we help teams cut operational overhead and get faster results without adding internal headcount. I attached our 1-page overview brochure with our services and client outcomes.\n\n${ctaLine}\n\nBest regards,\n{{senderName}}\n${company}`,
+        },
+        {
+          step: 2,
+          delayDays: 3,
+          label: 'Day 3 Value Follow-Up',
+          subject: `Re: Quick question for {{leadCompany}} — ${company}`,
+          body: `Hi {{leadName}},\n\nJust floating this back up in case it got buried this week. Happy to share how ${company} is supporting organizations like {{leadCompany}}${regionLabel}.\n\n${followUpCta}\n\nBest,\n{{senderName}}`,
+        },
+        {
+          step: 3,
+          delayDays: 7,
+          label: 'Day 7 Brief Closing Check-In',
+          subject: `Should I close the loop? (${company} x {{leadCompany}})`,
+          body: `Hi {{leadName}},\n\nLast quick note from me — if now isn't the right time for {{leadCompany}}, no worries at all. Otherwise, if you are ready to hear more, feel free to visit our meeting link anytime: ${effectiveLink || 'just reply here'}.\n\nWishing the {{leadCompany}} team a great week ahead.\n\n{{senderName}}\n${company}`,
+        },
+      ],
+      faqRules: [
+        {
+          id: 'faq-pricing',
+          question: 'How does pricing work?',
+          approvedAnswer:
+            'We offer straightforward monthly and project-based packages tailored after a brief 15-minute discovery call to understand your volume and goals.',
+        },
+        {
+          id: 'faq-onboarding',
+          question: 'How quickly can we start?',
+          approvedAnswer:
+            'Onboarding takes 48–72 hours once scope is confirmed on our kickoff call.',
+        },
+        {
+          id: 'faq-meeting',
+          question: 'Can we book a call or demo?',
+          approvedAnswer:
+            campaign.representativeTwinEnabled && campaign.salesRoomUrl
+              ? `Yes — if you are ready to hear more, please click our meeting link to meet our AI representative right away: ${campaign.salesRoomUrl}`
+              : campaign.bookingLink
+                ? `Yes — you can pick a time directly on our calendar here: ${campaign.bookingLink}`
+                : 'Yes — please reply with two convenient times this week and I will send a calendar invite right over.',
+        },
+      ],
+      doNotPromiseRules: [
+        'Never invent unapproved discounts, custom guarantees, or contract terms outside approved FAQs.',
+        'Always include a clear booking option or handoff to the business owner for custom quotes.',
+      ],
+    };
+  }
+
+  public async discoverLeadsForCampaign(
+    campaignId: string,
+    options?: { limit?: number; autoDispatch?: boolean },
+  ): Promise<{
+    discovered: BusinessGrowthLead[];
+    autoSentCount: number;
+    skippedDuplicates: number;
+    scannedSitesCount: number;
+    message: string;
+  }> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaign(campaignId);
+    if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
+
+    const desiredCount = Math.max(
+      1,
+      Math.min(25, Math.round(options?.limit ?? campaign.dailyLimit)),
+    );
+    const existingLeads = businessGrowthStore.listLeads(campaignId);
+    const existingEmails = new Set(existingLeads.map((l) => l.contactEmail.toLowerCase()));
+    const existingDomains = new Set(
+      existingLeads.map((l) => normalizeDomain(l.websiteUrl)).filter(Boolean),
+    );
+    const ownDomain = normalizeDomain(campaign.websiteUrl);
+
+    let searchMeta = { scannedSitesCount: 0, serpKeyMissing: false };
+    let candidates: DiscoveredLeadCandidate[] = [];
+    if (this.testHooks.searchLeads) {
+      candidates = await this.testHooks.searchLeads(campaign, desiredCount);
+      searchMeta.scannedSitesCount = candidates.length;
+    } else {
+      const liveRes = await this.searchLeadsViaSerpApiAndWeb(campaign, desiredCount, {
+        existingDomains,
+        ownDomain,
+        existingCount: existingLeads.length,
+      });
+      candidates = liveRes.candidates;
+      searchMeta = {
+        scannedSitesCount: liveRes.scannedSitesCount,
+        serpKeyMissing: liveRes.serpKeyMissing,
+      };
+    }
+
+    const kit = campaign.outreachKit || (await this.buildOutreachKit(campaign));
+    const introTpl = kit.emailSequence[0]!;
+    const discovered: BusinessGrowthLead[] = [];
+    let skippedDuplicates = 0;
+
+    for (const c of candidates) {
+      if (discovered.length >= desiredCount) break;
+      const email = String(c.contactEmail || '')
+        .trim()
+        .toLowerCase();
+      if (!isValidBusinessLeadEmail(email)) continue;
+      if (verifiedContactsStore.isBlacklisted(email)) continue;
+
+      const host = normalizeDomain(c.websiteUrl) || email.split('@')[1] || '';
+      if (ownDomain && host === ownDomain) continue;
+      if (isExcludedLeadHost(host)) continue;
+
+      if (existingEmails.has(email) || (host && existingDomains.has(host))) {
+        skippedDuplicates += 1;
+        continue;
+      }
+
+      const mxCheck = await hasValidMailDomain(email);
+      if (!mxCheck.valid) continue;
+
+      existingEmails.add(email);
+      if (host) existingDomains.add(host);
+
+      const effectiveLink =
+        this.getEffectiveMeetingLink(campaign) || 'reply directly to schedule';
+      const vars = {
+        leadCompany: c.companyName || host || 'your team',
+        leadName: c.contactName?.trim() || 'there',
+        senderName: campaign.ownerName,
+        companyName: campaign.companyName,
+        bookingLink: effectiveLink,
+        meetingLink: effectiveLink,
+      };
+
+      const verificationStatus: 'VERIFIED' | 'UNVERIFIED' =
+        c.emailVerificationStatus || 'VERIFIED';
+
+      const nowIso = new Date().toISOString();
+      const lead: BusinessGrowthLead = {
+        id: `lead-${crypto.randomUUID().slice(0, 10)}`,
+        campaignId: campaign.id,
+        userUid: campaign.userUid,
+        receiptId: businessGrowthStore.newReceiptId(),
+        companyName: c.companyName.trim(),
+        websiteUrl: c.websiteUrl,
+        contactEmail: email,
+        emailVerificationStatus: verificationStatus,
+        contactName: c.contactName?.trim() || undefined,
+        phone: c.phone?.trim() || undefined,
+        location: c.location?.trim() || campaign.targetRegion,
+        source: c.source || 'web_search',
+        snippet: c.snippet?.slice(0, 260),
+        fitScore: typeof c.fitScore === 'number' ? c.fitScore : 82,
+        fitReason:
+          c.fitReason ||
+          (verificationStatus === 'UNVERIFIED'
+            ? `Matched "${campaign.targetCustomer}"${campaign.targetRegion ? ` in ${campaign.targetRegion}` : ''} — email not listed publicly on site; confirm or update email before sending.`
+            : `Matched "${campaign.targetCustomer}"${campaign.targetRegion ? ` in ${campaign.targetRegion}` : ''} with verified domain email`),
+        status: 'PENDING_REVIEW',
+        sequenceStepSent: 0,
+        draftSubject: renderTemplate(introTpl.subject, vars),
+        draftBody: renderTemplate(introTpl.body, vars),
+        thread: [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      businessGrowthStore.saveLead(lead);
+      discovered.push(lead);
+    }
+
+    campaign.lastDiscoveryDate = todayYmd();
+    businessGrowthStore.saveCampaign(campaign);
+    businessGrowthStore.recomputeCampaignStats(campaign.id);
+
+    let autoSentCount = 0;
+    const shouldAutoDispatch = options?.autoDispatch ?? campaign.outreachMode === 'AUTO_SEND';
+    const verifiedDiscovered = discovered.filter(
+      (d) => d.emailVerificationStatus !== 'UNVERIFIED',
+    );
+    if (shouldAutoDispatch && verifiedDiscovered.length > 0) {
+      const sendRes = await this.approveAndSendLeads(campaign.id, {
+        leadIds: verifiedDiscovered.map((d) => d.id),
+      });
+      autoSentCount = sendRes.sentCount;
+    }
+
+    const verifiedCount = verifiedDiscovered.length;
+    const unverifiedCount = discovered.length - verifiedCount;
+    const detailCounts =
+      unverifiedCount > 0
+        ? ` (${verifiedCount} verified, ${unverifiedCount} unverified awaiting email confirmation)`
+        : '';
+
+    const message = searchMeta.serpKeyMissing
+      ? 'Live business search is temporarily unavailable on the server. Please try again shortly.'
+      : discovered.length > 0
+        ? `Discovered ${discovered.length} new B2B lead(s)${detailCounts}${autoSentCount ? ` and auto-sent ${autoSentCount}` : ' into Pending Review'}${skippedDuplicates ? ` (${skippedDuplicates} duplicate skipped)` : ''}.`
+        : `Scanned ${searchMeta.scannedSitesCount} website(s) but found 0 new businesses to add${skippedDuplicates ? ` (${skippedDuplicates} duplicate skipped)` : ''}. Try broadening Target Customer or changing Target Region.`;
+
+    return {
+      discovered,
+      autoSentCount,
+      skippedDuplicates,
+      scannedSitesCount: searchMeta.scannedSitesCount,
+      message,
+    };
+  }
+
+  private async searchLeadsViaSerpApiAndWeb(
+    campaign: BusinessGrowthCampaign,
+    limit: number,
+    context?: {
+      existingDomains?: Set<string>;
+      ownDomain?: string;
+      existingCount?: number;
+    },
+  ): Promise<{
+    candidates: DiscoveredLeadCandidate[];
+    scannedSitesCount: number;
+    serpKeyMissing: boolean;
+  }> {
+    const apiCfg = await getJobSearchApiConfig().catch(() => null);
+    const serpKey = apiCfg?.serpApiKey || process.env.SERPAPI_KEY || '';
+    if (!serpKey) {
+      logger.warn({ campaignId: campaign.id }, 'SerpAPI key missing; cannot run live B2B lead search');
+      return { candidates: [], scannedSitesCount: 0, serpKeyMissing: true };
+    }
+
+    const queries = buildLeadSearchQueries(campaign.targetCustomer, campaign.targetRegion);
+    const primaryQuery =
+      queries[0] || buildConciseLeadSearchQuery(campaign.targetCustomer, campaign.targetRegion);
+    const startOffset = Math.min(40, Math.floor((context?.existingCount || 0) / 5) * 10);
+    const rawTargets: Array<{
+      companyName: string;
+      websiteUrl: string;
+      phone?: string;
+      location?: string;
+      source: string;
+      snippet?: string;
+    }> = [];
+    const seenHosts = new Set<string>(context?.existingDomains ? Array.from(context.existingDomains) : []);
+    if (context?.ownDomain) seenHosts.add(context.ownDomain);
+
+    const addCandidate = (item: {
+      companyName: string;
+      websiteUrl?: string;
+      phone?: string;
+      location?: string;
+      source: string;
+      snippet?: string;
+    }) => {
+      if (!item.websiteUrl || isExcludedLeadHost(item.websiteUrl)) return;
+      const host = normalizeDomain(item.websiteUrl);
+      if (!host || seenHosts.has(host)) return;
+      seenHosts.add(host);
+      rawTargets.push({ ...item, websiteUrl: item.websiteUrl });
+    };
+
+    const runGoogleQuery = async (queryText: string, offset: number) => {
+      try {
+        const params = new URLSearchParams({
+          engine: 'google',
+          q: `${queryText} email`,
+          num: String(Math.min(20, Math.max(10, limit * 2))),
+          ...(offset > 0 ? { start: String(offset) } : {}),
+          api_key: serpKey,
+        });
+        const res = await fetch(`https://serpapi.com/search.json?${params.toString()}`, {
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          organic_results?: Array<{ link?: string; title?: string; snippet?: string }>;
+          local_results?: {
+            places?: Array<{
+              title?: string;
+              website?: string;
+              links?: { website?: string };
+              phone?: string;
+              address?: string;
+            }>;
+          };
+        };
+        for (const place of json.local_results?.places || []) {
+          addCandidate({
+            companyName: place.title || normalizeDomain(place.website || place.links?.website),
+            websiteUrl: place.website || place.links?.website,
+            phone: place.phone,
+            location: place.address || campaign.targetRegion,
+            source: 'local_directory',
+          });
+        }
+        for (const org of json.organic_results || []) {
+          addCandidate({
+            companyName: (org.title || '').split(/[|\-–]/)[0]!.trim() || normalizeDomain(org.link),
+            websiteUrl: org.link,
+            location: campaign.targetRegion,
+            source: 'web_directory',
+            snippet: org.snippet,
+          });
+        }
+      } catch (err) {
+        logger.warn({ err, campaignId: campaign.id }, 'Live web search failed for lead discovery');
+      }
+    };
+
+    if (queries.length > 1) {
+      await Promise.allSettled(
+        queries.slice(0, 3).map((qText, idx) =>
+          runGoogleQuery(qText, idx === 0 ? startOffset : Math.max(0, startOffset - 10)),
+        ),
+      );
+    } else if (primaryQuery) {
+      await runGoogleQuery(primaryQuery, startOffset);
+    }
+
+    if (rawTargets.length < limit * 2 && primaryQuery) {
+      try {
+        const mapQuery =
+          queries.length > 1
+            ? queries[Math.floor((context?.existingCount || 0) / 5) % queries.length] || primaryQuery
+            : primaryQuery;
+        const mapParams = new URLSearchParams({
+          engine: 'google_maps',
+          q: mapQuery,
+          type: 'search',
+          api_key: serpKey,
+        });
+        const mapRes = await fetch(`https://serpapi.com/search.json?${mapParams.toString()}`, {
+          signal: AbortSignal.timeout(12000),
+        });
+        if (mapRes.ok) {
+          const mapJson = (await mapRes.json()) as {
+            local_results?: Array<{
+              title?: string;
+              website?: string;
+              phone?: string;
+              address?: string;
+              type?: string;
+            }>;
+          };
+          for (const item of mapJson.local_results || []) {
+            addCandidate({
+              companyName: item.title || normalizeDomain(item.website),
+              websiteUrl: item.website,
+              phone: item.phone,
+              location: item.address || campaign.targetRegion,
+              source: 'business_maps',
+              snippet: item.type,
+            });
+          }
+        }
+      } catch {
+        // optional enrichment source
+      }
+    }
+
+    const targetsToScan = rawTargets.slice(0, Math.min(20, limit * 3));
+    const enriched: DiscoveredLeadCandidate[] = [];
+    const batchSize = 5;
+    for (let i = 0; i < targetsToScan.length && enriched.length < limit; i += batchSize) {
+      const batch = targetsToScan.slice(i, i + batchSize);
+      const settled = await Promise.allSettled(
+        batch.map(async (target) => {
+          const host = normalizeDomain(target.websiteUrl);
+          const email = await this.findBusinessEmailFromWebsite(target.websiteUrl, target.snippet);
+          if (email && isValidBusinessLeadEmail(email)) {
+            return {
+              companyName: target.companyName,
+              websiteUrl: target.websiteUrl,
+              contactEmail: email,
+              emailVerificationStatus: 'VERIFIED' as const,
+              phone: target.phone,
+              location: target.location,
+              source: target.source,
+              snippet: target.snippet,
+              fitScore: 84,
+            } satisfies DiscoveredLeadCandidate;
+          }
+
+          // Keep real companies whose website does not list an email publicly, as UNVERIFIED
+          if (host && !isExcludedLeadHost(host)) {
+            const mx = await hasValidMailDomain(host);
+            if (mx.valid) {
+              return {
+                companyName: target.companyName,
+                websiteUrl: target.websiteUrl,
+                contactEmail: `info@${host}`,
+                emailVerificationStatus: 'UNVERIFIED' as const,
+                phone: target.phone,
+                location: target.location,
+                source: target.source,
+                snippet: target.snippet,
+                fitScore: 76,
+                fitReason: `Matched "${campaign.targetCustomer}"${campaign.targetRegion ? ` in ${campaign.targetRegion}` : ''} — email not listed publicly on site; confirm or update email before sending.`,
+              } satisfies DiscoveredLeadCandidate;
+            }
+          }
+          return null;
+        }),
+      );
+      for (const r of settled) {
+        if (r.status === 'fulfilled' && r.value && enriched.length < limit) {
+          enriched.push(r.value);
+        }
+      }
+    }
+
+    return {
+      candidates: enriched,
+      scannedSitesCount: targetsToScan.length,
+      serpKeyMissing: false,
+    };
+  }
+
+  private async findBusinessEmailFromWebsite(
+    websiteUrl: string,
+    snippet?: string,
+  ): Promise<string | undefined> {
+    const host = normalizeDomain(websiteUrl);
+    if (snippet) {
+      const fromSnippet = extractBusinessEmailFromHtml(snippet, host);
+      if (isValidBusinessLeadEmail(fromSnippet)) return fromSnippet;
+    }
+
+    try {
+      const page = await fetchHtmlQuick(websiteUrl, 5000);
+      const resolvedHost = normalizeDomain(page?.finalUrl || websiteUrl) || host;
+      if (page?.html) {
+        const direct = extractBusinessEmailFromHtml(page.html, resolvedHost);
+        if (isValidBusinessLeadEmail(direct)) return direct;
+      }
+
+      const origin = new URL(page?.finalUrl || websiteUrl).origin;
+      const subPages = await Promise.allSettled(
+        ['/contact', '/contact-us', '/about', '/about-us', '/get-in-touch'].map((suffix) =>
+          fetchHtmlQuick(`${origin}${suffix}`, 3500),
+        ),
+      );
+      for (const res of subPages) {
+        if (res.status === 'fulfilled' && res.value?.html) {
+          const found = extractBusinessEmailFromHtml(res.value.html, resolvedHost);
+          if (isValidBusinessLeadEmail(found)) return found;
+        }
+      }
+    } catch {
+      // ignore unreachable website
+    }
+    return undefined;
+  }
+
+  private async dispatchEmail(params: {
+    to: string;
+    subject: string;
+    bodyText: string;
+    replyTo?: string;
+    brochurePdf?: GeneratedDocumentResult;
+    campaign: BusinessGrowthCampaign;
+    lead: BusinessGrowthLead;
+  }): Promise<{ messageId?: string; deliveredTo: string; isTestMode: boolean }> {
+    const deliveryConfig = await getEmailDeliveryConfig();
+    const isLiveSend =
+      deliveryConfig.mode === 'LIVE' && deliveryConfig.isGrowMyBusinessLive === true;
+    const actualTo = isLiveSend
+      ? params.to
+      : deliveryConfig.testRecipientEmail || 'info@empiredigitals.org';
+
+    const { campaign, lead } = params;
+    const brochurePath = params.brochurePdf?.filePath;
+    const hasBrochureFile = brochurePath
+      ? await fs
+          .stat(brochurePath)
+          .then((s) => s.isFile())
+          .catch(() => false)
+      : false;
+
+    const basePublicUrl = getPublicWebBaseUrl();
+    const rawBrochureUrl = params.brochurePdf?.downloadUrl;
+    const resolvedBrochureUrl =
+      rawBrochureUrl && rawBrochureUrl.startsWith('http')
+        ? rawBrochureUrl
+        : rawBrochureUrl
+          ? `${basePublicUrl}${rawBrochureUrl.startsWith('/') ? '' : '/'}${rawBrochureUrl}`
+          : undefined;
+
+    const servicesSummary = campaign.outreachKit?.services?.slice(0, 3).join(' · ');
+    const salesRoomUrl =
+      campaign.representativeTwinEnabled && campaign.salesRoomUrl
+        ? campaign.salesRoomUrl
+        : undefined;
+    const salesRoomRepName =
+      campaign.representativeFaceName || campaign.ownerName;
+    const effectiveLink = this.getEffectiveMeetingLink(campaign);
+
+    const finalHtml = buildApplicationEmailHtml(
+      {
+        applicantName: `${campaign.ownerName} · ${campaign.companyName}`,
+        intendedRecipientEmail: params.to,
+        platformName: campaign.companyName,
+        platformCategory: 'BUSINESS_AGENT',
+        agentType: AgentType.BUSINESS_AGENT,
+        applicationUrl: campaign.websiteUrl || effectiveLink || basePublicUrl,
+        referenceId: lead.receiptId,
+        subject: params.subject,
+        plainTextBody: params.bodyText,
+        salesRoomUrl,
+        salesRoomRepName,
+        documentLinks: hasBrochureFile && params.brochurePdf
+          ? [
+              {
+                docType: 'BROCHURE',
+                label: params.brochurePdf.docLabel || '1-Page Company Brochure PDF',
+                fileName: params.brochurePdf.fileName,
+                url: resolvedBrochureUrl,
+              },
+            ]
+          : undefined,
+        submittedFields: {
+          Company: campaign.companyName,
+          Target_Focus: campaign.targetCustomer,
+          ...(campaign.websiteUrl ? { Website: campaign.websiteUrl } : {}),
+          ...(servicesSummary ? { Core_Services: servicesSummary } : {}),
+          Intended_Recipient: params.to,
+        },
+      },
+      actualTo,
+    );
+
+    const monitoredInbox =
+      process.env.REPLY_TO_EMAIL ||
+      process.env.IMAP_USER ||
+      process.env.SMTP_USER ||
+      'mrdocs@empiredigitals.org';
+    const resolvedReplyTo = params.replyTo || monitoredInbox;
+
+    if (this.testHooks.sendEmail) {
+      const hookRes = await this.testHooks.sendEmail({
+        to: actualTo,
+        subject: params.subject,
+        html: finalHtml,
+        replyTo: resolvedReplyTo,
+        ...(hasBrochureFile && brochurePath
+          ? { attachmentPath: brochurePath, attachmentName: params.brochurePdf!.fileName }
+          : {}),
+      });
+      return {
+        messageId: hookRes.messageId,
+        deliveredTo: actualTo,
+        isTestMode: !isLiveSend,
+      };
+    }
+
+    const res = await sendMail({
+      to: actualTo,
+      subject: params.subject,
+      html: finalHtml,
+      replyTo: resolvedReplyTo,
+      ...(hasBrochureFile && brochurePath
+        ? {
+            attachments: [
+              {
+                filename: params.brochurePdf!.fileName,
+                path: brochurePath,
+              },
+            ],
+          }
+        : {}),
+    });
+    return {
+      messageId: res.messageId,
+      deliveredTo: actualTo,
+      isTestMode: !isLiveSend,
+    };
+  }
+
+  public async approveAndSendLeads(
+    campaignId: string,
+    params: {
+      leadIds?: string[];
+      overrides?: Record<string, { subject?: string; body?: string; contactEmail?: string }>;
+    } = {},
+  ): Promise<{ sentCount: number; sentLeadIds: string[]; errors: string[] }> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaign(campaignId);
+    if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
+
+    const leads = businessGrowthStore.listLeads(campaignId);
+    const targetSet = params.leadIds ? new Set(params.leadIds) : null;
+    const toSend = leads.filter(
+      (l) => l.status === 'PENDING_REVIEW' && (!targetSet || targetSet.has(l.id)),
+    );
+
+    const sentLeadIds: string[] = [];
+    const errors: string[] = [];
+
+    for (const lead of toSend) {
+      const ov = params.overrides?.[lead.id];
+      if (ov?.contactEmail?.trim() && isValidBusinessLeadEmail(ov.contactEmail.trim())) {
+        lead.contactEmail = ov.contactEmail.trim().toLowerCase();
+        lead.emailVerificationStatus = 'VERIFIED';
+      }
+      if (ov?.subject?.trim()) lead.draftSubject = ov.subject.trim();
+      if (ov?.body?.trim()) lead.draftBody = ov.body.trim();
+
+      const bodyWithRef = `${lead.draftBody.trim()}\n\n---\nReply STOP to opt out · Ref: ${lead.receiptId}`;
+      try {
+        const sent = await this.dispatchEmail({
+          to: lead.contactEmail,
+          subject: lead.draftSubject,
+          bodyText: bodyWithRef,
+          brochurePdf: campaign.outreachKit?.brochurePdf,
+          campaign,
+          lead,
+        });
+
+        const nowIso = new Date().toISOString();
+        lead.status = 'SENT';
+        lead.sequenceStepSent = 1;
+        lead.lastSentAt = nowIso;
+        lead.nextFollowUpAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+        lead.thread.push({
+          id: `out-${crypto.randomUUID().slice(0, 8)}`,
+          direction: 'OUTBOUND',
+          from: process.env.SMTP_FROM || campaign.ownerEmail,
+          to: lead.contactEmail,
+          subject: lead.draftSubject,
+          body: bodyWithRef,
+          createdAt: nowIso,
+          externalMessageId: sent.messageId,
+        });
+        businessGrowthStore.saveLead(lead);
+
+        imapMonitorService.recordOutboundMessage({
+          receiptId: lead.receiptId,
+          from: process.env.SMTP_FROM || campaign.ownerEmail,
+          to: lead.contactEmail,
+          subject: lead.draftSubject,
+          body: bodyWithRef,
+          companyName: lead.companyName,
+          messageId: sent.messageId,
+          receivedAt: nowIso,
+        });
+
+        sentLeadIds.push(lead.id);
+      } catch (err: any) {
+        errors.push(`${lead.companyName}: ${err?.message || 'Send failed'}`);
+      }
+    }
+
+    if (
+      sentLeadIds.length > 0 &&
+      this.repository &&
+      campaign.userUid &&
+      campaign.userUid !== 'guest-user'
+    ) {
+      await this.repository
+        .deductSubmissionCredits(
+          campaign.userUid,
+          AgentType.BUSINESS_AGENT,
+          sentLeadIds.length,
+          undefined,
+          campaign.userUid,
+        )
+        .catch(() => undefined);
+    }
+
+    businessGrowthStore.recomputeCampaignStats(campaignId);
+    return { sentCount: sentLeadIds.length, sentLeadIds, errors };
+  }
+
+  public async skipLead(campaignId: string, leadId: string): Promise<BusinessGrowthLead> {
+    await businessGrowthStore.ensureFresh();
+    const lead = businessGrowthStore.getLead(leadId);
+    if (!lead || lead.campaignId !== campaignId) throw new Error('Lead not found');
+    lead.status = 'SKIPPED';
+    lead.nextFollowUpAt = undefined;
+    businessGrowthStore.saveLead(lead);
+    businessGrowthStore.recomputeCampaignStats(campaignId);
+    return lead;
+  }
+
+  public async runFollowUpSweep(
+    campaignId: string,
+    nowMs = Date.now(),
+  ): Promise<{ followUpsSent: number; leadIds: string[] }> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaign(campaignId);
+    if (!campaign || !campaign.outreachKit) return { followUpsSent: 0, leadIds: [] };
+
+    const seq = campaign.outreachKit.emailSequence;
+    const leads = businessGrowthStore.listLeads(campaignId);
+    const eligible = leads.filter(
+      (l) =>
+        (l.status === 'SENT' || l.status === 'FOLLOWED_UP') &&
+        l.sequenceStepSent >= 1 &&
+        l.sequenceStepSent < 3 &&
+        l.nextFollowUpAt &&
+        Date.parse(l.nextFollowUpAt) <= nowMs,
+    );
+
+    const sentIds: string[] = [];
+    for (const lead of eligible) {
+      const nextStep = (lead.sequenceStepSent + 1) as 2 | 3;
+      const tpl = seq[nextStep - 1];
+      if (!tpl) continue;
+
+      const effectiveLink =
+        this.getEffectiveMeetingLink(campaign) || 'reply directly to schedule';
+      const vars = {
+        leadCompany: lead.companyName,
+        leadName: lead.contactName || 'there',
+        senderName: campaign.ownerName,
+        companyName: campaign.companyName,
+        bookingLink: effectiveLink,
+        meetingLink: effectiveLink,
+      };
+      const subject = renderTemplate(tpl.subject, vars);
+      const bodyText = `${renderTemplate(tpl.body, vars).trim()}\n\n---\nReply STOP to opt out · Ref: ${lead.receiptId}`;
+
+      try {
+        const sent = await this.dispatchEmail({
+          to: lead.contactEmail,
+          subject,
+          bodyText,
+          campaign,
+          lead,
+        });
+        const nowIso = new Date(nowMs).toISOString();
+        lead.sequenceStepSent = nextStep;
+        lead.status = 'FOLLOWED_UP';
+        lead.lastSentAt = nowIso;
+        lead.nextFollowUpAt =
+          nextStep < 3
+            ? new Date(nowMs + 4 * 24 * 60 * 60 * 1000).toISOString()
+            : undefined;
+        lead.thread.push({
+          id: `fu-${crypto.randomUUID().slice(0, 8)}`,
+          direction: 'OUTBOUND',
+          from: process.env.SMTP_FROM || campaign.ownerEmail,
+          to: lead.contactEmail,
+          subject,
+          body: bodyText,
+          createdAt: nowIso,
+          externalMessageId: sent.messageId,
+        });
+        businessGrowthStore.saveLead(lead);
+        sentIds.push(lead.id);
+      } catch (err) {
+        logger.warn({ err, leadId: lead.id }, 'Follow-up send failed');
+      }
+    }
+
+    businessGrowthStore.recomputeCampaignStats(campaignId);
+    return { followUpsSent: sentIds.length, leadIds: sentIds };
+  }
+
+  public async pollInboxAndAutoReply(campaignId: string): Promise<{
+    repliesProcessed: number;
+    autoRepliedCount: number;
+    draftedReplyCount: number;
+    optedOutCount: number;
+    imapConnected: boolean;
+    imapError?: string;
+  }> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaign(campaignId);
+    if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
+
+    const deliveryConfig = await getEmailDeliveryConfig();
+    const isLiveSend =
+      deliveryConfig.mode === 'LIVE' && deliveryConfig.isGrowMyBusinessLive === true;
+    const sharedTestEmail = (
+      deliveryConfig.testRecipientEmail ||
+      process.env.TEST_RECIPIENT_EMAIL ||
+      'info@empiredigitals.org'
+    ).toLowerCase();
+
+    const leads = businessGrowthStore.listLeads(campaignId).filter((l) => l.sequenceStepSent >= 1);
+    const lookupTargets: SubmissionLookupTarget[] = leads.map((l) => ({
+      receiptId: l.receiptId,
+      targetName: l.companyName,
+      contactEmail: l.contactEmail,
+      deliveredToEmail: isLiveSend ? l.contactEmail : sharedTestEmail,
+      portalUrl: l.websiteUrl,
+      agentType: 'BUSINESS_AGENT',
+      messageIds: l.thread
+        .filter((t) => t.direction === 'OUTBOUND' && t.externalMessageId)
+        .map((t) => t.externalMessageId!),
+    }));
+
+    let inboundMessages: SubmissionThreadMessage[] = [];
+    let imapConnected = true;
+    let imapError: string | undefined;
+    if (this.testHooks.pollImap) {
+      inboundMessages = await this.testHooks.pollImap(lookupTargets);
+    } else {
+      const imapRes = await imapMonitorService.fetchRepliesAndInterviews({
+        submissions: lookupTargets,
+        lookbackDays: 14,
+        limit: 40,
+      });
+      inboundMessages = imapRes.replies || [];
+      imapConnected = imapRes.imapConnected;
+      imapError = imapRes.error;
+    }
+
+    let repliesProcessed = 0;
+    let autoRepliedCount = 0;
+    let draftedReplyCount = 0;
+    let optedOutCount = 0;
+
+    for (const msg of inboundMessages) {
+      if (msg.direction !== 'INBOUND') continue;
+      const fromEmailMatch = msg.from.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+      const fromEmail = fromEmailMatch?.[0]?.toLowerCase() || '';
+      const fromDomain = fromEmail.split('@')[1] || '';
+      const isFromSharedTestInbox = Boolean(fromEmail && fromEmail === sharedTestEmail);
+
+      const matchedLead =
+        leads.find((l) => msg.receiptId && l.receiptId === msg.receiptId.toUpperCase()) ||
+        (!isFromSharedTestInbox
+          ? leads.find(
+              (l) =>
+                (fromEmail && l.contactEmail.toLowerCase() === fromEmail) ||
+                (fromDomain && normalizeDomain(l.websiteUrl) === fromDomain),
+            )
+          : undefined);
+      if (!matchedLead) continue;
+
+      const msgDedupeKey = msg.messageId || `${msg.subject}|${msg.receivedAt}`;
+      const alreadyRecorded = matchedLead.thread.some(
+        (t) =>
+          t.direction === 'INBOUND' &&
+          (t.externalMessageId === msgDedupeKey ||
+            `${t.subject}|${t.createdAt}` === msgDedupeKey),
+      );
+      if (alreadyRecorded) continue;
+
+      const intent = classifyLeadReplyIntent(msg.subject, msg.body);
+      matchedLead.thread.push({
+        id: `in-${crypto.randomUUID().slice(0, 8)}`,
+        direction: 'INBOUND',
+        from: msg.from,
+        to: msg.to,
+        subject: msg.subject,
+        body: msg.body,
+        createdAt: msg.receivedAt || new Date().toISOString(),
+        intent,
+        externalMessageId: msgDedupeKey,
+      });
+      matchedLead.nextFollowUpAt = undefined;
+      repliesProcessed += 1;
+
+      if (intent === 'BOUNCED') {
+        matchedLead.status = 'BOUNCED';
+        matchedLead.pendingReplyDraft = undefined;
+        businessGrowthStore.saveLead(matchedLead);
+        continue;
+      }
+
+      if (intent === 'OPT_OUT') {
+        matchedLead.status = 'OPTED_OUT';
+        matchedLead.pendingReplyDraft = undefined;
+        optedOutCount += 1;
+        businessGrowthStore.saveLead(matchedLead);
+        continue;
+      }
+
+      matchedLead.status = intent === 'MEETING_REQUEST' ? 'MEETING_BOOKED' : 'INTERESTED';
+      const replyDraft = await this.buildFaqGroundedReply(campaign, matchedLead, msg, intent);
+      const replySubject = /^re:/i.test(msg.subject) ? msg.subject : `Re: ${msg.subject}`;
+
+      if (campaign.autoReplyMode === 'AUTO_REPLY') {
+        try {
+          const sent = await this.dispatchEmail({
+            to: fromEmail || matchedLead.contactEmail,
+            subject: replySubject,
+            bodyText: replyDraft,
+            campaign,
+            lead: matchedLead,
+          });
+          matchedLead.thread.push({
+            id: `ar-${crypto.randomUUID().slice(0, 8)}`,
+            direction: 'OUTBOUND',
+            from: process.env.SMTP_FROM || campaign.ownerEmail,
+            to: fromEmail || matchedLead.contactEmail,
+            subject: replySubject,
+            body: replyDraft,
+            createdAt: new Date().toISOString(),
+            externalMessageId: sent.messageId,
+          });
+          matchedLead.pendingReplyDraft = undefined;
+          autoRepliedCount += 1;
+        } catch (err) {
+          logger.warn({ err, leadId: matchedLead.id }, 'Auto-reply email send failed; saving as draft');
+          matchedLead.pendingReplyDraft = {
+            subject: replySubject,
+            body: replyDraft,
+            intent,
+            generatedAt: new Date().toISOString(),
+          };
+          draftedReplyCount += 1;
+        }
+      } else {
+        matchedLead.pendingReplyDraft = {
+          subject: replySubject,
+          body: replyDraft,
+          intent,
+          generatedAt: new Date().toISOString(),
+        };
+        draftedReplyCount += 1;
+      }
+
+      businessGrowthStore.saveLead(matchedLead);
+    }
+
+    campaign.lastInboxPollAt = new Date().toISOString();
+    businessGrowthStore.saveCampaign(campaign);
+    businessGrowthStore.recomputeCampaignStats(campaignId);
+
+    return {
+      repliesProcessed,
+      autoRepliedCount,
+      draftedReplyCount,
+      optedOutCount,
+      imapConnected,
+      ...(imapError ? { imapError } : {}),
+    };
+  }
+
+  public async approveAndSendLeadReply(
+    campaignId: string,
+    leadId: string,
+    override?: { subject?: string; body?: string },
+  ): Promise<BusinessGrowthLead> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaign(campaignId);
+    const lead = businessGrowthStore.getLead(leadId);
+    if (!campaign || !lead || lead.campaignId !== campaignId) {
+      throw new Error('Campaign or lead not found');
+    }
+
+    const effectiveLink = this.getEffectiveMeetingLink(campaign);
+    const draft = lead.pendingReplyDraft;
+    const subject = override?.subject?.trim() || draft?.subject || `Re: ${lead.draftSubject}`;
+    const body =
+      override?.body?.trim() ||
+      draft?.body ||
+      `Hi ${lead.contactName || 'there'},\n\nThank you for your reply! ${effectiveLink ? `If you are ready to hear more, please click the meeting link below: ${effectiveLink}` : 'Please share two times this week that suit you for a quick call.'}\n\nBest regards,\n${campaign.ownerName}`;
+
+    const sent = await this.dispatchEmail({
+      to: lead.contactEmail,
+      subject,
+      bodyText: body,
+      campaign,
+      lead,
+    });
+
+    lead.thread.push({
+      id: `ap-${crypto.randomUUID().slice(0, 8)}`,
+      direction: 'OUTBOUND',
+      from: process.env.SMTP_FROM || campaign.ownerEmail,
+      to: lead.contactEmail,
+      subject,
+      body,
+      createdAt: new Date().toISOString(),
+      externalMessageId: sent.messageId,
+    });
+    lead.pendingReplyDraft = undefined;
+    businessGrowthStore.saveLead(lead);
+    businessGrowthStore.recomputeCampaignStats(campaignId);
+    return lead;
+  }
+
+  private async buildFaqGroundedReply(
+    campaign: BusinessGrowthCampaign,
+    lead: BusinessGrowthLead,
+    inbound: SubmissionThreadMessage,
+    intent: 'MEETING_REQUEST' | 'INTERESTED' | 'QUESTION',
+  ): Promise<string> {
+    const kit = campaign.outreachKit || this.buildFallbackOutreachKit(campaign);
+    const faqBlock = kit.faqRules
+      .map((f) => `- Q: ${f.question}\n  Approved Answer: ${f.approvedAnswer}`)
+      .join('\n');
+    const guardBlock = kit.doNotPromiseRules.map((r) => `- ${r}`).join('\n');
+
+    const effectiveLink = this.getEffectiveMeetingLink(campaign);
+    const aiPrompt = `Draft a concise, helpful B2B email reply on behalf of ${campaign.ownerName} at ${campaign.companyName} to ${lead.companyName}.
+INBOUND EMAIL:
+Subject: ${inbound.subject}
+Body: ${inbound.body.slice(0, 1500)}
+
+DETECTED INTENT: ${intent}
+MEETING / SALES ROOM LINK: ${effectiveLink || 'Reply to confirm calendar invite'}
+
+APPROVED FAQ ANSWERS (USE ONLY APPROVED FACTS):
+${faqBlock}
+
+STRICT DO-NOT-PROMISE RULES:
+${guardBlock}
+
+COMPANY KNOWLEDGE VAULT:
+${campaign.companyKnowledgeText.slice(0, 2000)}
+
+Return JSON ONLY:
+{"body": "plain text email reply (80-130 words, warm, professional, includes the meeting link if appropriate, no markdown fences)"}`;
+
+    const ai = await callOpenClawJson(
+      aiPrompt,
+      campaign.userUid || campaign.id,
+      'You are an AI B2B sales representative strictly grounded in approved company FAQs and guardrails. Output ONLY valid JSON {"body": "..."}.',
+      25000,
+    );
+
+    if (typeof ai?.body === 'string' && ai.body.trim().length > 20) {
+      return ai.body.trim();
+    }
+
+    const lowerBody = `${inbound.subject}\n${inbound.body}`.toLowerCase();
+    const matchedFaq = kit.faqRules.find((r) => {
+      const qWords = r.question
+        .toLowerCase()
+        .split(/\W+/)
+        .filter((w) => w.length >= 4);
+      return qWords.some((w) => lowerBody.includes(w));
+    });
+
+    const parts = [
+      `Hi ${lead.contactName || 'there'},`,
+      '',
+      `Thanks so much for getting back to us at ${campaign.companyName}!`,
+      matchedFaq
+        ? matchedFaq.approvedAnswer
+        : `We'd love to walk the ${lead.companyName} team through how we help ${campaign.targetCustomer}.`,
+      campaign.representativeTwinEnabled && campaign.salesRoomUrl
+        ? `If you are ready to hear more, please click the meeting link below to speak live with our AI representative: ${campaign.salesRoomUrl}`
+        : campaign.bookingLink
+          ? `You can grab a convenient 15-minute slot directly on our calendar here: ${campaign.bookingLink}`
+          : `Please let me know two times that suit you this week and I will send over a calendar invite.`,
+      '',
+      `Best regards,\n${campaign.ownerName}\n${campaign.companyName}`,
+    ];
+    return parts.join('\n');
+  }
+
+  public buildDailyWhatsAppReportText(campaign: BusinessGrowthCampaign): string {
+    const s = businessGrowthStore.recomputeCampaignStats(campaign.id);
+    const body = waCardSections([
+      `*End-of-Day Boss Report · ${campaign.companyName}*`,
+      waBorderedRows([
+        ['Status', `\`${campaign.status}\` · ${campaign.outreachMode === 'AUTO_SEND' ? 'Auto-Send' : 'Review Queue'}`],
+        ['Leads Found', `\`${s.leadsDiscovered}\` (${s.pendingReview} pending approval)`],
+        ['Emails Sent', `\`${s.emailsSent}\` initial · \`${s.followUpsSent}\` follow-ups`],
+        ['Replies', `\`${s.repliesReceived}\` total · \`${s.interestedLeads}\` interested`],
+        ['Meetings Booked', `\`${s.meetingsBooked}\``],
+      ]),
+      waCallout(
+        s.pendingReview > 0
+          ? `${s.pendingReview} new matched B2B lead(s) are waiting in your Grow My Business queue.`
+          : 'All discovered leads have been processed cleanly with strict FAQ guardrails.',
+      ),
+    ]);
+    return body;
+  }
+
+  public async sendDailyWhatsAppReport(
+    campaignId: string,
+  ): Promise<{ sent: boolean; reportText: string }> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaign(campaignId);
+    if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
+
+    const reportText = this.buildDailyWhatsAppReportText(campaign);
+    let sent = false;
+
+    if (campaign.ownerWhatsApp) {
+      if (this.testHooks.sendWhatsApp) {
+        await this.testHooks.sendWhatsApp(campaign.ownerWhatsApp, reportText);
+        sent = true;
+      } else if (this.whatsappService) {
+        await this.whatsappService.sendText(campaign.ownerWhatsApp, reportText);
+        sent = true;
+      }
+    }
+
+    campaign.lastReportDate = todayYmd();
+    businessGrowthStore.saveCampaign(campaign);
+    return { sent, reportText };
+  }
+
+  // ==================== PUBLIC AI TWIN SALES ROOM ====================
+
+  public async getPublicSalesRoom(slug: string) {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaignBySalesRoomSlug(slug);
+    if (!campaign) return null;
+    this.ensureSalesRoomUrls(campaign);
+    const kit = campaign.outreachKit || this.buildFallbackOutreachKit(campaign);
+
+    return {
+      id: campaign.id,
+      salesRoomSlug: campaign.salesRoomSlug,
+      salesRoomUrl: campaign.salesRoomUrl,
+      companyName: campaign.companyName,
+      ownerName: campaign.ownerName,
+      websiteUrl: campaign.websiteUrl,
+      bookingLink: campaign.bookingLink,
+      targetCustomer: campaign.targetCustomer,
+      targetRegion: campaign.targetRegion,
+      representativeTwinEnabled: Boolean(campaign.representativeTwinEnabled),
+      representativeFaceId: campaign.representativeFaceId,
+      representativeFaceName: campaign.representativeFaceName || campaign.ownerName,
+      representativeFaceThumbnailUrl: campaign.representativeFaceThumbnailUrl,
+      representativeVoiceId: campaign.representativeVoiceId,
+      representativeVoiceName: campaign.representativeVoiceName,
+      representativeMaxMinutesPerCall: campaign.representativeMaxMinutesPerCall || 5,
+      outreachKit: {
+        headline: kit.headline,
+        valueProposition: kit.valueProposition,
+        services: kit.services,
+        proofPoints: kit.proofPoints,
+        pricingSummary: kit.pricingSummary,
+        faqRules: kit.faqRules,
+        brochurePdf: kit.brochurePdf
+          ? {
+              fileName: kit.brochurePdf.fileName,
+              downloadUrl: kit.brochurePdf.downloadUrl,
+              fileSizeBytes: kit.brochurePdf.fileSizeBytes,
+              estimatedPages: kit.brochurePdf.estimatedPages,
+              docLabel: kit.brochurePdf.docLabel,
+            }
+          : undefined,
+      },
+    };
+  }
+
+  public async answerSalesRoomQuestion(
+    slug: string,
+    params: {
+      question: string;
+      visitorName?: string;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    },
+  ): Promise<{ ok: boolean; status?: number; error?: string; answer?: string; suggestedActions?: string[] }> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaignBySalesRoomSlug(slug);
+    if (!campaign) {
+      return { ok: false, status: 404, error: 'Sales Room not found.' };
+    }
+    this.ensureSalesRoomUrls(campaign);
+    const kit = campaign.outreachKit || this.buildFallbackOutreachKit(campaign);
+    const repName = campaign.representativeFaceName || campaign.ownerName;
+
+    const historyBlock = (params.history || [])
+      .slice(-6)
+      .map((m) => `${m.role === 'user' ? 'Prospect' : repName}: ${m.content.slice(0, 400)}`)
+      .join('\n');
+
+    const faqBlock = kit.faqRules
+      .map((r) => `- Q: ${r.question}\n  A: ${r.approvedAnswer}`)
+      .join('\n');
+    const guardBlock = kit.doNotPromiseRules.map((r) => `- ${r}`).join('\n');
+
+    const aiPrompt = `You are ${repName}, the official AI Sales Representative for ${campaign.companyName}, speaking live inside the ${campaign.companyName} Nexora AI Sales Room with ${params.visitorName || 'a prospective client'}.
+Your mission is to clearly explain, pitch, and sell ${campaign.companyName}'s solution using ONLY verified facts below.
+
+HEADLINE: ${kit.headline}
+VALUE PROPOSITION: ${kit.valueProposition}
+SERVICES: ${kit.services.join('; ')}
+PROOF POINTS: ${kit.proofPoints.join('; ')}
+PRICING SUMMARY: ${kit.pricingSummary || 'Custom scoped packages'}
+TARGET CUSTOMER: ${campaign.targetCustomer}${campaign.targetRegion ? ` (${campaign.targetRegion})` : ''}
+
+APPROVED FAQ ANSWERS:
+${faqBlock}
+
+STRICT DO-NOT-PROMISE GUARDRAILS:
+${guardBlock}
+
+COMPANY KNOWLEDGE VAULT:
+${campaign.companyKnowledgeText.slice(0, 3500)}
+
+${historyBlock ? `RECENT CONVERSATION:\n${historyBlock}\n` : ''}
+PROSPECT QUESTION: ${params.question}
+
+Return JSON ONLY:
+{
+  "answer": "Warm, persuasive, accurate 3-5 sentence sales response grounded strictly in the verified company info above, ending cleanly with a next step if appropriate.",
+  "suggestedActions": ["short follow-up question 1", "short follow-up question 2"]
+}`;
+
+    const ai = await callOpenClawJson(
+      aiPrompt,
+      campaign.userUid || campaign.id,
+      `You are ${repName}, a consultative AI sales representative for ${campaign.companyName}. Output ONLY valid JSON {"answer": "...", "suggestedActions": [...]}. Never invent unapproved discounts or false guarantees.`,
+      25000,
+    );
+
+    if (typeof ai?.answer === 'string' && ai.answer.trim().length > 15) {
+      return {
+        ok: true,
+        answer: ai.answer.trim(),
+        suggestedActions: Array.isArray(ai.suggestedActions)
+          ? ai.suggestedActions.map(String).filter(Boolean).slice(0, 3)
+          : undefined,
+      };
+    }
+
+    // Deterministic FAQ + Knowledge Vault fallback (used offline or in tests)
+    const lowerQ = params.question.toLowerCase();
+    const matchedFaq = kit.faqRules.find((r) => {
+      const words = r.question
+        .toLowerCase()
+        .split(/\W+/)
+        .filter((w) => w.length >= 4);
+      return words.some((w) => lowerQ.includes(w));
+    });
+
+    const parts: string[] = [];
+    if (matchedFaq) {
+      parts.push(matchedFaq.approvedAnswer);
+    } else if (/price|cost|pricing|how much|rate|package/i.test(lowerQ)) {
+      parts.push(kit.pricingSummary || `We offer flexible engagement packages tailored for ${campaign.targetCustomer}.`);
+    } else if (/start|onboard|timeline|long|when/i.test(lowerQ)) {
+      parts.push(`We can typically onboard ${campaign.targetCustomer} within 48–72 hours after a quick discovery call.`);
+    } else {
+      parts.push(`${campaign.companyName} specializes in helping ${campaign.targetCustomer}. ${kit.valueProposition}`);
+      if (kit.services.length > 0) {
+        parts.push(`Our core deliverables include ${kit.services.slice(0, 3).join(', ')}.`);
+      }
+    }
+
+    parts.push(
+      campaign.bookingLink
+        ? `If you'd like to move forward, you can request a tailored proposal right here or book directly at ${campaign.bookingLink}.`
+        : `Feel free to use the Request Proposal / Book Human Follow-Up form on this page so ${campaign.ownerName} can follow up with exact next steps.`,
+    );
+
+    return {
+      ok: true,
+      answer: parts.join(' '),
+      suggestedActions: [
+        'How does pricing work?',
+        'What deliverables are included?',
+        'How quickly can we get started?',
+      ],
+    };
+  }
+
+  public async startSalesRoomTwinCall(
+    slug: string,
+    params: { visitorName?: string },
+  ): Promise<{
+    ok: boolean;
+    status?: number;
+    error?: string;
+    conversationId?: string;
+    conversationUrl?: string;
+    replicaId?: string;
+    replicaName?: string;
+    maxDurationSeconds?: number;
+  }> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaignBySalesRoomSlug(slug);
+    if (!campaign) {
+      return { ok: false, status: 404, error: 'Sales Room not found.' };
+    }
+    this.ensureSalesRoomUrls(campaign);
+
+    if (!campaign.representativeTwinEnabled) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Live Video AI Representative is not enabled for this Sales Room yet.',
+      };
+    }
+
+    const tavusKey = (process.env.TAVUS_API_KEY || '').trim();
+    if (!tavusKey) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'Live video avatars require TAVUS_API_KEY to be configured on the server.',
+      };
+    }
+
+    const replicaId = (campaign.representativeFaceId || 'r7473bbefa5d').trim();
+    const replicaName = (campaign.representativeFaceName || campaign.ownerName || 'AI Representative').trim();
+    const viewerLabel = (params.visitorName || 'Valued Guest').trim();
+    const maxMinutes = Math.max(
+      1,
+      Math.min(30, Math.round(campaign.representativeMaxMinutesPerCall || 5)),
+    );
+    const maxDurationSeconds = maxMinutes * 60;
+    const kit = campaign.outreachKit || this.buildFallbackOutreachKit(campaign);
+
+    const systemPrompt = [
+      `You are ${replicaName}, the official photorealistic AI Sales Representative for ${campaign.companyName}.`,
+      `You are speaking live face-to-face with ${viewerLabel} inside the ${campaign.companyName} Live Sales Room.`,
+      `COMPANY VALUE PROPOSITION: ${kit.headline}. ${kit.valueProposition}`,
+      `CORE SERVICES: ${kit.services.join('; ')}`,
+      `PROOF POINTS: ${kit.proofPoints.join('; ')}`,
+      kit.pricingSummary ? `PRICING MODEL: ${kit.pricingSummary}` : '',
+      `COMPANY KNOWLEDGE BASE:\n${campaign.companyKnowledgeText.slice(0, 2600)}`,
+      `APPROVED FAQS:\n${kit.faqRules.map((f) => `- ${f.question}: ${f.approvedAnswer}`).join('\n')}`,
+      `STRICT DO-NOT-PROMISE RULES:\n${kit.doNotPromiseRules.join('\n')}`,
+      `\nSALES CALL RULES:`,
+      `- Sound warm, confident, consultative, and persuasive in 2-4 natural spoken sentences per turn. Never read markdown symbols aloud.`,
+      `- Clearly explain and sell ${campaign.companyName}'s offering, qualify the prospect's needs, and answer questions accurately from the facts above.`,
+      `- Never invent unapproved discounts or guarantees. For custom quotes, invite them to submit their details in the Request Proposal form right beside the video or confirm a follow-up with ${campaign.ownerName}.`,
+      `- SMART CALL WRAP-UP: This session has a strict ${maxMinutes}-minute cap. Whenever the prospect says goodbye, says they have no more questions, or is ready to wrap up, thank them warmly in one short sentence and finish by saying "Ending our session now." so the call closes automatically.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      const personaPayload: Record<string, any> = {
+        persona_name: `Sales Twin - ${campaign.companyName}`.slice(0, 80),
+        pipeline_mode: 'full',
+        system_prompt: systemPrompt.slice(0, 6000),
+        context: `Company: ${campaign.companyName}. Target customer: ${campaign.targetCustomer}. Prospect: ${viewerLabel}.`,
+        default_replica_id: replicaId,
+      };
+      if (campaign.representativeVoiceId) {
+        personaPayload.layers = {
+          tts: {
+            voice_id: campaign.representativeVoiceId,
+          },
+        };
+      }
+
+      const personaRes = await fetch('https://tavusapi.com/v2/personas', {
+        method: 'POST',
+        headers: {
+          'x-api-key': tavusKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(personaPayload),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      let personaId: string | undefined;
+      if (personaRes.ok) {
+        const pJson = (await personaRes.json()) as { persona_id?: string };
+        personaId = pJson.persona_id;
+      }
+
+      const convPayload: Record<string, any> = {
+        replica_id: replicaId,
+        conversation_name: `Sales Room: ${campaign.companyName} — ${viewerLabel}`.slice(0, 100),
+        conversational_context: systemPrompt.slice(0, 4000),
+        custom_greeting: `Hi ${viewerLabel}! Welcome to ${campaign.companyName}. I'm ${replicaName}, your AI representative. Thank you for clicking through — I'd love to walk you through how we help ${campaign.targetCustomer} and answer any questions you have. What sparked your interest today?`,
+        properties: {
+          max_call_duration: maxDurationSeconds,
+          participant_left_timeout: 15,
+          participant_absent_timeout: 45,
+        },
+      };
+      if (personaId) {
+        convPayload.persona_id = personaId;
+      }
+
+      const convRes = await fetch('https://tavusapi.com/v2/conversations', {
+        method: 'POST',
+        headers: {
+          'x-api-key': tavusKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(convPayload),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      if (!convRes.ok) {
+        const errText = await convRes.text().catch(() => '');
+        return {
+          ok: false,
+          status: 502,
+          error: `Could not launch live AI Representative video call (${convRes.status}): ${errText.slice(0, 180)}`,
+        };
+      }
+
+      const convJson = (await convRes.json()) as {
+        conversation_id?: string;
+        conversation_url?: string;
+      };
+
+      return {
+        ok: true,
+        conversationId: convJson.conversation_id,
+        conversationUrl: convJson.conversation_url,
+        replicaId,
+        replicaName,
+        maxDurationSeconds,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        status: 502,
+        error: err?.message || 'Failed to connect live AI Representative.',
+      };
+    }
+  }
+
+  public async endSalesRoomTwinCall(conversationId: string): Promise<void> {
+    const tavusKey = (process.env.TAVUS_API_KEY || '').trim();
+    if (!tavusKey || !conversationId) return;
+    try {
+      await fetch(`https://tavusapi.com/v2/conversations/${encodeURIComponent(conversationId)}/end`, {
+        method: 'POST',
+        headers: { 'x-api-key': tavusKey },
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  public async bookSalesRoomCallback(
+    slug: string,
+    params: {
+      name: string;
+      email: string;
+      company?: string;
+      phone?: string;
+      notes?: string;
+    },
+  ): Promise<{ ok: boolean; status?: number; error?: string; lead?: BusinessGrowthLead }> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaignBySalesRoomSlug(slug);
+    if (!campaign) {
+      return { ok: false, status: 404, error: 'Sales Room not found.' };
+    }
+    this.ensureSalesRoomUrls(campaign);
+
+    const email = params.email.trim().toLowerCase();
+    const existingLeads = businessGrowthStore.listLeads(campaign.id);
+    let lead = existingLeads.find((l) => l.contactEmail.toLowerCase() === email);
+    const nowIso = new Date().toISOString();
+    const noteBody = [
+      `Sales Room follow-up requested by ${params.name.trim()}${params.company ? ` (${params.company.trim()})` : ''}.`,
+      params.phone ? `Phone: ${params.phone.trim()}` : '',
+      params.notes ? `Notes: ${params.notes.trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    if (lead) {
+      lead.status = 'MEETING_BOOKED';
+      lead.contactName = lead.contactName || params.name.trim();
+      if (params.phone?.trim()) lead.phone = params.phone.trim();
+      lead.nextFollowUpAt = undefined;
+      lead.thread.push({
+        id: `sr-${crypto.randomUUID().slice(0, 8)}`,
+        direction: 'INBOUND',
+        from: `${params.name.trim()} <${email}>`,
+        to: campaign.ownerEmail,
+        subject: `Live Sales Room Callback Request — ${params.company || params.name}`,
+        body: noteBody,
+        createdAt: nowIso,
+        intent: 'MEETING_REQUEST',
+      });
+      businessGrowthStore.saveLead(lead);
+    } else {
+      lead = {
+        id: `lead-${crypto.randomUUID().slice(0, 10)}`,
+        campaignId: campaign.id,
+        userUid: campaign.userUid,
+        receiptId: businessGrowthStore.newReceiptId(),
+        companyName: params.company?.trim() || `${params.name.trim()}`,
+        contactEmail: email,
+        contactName: params.name.trim(),
+        phone: params.phone?.trim() || undefined,
+        location: campaign.targetRegion,
+        source: 'ai_sales_room',
+        fitScore: 95,
+        fitReason: 'Booked live callback directly from AI Representative Sales Room',
+        status: 'MEETING_BOOKED',
+        sequenceStepSent: 0,
+        draftSubject: `Sales Room Follow-Up — ${campaign.companyName}`,
+        draftBody: noteBody,
+        thread: [
+          {
+            id: `sr-${crypto.randomUUID().slice(0, 8)}`,
+            direction: 'INBOUND',
+            from: `${params.name.trim()} <${email}>`,
+            to: campaign.ownerEmail,
+            subject: `Live Sales Room Callback Request — ${params.company || params.name}`,
+            body: noteBody,
+            createdAt: nowIso,
+            intent: 'MEETING_REQUEST',
+          },
+        ],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      businessGrowthStore.saveLead(lead);
+    }
+
+    businessGrowthStore.recomputeCampaignStats(campaign.id);
+
+    if (campaign.ownerWhatsApp) {
+      const alertText = `*New Sales Room Booking · ${campaign.companyName}*\nProspect: ${params.name.trim()}${params.company ? ` (${params.company.trim()})` : ''}\nEmail: ${email}${params.phone ? `\nPhone: ${params.phone.trim()}` : ''}${params.notes ? `\nNotes: ${params.notes.trim()}` : ''}`;
+      if (this.testHooks.sendWhatsApp) {
+        await this.testHooks.sendWhatsApp(campaign.ownerWhatsApp, alertText).catch(() => undefined);
+      } else if (this.whatsappService) {
+        await this.whatsappService.sendText(campaign.ownerWhatsApp, alertText).catch(() => undefined);
+      }
+    }
+
+    return { ok: true, lead };
+  }
+}
+
+export const businessGrowthService = new BusinessGrowthService();

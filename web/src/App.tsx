@@ -22,9 +22,11 @@ import { PdfViewer } from './components/PdfViewer';
 import { AssignmentsView } from './components/AssignmentsView';
 import { InterviewsView, type EmailInterviewItem } from './components/InterviewsView';
 import { MeetingAgentChatView } from './components/MeetingAgentChatView';
+import { GrowBusinessView } from './components/GrowBusinessView';
 import { NotificationsBell } from './components/NotificationsBell';
 import { SupportingDocsModal, type SupportingDocItem } from './components/SupportingDocsModal';
 import { InvestmentCommitteeSimulator } from './components/InvestmentCommitteeSimulator';
+import { JobPrerequisiteForm } from './components/JobPrerequisiteForm';
 import {
   Plus,
   Briefcase,
@@ -223,17 +225,21 @@ export const App: React.FC = () => {
   );
   const [showTasksDrawer, setShowTasksDrawer] = useState(false);
   const [showPlusMenu, setShowPlusMenu] = useState(false);
-  const [activeMainView, setActiveMainView] = useState<'chat' | 'assignments' | 'interviews' | 'autopilot' | 'meeting-agent'>(() => {
+  const [activeMainView, setActiveMainView] = useState<'chat' | 'assignments' | 'interviews' | 'autopilot' | 'meeting-agent' | 'grow-business'>(() => {
     if (typeof window !== 'undefined') {
       const p = window.location.pathname || '';
       const q = new URLSearchParams(window.location.search).get('agent');
       if (p.startsWith('/hire-agent') || q === 'MEETING_AGENT') {
         return 'meeting-agent';
       }
+      if (p.startsWith('/grow-business') || q === 'GROW_BUSINESS') {
+        return 'grow-business';
+      }
     }
     return 'chat';
   });
   const [previousTasksExpanded, setPreviousTasksExpanded] = useState(true);
+  const [businessNavExpanded, setBusinessNavExpanded] = useState(false);
   const [autopilotSubmissions, setAutopilotSubmissions] = useState<Array<{
     id: string;
     receiptId: string;
@@ -277,6 +283,7 @@ export const App: React.FC = () => {
     hireAgentHourlyRateUsd?: number;
     tavusHourlyRateUsd?: number;
     jobAgentPerSubmissionUsd?: number;
+    businessAgentPerSubmissionUsd?: number;
   }>({});
 
   useEffect(() => {
@@ -288,6 +295,7 @@ export const App: React.FC = () => {
             hireAgentHourlyRateUsd: json.data.hireAgentHourlyRateUsd,
             tavusHourlyRateUsd: json.data.tavusHourlyRateUsd,
             jobAgentPerSubmissionUsd: json.data.jobAgentPerSubmissionUsd,
+            businessAgentPerSubmissionUsd: json.data.businessAgentPerSubmissionUsd,
           });
         }
       })
@@ -720,6 +728,65 @@ export const App: React.FC = () => {
         }
       }
 
+      // If arriving from /vacancies AI Submit, hydrate the selected vacancy & JOB_AGENT prerequisites
+      try {
+        const rawPendingSubmit = sessionStorage.getItem('nexora_manual_job_submit');
+        if (rawPendingSubmit) {
+          sessionStorage.removeItem('nexora_manual_job_submit');
+          const pending = JSON.parse(rawPendingSubmit);
+          if (pending?.candidateName) setCandidateName(String(pending.candidateName));
+          if (pending?.candidateEmail) setCandidateEmail(String(pending.candidateEmail));
+          if (pending?.candidatePhone) setCandidatePhone(String(pending.candidatePhone));
+          if (pending?.candidateLocation || pending?.location) {
+            setCandidateLocation(String(pending.candidateLocation || pending.location));
+          }
+          if (pending?.candidateRole || pending?.title) {
+            setCandidateRole(String(pending.candidateRole || pending.title));
+          }
+          if (pending?.candidatePortfolio) setCandidatePortfolio(String(pending.candidatePortfolio));
+          if (typeof pending?.submissionLimit === 'number' && pending.submissionLimit >= 1) {
+            setSubmissionLimit(Math.max(1, Math.min(25, Math.round(pending.submissionLimit))));
+          }
+          if (pending?.cvFileName) {
+            setUploadedCvFile((prev) => ({
+              name: String(pending.cvFileName),
+              size: Number(pending.cvFileSize || prev?.size || 0),
+              dataUrl: pending.cvFileDataUrl || prev?.dataUrl,
+            }));
+            setPrereqDocs((prev) => ({
+              ...prev,
+              cv: {
+                fileName: String(pending.cvFileName),
+                fileSize: Number(pending.cvFileSize || prev.cv?.fileSize || 0),
+                downloadUrl: pending.cvDownloadUrl || prev.cv?.downloadUrl,
+                draftRequested: false,
+              },
+            }));
+          } else if (pending?.draftCvRequested) {
+            setPrereqDocs((prev) => ({
+              ...prev,
+              cv: {
+                fileName: undefined,
+                fileSize: undefined,
+                draftRequested: true,
+              },
+            }));
+          }
+          const targetVacancyNote = pending?.title
+            ? `Target Vacancy from /vacancies: ${pending.title}${pending.company ? ` at ${pending.company}` : ''}${pending.location ? ` (${pending.location})` : ''}${pending.applyUrl ? ` — Apply URL: ${pending.applyUrl}` : ''}`
+            : '';
+          const combinedNotes = [targetVacancyNote, pending?.draftingNotes]
+            .filter(Boolean)
+            .join('\n\n');
+          if (combinedNotes) {
+            setPrereqFields((prev) => ({ ...prev, draftingNotes: combinedNotes }));
+          }
+          setActivePrereqTask('employment');
+        }
+      } catch {
+        // Ignore malformed nexora_manual_job_submit payload
+      }
+
       if (!authUser?.uid) {
         return;
       }
@@ -932,7 +999,7 @@ export const App: React.FC = () => {
           setImapReplies(json.data.replies || []);
           setOutboundThreadMsgs(json.data.outboundMessages || []);
           setInterviewAlerts(json.data.interviews || []);
-          setImapError(json.data.imapConnected ? null : json.data.error || 'Zoho IMAP unavailable');
+          setImapError(json.data.imapConnected ? null : json.data.error || 'Email inbox sync unavailable');
           if (typeof json.data.wallet?.balanceDollars === 'string') {
             setWalletBalanceDollars(json.data.wallet.balanceDollars);
           }
@@ -3831,52 +3898,187 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setActiveMainView('meeting-agent');
-              if (typeof window !== 'undefined' && window.innerWidth <= 900) {
-                setSidebarCollapsed(true);
-              }
-            }}
-            className={`sidebar-action-btn ${activeMainView === 'meeting-agent' ? 'bg-white/10 text-white' : ''}`}
+            onClick={() => setBusinessNavExpanded((prev) => !prev)}
+            className={`sidebar-action-btn ${
+              !businessNavExpanded &&
+              (activeMainView === 'meeting-agent' || activeMainView === 'grow-business')
+                ? 'bg-white/10 text-white'
+                : ''
+            }`}
             style={{ justifyContent: 'space-between' }}
+            title={businessNavExpanded ? 'Collapse Business tools' : 'Expand Business tools'}
           >
             <span className="flex items-center" style={{ gap: '10px' }}>
-              <Video className="w-4 h-4 text-violet-400" />
-              <span>Get an AI Agent</span>
+              <Building2 className="w-4 h-4 text-amber-400" />
+              <span>Business</span>
             </span>
-            <span
+            {businessNavExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            )}
+          </button>
+          {businessNavExpanded && (
+            <div
               style={{
-                fontSize: '10px',
-                fontWeight: 700,
-                padding: '1px 7px',
-                borderRadius: '999px',
-                background: 'rgba(139, 92, 246, 0.22)',
-                color: '#c4b5fd',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '2px',
+                paddingLeft: '6px',
+                marginLeft: '16px',
+                marginRight: '4px',
+                borderLeft: '1px solid rgba(148, 163, 184, 0.18)',
               }}
             >
-              {(() => {
-                const dbMeeting = agentCatalog.find((a) => a.agentType === 'MEETING_AGENT');
-                if (dbMeeting?.costPerSubmissionDollars) {
-                  return `$${Number(dbMeeting.costPerSubmissionDollars).toFixed(0)}/hr`;
-                }
-                return livePricing.hireAgentHourlyRateUsd !== undefined
-                  ? `$${livePricing.hireAgentHourlyRateUsd}/hr`
-                  : 'Live Rate';
-              })()}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (typeof window !== 'undefined') {
-                window.open('/projects', '_blank', 'noopener,noreferrer');
-              }
-            }}
-            className="sidebar-action-btn"
-          >
-            <Sparkles className="w-4 h-4 text-emerald-400" />
-            <span>Projects &amp; Backing Portal</span>
-          </button>
+              <button
+                type="button"
+                title="Get an AI Agent"
+                onClick={() => {
+                  setActiveMainView('meeting-agent');
+                  if (typeof window !== 'undefined' && window.innerWidth <= 900) {
+                    setSidebarCollapsed(true);
+                  }
+                }}
+                className={`sidebar-action-btn ${activeMainView === 'meeting-agent' ? 'bg-white/10 text-white' : ''}`}
+                style={{
+                  justifyContent: 'space-between',
+                  margin: '1px 4px',
+                  padding: '7px 8px',
+                  gap: '6px',
+                  fontSize: '12.5px',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    minWidth: 0,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <Video className="w-4 h-4 text-violet-400" style={{ flexShrink: 0 }} />
+                  <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    Get AI Agent
+                  </span>
+                </span>
+                <span
+                  style={{
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    padding: '1px 6px',
+                    borderRadius: '999px',
+                    background: 'rgba(139, 92, 246, 0.22)',
+                    color: '#c4b5fd',
+                    flexShrink: 0,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {(() => {
+                    const dbMeeting = agentCatalog.find((a) => a.agentType === 'MEETING_AGENT');
+                    if (dbMeeting?.costPerSubmissionDollars) {
+                      return `$${Number(dbMeeting.costPerSubmissionDollars).toFixed(0)}/hr`;
+                    }
+                    return livePricing.hireAgentHourlyRateUsd !== undefined
+                      ? `$${livePricing.hireAgentHourlyRateUsd}/hr`
+                      : 'Live Rate';
+                  })()}
+                </span>
+              </button>
+              <button
+                type="button"
+                title="Grow My Business"
+                onClick={() => {
+                  setActiveMainView('grow-business');
+                  if (typeof window !== 'undefined' && window.innerWidth <= 900) {
+                    setSidebarCollapsed(true);
+                  }
+                }}
+                className={`sidebar-action-btn ${activeMainView === 'grow-business' ? 'bg-white/10 text-white' : ''}`}
+                style={{
+                  justifyContent: 'space-between',
+                  margin: '1px 4px',
+                  padding: '7px 8px',
+                  gap: '6px',
+                  fontSize: '12.5px',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    minWidth: 0,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <TrendingUp className="w-4 h-4 text-emerald-400" style={{ flexShrink: 0 }} />
+                  <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    Grow Business
+                  </span>
+                </span>
+                <span
+                  style={{
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    padding: '1px 6px',
+                    borderRadius: '999px',
+                    background: 'rgba(16, 185, 129, 0.22)',
+                    color: '#6ee7b7',
+                    flexShrink: 0,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {(() => {
+                    const dbBiz = agentCatalog.find((a) => a.agentType === 'BUSINESS_AGENT');
+                    if (dbBiz?.costPerSubmissionDollars) {
+                      return `$${Number(dbBiz.costPerSubmissionDollars).toFixed(2)}/lead`;
+                    }
+                    return livePricing.businessAgentPerSubmissionUsd !== undefined
+                      ? `$${Number(livePricing.businessAgentPerSubmissionUsd).toFixed(2)}/lead`
+                      : 'B2B';
+                  })()}
+                </span>
+              </button>
+              <button
+                type="button"
+                title="Projects & Backing Portal"
+                onClick={() => {
+                  if (typeof window !== 'undefined') {
+                    window.open('/projects', '_blank', 'noopener,noreferrer');
+                  }
+                }}
+                className="sidebar-action-btn"
+                style={{
+                  margin: '1px 4px',
+                  padding: '7px 8px',
+                  gap: '6px',
+                  fontSize: '12.5px',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    minWidth: 0,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <Sparkles className="w-4 h-4 text-emerald-400" style={{ flexShrink: 0 }} />
+                  <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    Projects &amp; Backing
+                  </span>
+                </span>
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -3888,18 +4090,6 @@ export const App: React.FC = () => {
           >
             <Briefcase className="w-4 h-4 text-sky-400" />
             <span>Vacancies Portal</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (typeof window !== 'undefined') {
-                window.open('/company/dashboard', '_blank', 'noopener,noreferrer');
-              }
-            }}
-            className="sidebar-action-btn"
-          >
-            <Building2 className="w-4 h-4 text-amber-400" />
-            <span>Company Dashboard</span>
           </button>
           <button
             type="button"
@@ -4803,6 +4993,15 @@ export const App: React.FC = () => {
             onRequireAuth={() => setShowAuthModal(true)}
             onClose={() => setActiveMainView('chat')}
           />
+        ) : activeMainView === 'grow-business' ? (
+          <GrowBusinessView
+            userUid={currentUser?.uid || null}
+            userEmail={candidateEmail || currentUser?.email || ''}
+            userName={candidateName || currentUser?.displayName || ''}
+            apiFetch={apiFetch}
+            resolveApiUrl={resolveApiUrl}
+            onClose={() => setActiveMainView('chat')}
+          />
         ) : activeMainView === 'interviews' ? (
           <InterviewsView
             userUid={currentUser?.uid || 'guest-user'}
@@ -4836,18 +5035,19 @@ export const App: React.FC = () => {
                 <h1 className="hero-heading">Tell us what you want to accomplish.</h1>
                 <p className="hero-subheading">Your AI workforce can help you with:</p>
 
-                {/* Dynamic Grid of all 5 Specialist Agents from Firebase DB (`agents` collection) */}
+                {/* Dynamic Grid of all Specialist Agents from Firebase DB (`agents` collection) */}
                 <div className="tasks-grid">
                   {(agentCatalog.length > 0
                     ? agentCatalog.map((dbAgent) => {
                       const fallback = TASK_CHOICES.find((c) => c.agent === dbAgent.agentType || c.id === dbAgent.taskKey);
                       const isMeeting = dbAgent.agentType === 'MEETING_AGENT';
+                      const isGrowBusiness = dbAgent.agentType === 'BUSINESS_AGENT';
                       return {
                         ...(fallback || TASK_CHOICES[0]!),
                         id: dbAgent.taskKey || dbAgent.agentType,
                         title: dbAgent.name,
                         agent: dbAgent.agentType,
-                        icon: isMeeting ? Video : fallback?.icon || Briefcase,
+                        icon: isMeeting ? Video : isGrowBusiness ? TrendingUp : fallback?.icon || Briefcase,
                         costDollars: dbAgent.costPerSubmissionDollars,
                         billingUnit: dbAgent.billingUnit || (isMeeting ? 'per_hour' : 'per_submission'),
                       };
@@ -4860,6 +5060,7 @@ export const App: React.FC = () => {
                   ).map((choice) => {
                     const IconComponent = choice.icon;
                     const isMeeting = choice.agent === 'MEETING_AGENT';
+                    const isGrowBusiness = choice.agent === 'BUSINESS_AGENT';
                     const isHourly = choice.billingUnit === 'per_hour';
                     return (
                       <button
@@ -4867,6 +5068,8 @@ export const App: React.FC = () => {
                         onClick={() => {
                           if (isMeeting) {
                             setActiveMainView('meeting-agent');
+                          } else if (isGrowBusiness) {
+                            setActiveMainView('grow-business');
                           } else {
                             handleSelectTaskCard(choice);
                           }
@@ -4878,12 +5081,23 @@ export const App: React.FC = () => {
                                 borderColor: 'rgba(139, 92, 246, 0.38)',
                                 background: 'linear-gradient(145deg, rgba(139, 92, 246, 0.1) 0%, rgba(15, 23, 42, 0.72) 100%)',
                               }
-                            : undefined
+                            : isGrowBusiness
+                              ? {
+                                  borderColor: 'rgba(16, 185, 129, 0.38)',
+                                  background: 'linear-gradient(145deg, rgba(16, 185, 129, 0.1) 0%, rgba(15, 23, 42, 0.72) 100%)',
+                                }
+                              : undefined
                         }
                       >
                         <IconComponent
                           className="task-choice-icon"
-                          style={isMeeting ? { color: '#c4b5fd' } : undefined}
+                          style={
+                            isMeeting
+                              ? { color: '#c4b5fd' }
+                              : isGrowBusiness
+                                ? { color: '#6ee7b7' }
+                                : undefined
+                          }
                         />
                         <span className="task-choice-title">{choice.title}</span>
                         <span
@@ -4895,22 +5109,33 @@ export const App: React.FC = () => {
                             borderRadius: '999px',
                             background: isMeeting
                               ? 'rgba(139, 92, 246, 0.18)'
-                              : choice.agent === 'VISA_AGENT'
-                                ? 'rgba(245, 158, 11, 0.14)'
-                                : 'rgba(56, 189, 248, 0.12)',
+                              : isGrowBusiness
+                                ? 'rgba(16, 185, 129, 0.18)'
+                                : choice.agent === 'VISA_AGENT'
+                                  ? 'rgba(245, 158, 11, 0.14)'
+                                  : 'rgba(56, 189, 248, 0.12)',
                             color: isMeeting
                               ? '#ddd6fe'
-                              : choice.agent === 'VISA_AGENT'
-                                ? '#fcd34d'
-                                : '#7dd3fc',
+                              : isGrowBusiness
+                                ? '#6ee7b7'
+                                : choice.agent === 'VISA_AGENT'
+                                  ? '#fcd34d'
+                                  : '#7dd3fc',
                             border: isMeeting
                               ? '1px solid rgba(167, 139, 250, 0.38)'
-                              : choice.agent === 'VISA_AGENT'
-                                ? '1px solid rgba(245, 158, 11, 0.35)'
-                                : '1px solid rgba(56, 189, 248, 0.3)',
+                              : isGrowBusiness
+                                ? '1px solid rgba(52, 211, 153, 0.38)'
+                                : choice.agent === 'VISA_AGENT'
+                                  ? '1px solid rgba(245, 158, 11, 0.35)'
+                                  : '1px solid rgba(56, 189, 248, 0.3)',
                           }}
                         >
-                          ${choice.costDollars} {isHourly ? '/ hr • Meet, Zoom & Teams' : '/ submission'}
+                          ${choice.costDollars}{' '}
+                          {isHourly
+                            ? '/ hr • Meet, Zoom & Teams'
+                            : isGrowBusiness
+                              ? '/ lead'
+                              : '/ submission'}
                         </span>
                       </button>
                     );
@@ -5671,7 +5896,7 @@ export const App: React.FC = () => {
                 onClick={fetchSubmissionReplies}
                 disabled={isPollingReplies}
                 className="sidebar-icon-btn"
-                title="Refresh Zoho IMAP Replies"
+                title="Refresh Email Replies"
               >
                 <RefreshCw className={`w-4 h-4 ${isPollingReplies ? 'animate-spin text-cyan-400' : ''}`} />
               </button>
@@ -5698,7 +5923,7 @@ export const App: React.FC = () => {
                   lineHeight: 1.45,
                 }}
               >
-                <strong>Zoho IMAP Not Connected:</strong> {imapError}
+                <strong>Email Inbox Not Connected:</strong> {imapError}
               </div>
             )}
 
@@ -5936,6 +6161,54 @@ export const App: React.FC = () => {
                 {metaMap.subtitle}
               </p>
 
+              {activePrereqTask === 'employment' ? (
+                <JobPrerequisiteForm
+                  values={{
+                    fullName: candidateName,
+                    email: candidateEmail,
+                    phone: candidatePhone,
+                    location: candidateLocation,
+                    targetRole: candidateRole,
+                    portfolioUrl: candidatePortfolio,
+                    draftingNotes: prereqFields.draftingNotes,
+                  }}
+                  onChange={(patch) => {
+                    if (patch.fullName !== undefined) setCandidateName(patch.fullName);
+                    if (patch.email !== undefined) setCandidateEmail(patch.email);
+                    if (patch.phone !== undefined) setCandidatePhone(patch.phone);
+                    if (patch.location !== undefined) setCandidateLocation(patch.location);
+                    if (patch.targetRole !== undefined) setCandidateRole(patch.targetRole);
+                    if (patch.portfolioUrl !== undefined) setCandidatePortfolio(patch.portfolioUrl);
+                    if (patch.draftingNotes !== undefined) {
+                      setPrereqFields((prev) => ({ ...prev, draftingNotes: patch.draftingNotes! }));
+                    }
+                  }}
+                  cvDoc={prereqDocs.cv || { draftRequested: false }}
+                  onUploadCvFile={(file) => handlePrereqDocUpload('cv', file)}
+                  onToggleDraftCv={() => togglePrereqDocDraft('cv')}
+                  resolvePdfUrl={(doc) =>
+                    resolveApiUrl(
+                      doc.downloadUrl || `/api/v1/documents/download/${encodeURIComponent(doc.fileName || '')}`,
+                    )
+                  }
+                  attachmentsSlot={!pendingAssignmentPrereqId ? renderAttachmentSelector(false) : undefined}
+                  showSubmissionLimit={true}
+                  submissionLimit={submissionLimit}
+                  onSubmissionLimitChange={setSubmissionLimit}
+                  unitCostUsd={(() => {
+                    const match = agentCatalog.find((a) => a.taskKey === 'employment');
+                    return match ? match.costPerSubmissionCents / 100 : 0.25;
+                  })()}
+                  submitLabel={
+                    pendingAssignmentPrereqId ? 'Save Assignment Prerequisites' : 'Prepare for Review'
+                  }
+                  onSubmit={(e) => handleSubmitPrerequisites(e, false)}
+                  onInterviewMe={
+                    !pendingAssignmentPrereqId ? (e) => handleSubmitPrerequisites(e, true) : undefined
+                  }
+                  draftPlaceholder={metaMap.draftPlaceholder}
+                />
+              ) : (
               <form onSubmit={(e) => handleSubmitPrerequisites(e, false)} className="flex flex-col gap-3" style={{ marginTop: '12px' }}>
                 {/* Shared Personal / Contact Details */}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
@@ -6002,32 +6275,6 @@ export const App: React.FC = () => {
                 </div>
 
                 {/* Task-Specific Fields */}
-                {activePrereqTask === 'employment' && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-300 block mb-1">Target Job Role *</label>
-                      <input
-                        type="text"
-                        required
-                        value={candidateRole}
-                        onChange={(e) => setCandidateRole(e.target.value)}
-                        placeholder="e.g. Registered Nurse, Caregiver, Teacher, Electrician, Software Engineer"
-                        className="auth-input"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-semibold text-slate-300 block mb-1">LinkedIn / Portfolio (Optional)</label>
-                      <input
-                        type="url"
-                        value={candidatePortfolio}
-                        onChange={(e) => setCandidatePortfolio(e.target.value)}
-                        placeholder="https://linkedin.com/in/..."
-                        className="auth-input"
-                      />
-                    </div>
-                  </div>
-                )}
-
                 {activePrereqTask === 'relocate' && (
                   <div className="flex flex-col gap-3">
                     <div>
@@ -6344,7 +6591,6 @@ export const App: React.FC = () => {
                           const match = agentCatalog.find((a) => a.taskKey === activePrereqTask);
                           if (match) return match.costPerSubmissionCents / 100;
                           if (activePrereqTask === 'relocate') return 2;
-                          if (activePrereqTask === 'employment') return 0.25;
                           return 1;
                         })()
                       ).toFixed(2)}
@@ -6397,6 +6643,7 @@ export const App: React.FC = () => {
                   )}
                 </div>
               </form>
+              )}
             </div>
           </div>
         );

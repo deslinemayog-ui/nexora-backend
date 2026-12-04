@@ -5,6 +5,7 @@ import { AgentType } from '../src/database/types';
 import { documentGeneratorService } from '../src/tools/document-generator.service';
 import {
   classifyInterviewEmail,
+  isBusinessOutreachEmail,
   matchReplyToSubmission,
 } from '../src/tools/imap-monitor.service';
 
@@ -106,6 +107,39 @@ describe('Zoho IMAP Interview Classification & Submission Matching', () => {
       subs,
     );
     expect(byCompany?.receiptId).toBe('SUB-77CCDD22');
+  });
+
+  it('never classifies Grow My Business outreach replies as job interviews', () => {
+    expect(
+      isBusinessOutreachEmail({
+        receiptId: 'BIZ-A1B2C3D4',
+        subject: 'Re: Quick intro',
+        body: 'Sounds good',
+      }),
+    ).toBe(true);
+    expect(
+      isBusinessOutreachEmail({
+        subject: 'Re: Streamlining outreach for RPO',
+        body: 'Yes please schedule a call. See /sales-room/nexora-ai-123 and Reply STOP to opt out.',
+      }),
+    ).toBe(true);
+
+    const bizReplyWithReceipt = classifyInterviewEmail({
+      receiptId: 'BIZ-A1B2C3D4',
+      subject: 'Re: Quick question for RPO Recruitment — Nexora AI',
+      body: "Sounds great, let's schedule a call next week via Zoom to discuss!",
+      fromName: 'RPO Director',
+      fromAddress: 'director@rporecruitment.co.za',
+    });
+    expect(bizReplyWithReceipt.isInterview).toBe(false);
+
+    const bizReplyQuotedHtml = classifyInterviewEmail({
+      subject: 'Re: Quick question for RPO Recruitment — Nexora AI',
+      body: "Yes let's schedule a call.\n\nBUSINESS PARTNERSHIP & OUTREACH\nJoin Live AI Sales Meeting: https://nexora.ai/sales-room/nexora-1\nRef: BIZ-99887766",
+      fromName: 'RPO Director',
+      fromAddress: 'director@rporecruitment.co.za',
+    });
+    expect(bizReplyQuotedHtml.isInterview).toBe(false);
   });
 });
 

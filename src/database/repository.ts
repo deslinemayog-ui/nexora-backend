@@ -37,6 +37,7 @@ import {
 } from './types';
 import { assertTenantOwnership, PrismaService } from './prisma.service';
 import { NotFoundError, TenantIsolationError } from '../utils/errors';
+import { getLivePricingConfig } from '../tools/pricing.service';
 
 /**
  * Multi-tenant repository that persists to PostgreSQL via Prisma when connected,
@@ -1355,11 +1356,78 @@ export class NexoraRepository {
         sortOrder: 5,
         isActive: true,
       },
+      {
+        agentType: AgentType.BUSINESS_AGENT,
+        taskKey: 'grow-business',
+        name: 'Grow My Business',
+        description:
+          'Discover B2B leads daily, send 1-page brochure & pitch prospects live with your AI Twin',
+        openclawAgentId: 'business-agent',
+        allowedTools: ['lead_discovery', 'brochure_pdf', 'email_outreach', 'sales_room_twin'],
+        restrictedActions: [],
+        costPerSubmissionCents: 50,
+        sortOrder: 6,
+        isActive: true,
+      },
     ];
+  }
+
+  private firestoreAgentsSeeded = false;
+
+  private async ensureFirestoreAgentsSeeded(
+    seeds: Array<Omit<Agent, 'id' | 'createdAt' | 'updatedAt'>>,
+  ): Promise<void> {
+    if (this.firestoreAgentsSeeded || process.env.NODE_ENV === 'test' || process.env.VITEST) {
+      return;
+    }
+    this.firestoreAgentsSeeded = true;
+    try {
+      const projectId = process.env.FIREBASE_PROJECT_ID || 'nexora-d7346';
+      const apiKey = process.env.FIREBASE_API_KEY || 'AIzaSyBjRi92-GpP71HcBUUXknw3vPhX3lSh7dk';
+      const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
+      const listRes = await fetch(`${base}/agents?pageSize=50&key=${apiKey}`, {
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!listRes.ok) return;
+      const listJson = (await listRes.json()) as {
+        documents?: Array<{ name?: string; fields?: Record<string, any> }>;
+      };
+      const existingIds = new Set(
+        (listJson.documents || []).map((d) => (d.name || '').split('/').pop() || '').filter(Boolean),
+      );
+      const nowIso = new Date().toISOString();
+      for (const s of seeds) {
+        if (existingIds.has(s.agentType)) continue;
+        const billingUnit = s.agentType === AgentType.MEETING_AGENT ? 'per_hour' : 'per_submission';
+        await fetch(`${base}/agents/${encodeURIComponent(s.agentType)}?key=${apiKey}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fields: {
+              agentType: { stringValue: s.agentType },
+              taskKey: { stringValue: s.taskKey },
+              name: { stringValue: s.name },
+              description: { stringValue: s.description },
+              costPerSubmissionCents: { integerValue: String(s.costPerSubmissionCents) },
+              costPerSubmissionDollars: { stringValue: (s.costPerSubmissionCents / 100).toFixed(2) },
+              billingUnit: { stringValue: billingUnit },
+              sortOrder: { integerValue: String(s.sortOrder) },
+              isActive: { booleanValue: s.isActive },
+              createdAt: { timestampValue: nowIso },
+              updatedAt: { timestampValue: nowIso },
+            },
+          }),
+          signal: AbortSignal.timeout(4500),
+        }).catch(() => undefined);
+      }
+    } catch {
+      // non-fatal when offline
+    }
   }
 
   public async ensureDefaultAgentsSeeded(): Promise<void> {
     const seeds = this.getDefaultAgentsSeed();
+    void this.ensureFirestoreAgentsSeeded(seeds);
     if (!this.useInMemory) {
       for (const s of seeds) {
         await this.db.agent.upsert({
@@ -1405,10 +1473,26 @@ export class NexoraRepository {
   }
 
   public async getAgentCostPerSubmissionCents(agentType: AgentType): Promise<number> {
+    if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      try {
+        const live = await getLivePricingConfig();
+        if (live.source === 'firestore_agents') {
+          if (agentType === AgentType.JOB_AGENT) return live.jobAgentPerSubmissionCents;
+          if (agentType === AgentType.VISA_AGENT) return live.visaAgentPerSubmissionCents;
+          if (agentType === AgentType.INVESTOR_AGENT) return live.investorAgentPerSubmissionCents;
+          if (agentType === AgentType.EDUCATION_AGENT) return live.educationAgentPerSubmissionCents;
+          if (agentType === AgentType.BUSINESS_AGENT) return live.businessAgentPerSubmissionCents;
+          if (agentType === AgentType.MEETING_AGENT) return live.hireAgentHourlyRateCents;
+        }
+      } catch {
+        // fallback to repository catalog
+      }
+    }
     const agents = await this.listAgents();
     const found = agents.find((a) => a.agentType === agentType);
     if (found) return found.costPerSubmissionCents;
     if (agentType === AgentType.VISA_AGENT) return 200;
+    if (agentType === AgentType.BUSINESS_AGENT) return 50;
     if (agentType === AgentType.JOB_AGENT) return 25;
     return 100;
   }

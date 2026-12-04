@@ -4,10 +4,15 @@ import { logger } from '../utils/logger';
 export interface EmailDeliveryConfig {
   mode: 'TEST' | 'LIVE';
   testRecipientEmail: string;
+  isGrowMyBusinessLive: boolean;
   updatedAt: string;
 }
 
 let cachedEmailConfig: { config: EmailDeliveryConfig; fetchedAt: number } | null = null;
+
+export function resetEmailDeliveryConfigForTests(): void {
+  cachedEmailConfig = null;
+}
 
 export async function getEmailDeliveryConfig(forceRefresh = false): Promise<EmailDeliveryConfig> {
   const now = Date.now();
@@ -18,11 +23,12 @@ export async function getEmailDeliveryConfig(forceRefresh = false): Promise<Emai
   const fallback: EmailDeliveryConfig = {
     mode: process.env.EMAIL_DELIVERY_MODE === 'LIVE' ? 'LIVE' : 'TEST',
     testRecipientEmail: process.env.TEST_RECIPIENT_EMAIL || 'info@empiredigitals.org',
+    isGrowMyBusinessLive: process.env.GROW_MY_BUSINESS_LIVE === 'true',
     updatedAt: new Date().toISOString(),
   };
 
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
-    return fallback;
+    return cachedEmailConfig ? cachedEmailConfig.config : fallback;
   }
 
   try {
@@ -34,17 +40,32 @@ export async function getEmailDeliveryConfig(forceRefresh = false): Promise<Emai
       const json = (await res.json()) as { fields?: Record<string, any> };
       const modeVal = json.fields?.mode?.stringValue;
       const testEmailVal = json.fields?.testRecipientEmail?.stringValue;
+      const hasGrowLiveField = json.fields?.isGrowMyBusinessLive !== undefined;
+      const growLiveVal =
+        typeof json.fields?.isGrowMyBusinessLive?.booleanValue === 'boolean'
+          ? json.fields.isGrowMyBusinessLive.booleanValue
+          : json.fields?.isGrowMyBusinessLive?.stringValue === 'true'
+            ? true
+            : fallback.isGrowMyBusinessLive;
       const updatedVal = json.fields?.updatedAt?.stringValue;
       const cfg: EmailDeliveryConfig = {
         mode: modeVal === 'LIVE' ? 'LIVE' : 'TEST',
         testRecipientEmail: testEmailVal || fallback.testRecipientEmail,
+        isGrowMyBusinessLive: Boolean(growLiveVal),
         updatedAt: updatedVal || fallback.updatedAt,
       };
       cachedEmailConfig = { config: cfg, fetchedAt: now };
+      if (!hasGrowLiveField) {
+        await setEmailDeliveryConfig(cfg.mode, cfg.testRecipientEmail, cfg.isGrowMyBusinessLive);
+      }
       return cfg;
     }
     if (res.status === 404) {
-      await setEmailDeliveryConfig(fallback.mode, fallback.testRecipientEmail);
+      await setEmailDeliveryConfig(
+        fallback.mode,
+        fallback.testRecipientEmail,
+        fallback.isGrowMyBusinessLive,
+      );
       return fallback;
     }
   } catch {
@@ -56,11 +77,18 @@ export async function getEmailDeliveryConfig(forceRefresh = false): Promise<Emai
 export async function setEmailDeliveryConfig(
   mode: 'TEST' | 'LIVE',
   testRecipientEmail?: string,
+  isGrowMyBusinessLive?: boolean,
 ): Promise<EmailDeliveryConfig> {
   const cleanEmail = (testRecipientEmail || process.env.TEST_RECIPIENT_EMAIL || 'info@empiredigitals.org').trim();
+  const nextGrowLive =
+    typeof isGrowMyBusinessLive === 'boolean'
+      ? isGrowMyBusinessLive
+      : (cachedEmailConfig?.config.isGrowMyBusinessLive ??
+        (process.env.GROW_MY_BUSINESS_LIVE === 'true'));
   const cfg: EmailDeliveryConfig = {
     mode,
     testRecipientEmail: cleanEmail,
+    isGrowMyBusinessLive: nextGrowLive,
     updatedAt: new Date().toISOString(),
   };
   cachedEmailConfig = { config: cfg, fetchedAt: Date.now() };
@@ -77,6 +105,7 @@ export async function setEmailDeliveryConfig(
           fields: {
             mode: { stringValue: cfg.mode },
             testRecipientEmail: { stringValue: cfg.testRecipientEmail },
+            isGrowMyBusinessLive: { booleanValue: cfg.isGrowMyBusinessLive },
             updatedAt: { stringValue: cfg.updatedAt },
           },
         }),
@@ -190,6 +219,8 @@ export interface BehalfEmailPayload {
   attachments?: NodemailerSendMailOptions['attachments'];
   pitchRoomUrl?: string;
   pitchRoomWatermark?: string;
+  salesRoomUrl?: string;
+  salesRoomRepName?: string;
 }
 
 /**
@@ -242,12 +273,18 @@ export const buildApplicationEmailHtml = (
     )
     .join('');
 
+  const agentKey = (payload.agentType || payload.platformCategory || '').toUpperCase();
+  const isVisa = agentKey.includes('VISA') || agentKey.includes('RELOCAT') || agentKey.includes('IMMIGRAT');
+  const isEdu = agentKey.includes('EDUCATION') || agentKey.includes('SCHOLAR');
+  const isInvestor = agentKey.includes('INVEST');
+  const isBusiness = agentKey.includes('BUSINESS') || agentKey.includes('GROW');
+
   const docsHtml =
     payload.documentLinks && payload.documentLinks.length > 0
       ? `
       <div style="margin-top: 22px; border: 1px solid #cbd5e1; border-radius: 10px; overflow: hidden; background-color: #f8fafc;">
         <div style="padding: 10px 16px; background-color: #f1f5f9; border-bottom: 1px solid #e2e8f0; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.7px; color: #334155;">
-          Verified Applicant Documents (${payload.documentLinks.length})
+          ${isBusiness ? 'Attached Company Documents' : 'Verified Applicant Documents'} (${payload.documentLinks.length})
         </div>
         <div style="padding: 12px 16px; background-color: #ffffff;">
           ${payload.documentLinks
@@ -286,10 +323,24 @@ export const buildApplicationEmailHtml = (
       </div>`
       : '';
 
-  const agentKey = (payload.agentType || payload.platformCategory || '').toUpperCase();
-  const isVisa = agentKey.includes('VISA') || agentKey.includes('RELOCAT') || agentKey.includes('IMMIGRAT');
-  const isEdu = agentKey.includes('EDUCATION') || agentKey.includes('SCHOLAR');
-  const isInvestor = agentKey.includes('INVEST');
+  const salesRoomHtml =
+    payload.salesRoomUrl && /^https?:\/\//i.test(payload.salesRoomUrl)
+      ? `
+      <div style="margin-top: 22px; padding: 20px 22px; border-radius: 12px; background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 60%, #064e3b 100%); border: 1px solid #10b981; color: #ffffff;">
+        <div style="font-size: 10.5px; text-transform: uppercase; letter-spacing: 1.2px; color: #6ee7b7; font-weight: 800; margin-bottom: 6px;">
+          INTERACTIVE AI SALES ROOM &bull; LIVE REPRESENTATIVE
+        </div>
+        <div style="font-size: 16px; font-weight: 800; color: #ffffff; margin-bottom: 6px;">
+          Ready to Hear More? Speak Live with ${escapeHtml(payload.salesRoomRepName || payload.applicantName)}
+        </div>
+        <div style="font-size: 13px; color: #cbd5e1; line-height: 1.55; margin-bottom: 14px;">
+          Click below to join our live Nexora AI Sales Meeting Room where our AI representative will walk you through our offering, answer your questions live, and help schedule next steps.
+        </div>
+        <a href="${escapeHtml(payload.salesRoomUrl)}" style="display: inline-block; padding: 11px 20px; border-radius: 9px; background-color: #10b981; color: #022c22; font-weight: 800; font-size: 13.5px; text-decoration: none;">
+          Join Live AI Sales Meeting &rarr;
+        </a>
+      </div>`
+      : '';
 
   const headerBadge = isVisa
     ? 'VISA & RELOCATION SUBMISSION'
@@ -297,31 +348,54 @@ export const buildApplicationEmailHtml = (
       ? 'SCHOLARSHIP & ADMISSIONS SUBMISSION'
       : isInvestor
         ? 'INVESTMENT & DEAL SUBMISSION'
-        : 'APPLICATION SUBMISSION';
+        : isBusiness
+          ? 'BUSINESS PARTNERSHIP & OUTREACH'
+          : 'APPLICATION SUBMISSION';
+
+  const headerRoleLabel = isBusiness ? 'From' : 'Applicant';
+  const summaryHeading = isBusiness
+    ? 'Company Overview &amp; Outreach Summary'
+    : 'Applicant Profile &amp; Submission Summary';
+  const publicWebBase = (
+    process.env.PUBLIC_WEB_APP_URL ||
+    process.env.PUBLIC_WEB_URL ||
+    'https://nexoraai.empiredigitals.org'
+  ).replace(/\/+$/, '');
 
   const ctaContent = isVisa
     ? {
       title: 'Immigration or Relocation Agency?',
       desc: 'Join <strong>Nexora AI</strong> to receive pre-screened relocation applicants with verified passports, permits, police clearances &amp; eligibility checklists — 10% commission only on accepted cases.',
       btn: 'Create Free Immigration Agency Portal',
+      href: `${publicWebBase}/company/register`,
     }
     : isEdu
       ? {
         title: 'University or Scholarship Provider?',
         desc: 'Join <strong>Nexora AI</strong> to receive vetted student applicants with academic transcripts, statements of purpose &amp; verified credentials in one portal.',
         btn: 'Create Free Scholarship Portal',
+        href: `${publicWebBase}/company/register`,
       }
       : isInvestor
         ? {
           title: 'VC Fund, Angel Investor, or Accelerator?',
           desc: 'Join <strong>Nexora AI</strong> to receive curated founder deal flow with pitch decks, financial models, and due diligence checklists.',
           btn: 'Create Free Investor Portal',
+          href: `${publicWebBase}/company/register`,
         }
-        : {
-          title: 'Hiring or Recruiting Top Talent?',
-          desc: 'Join <strong>Nexora AI</strong> to receive AI-scored CVs (0–100%), verified candidate assessment transcripts, and schedule interviews in one click.',
-          btn: 'Create Free Company Portal',
-        };
+        : isBusiness
+          ? {
+            title: 'Want an Autonomous AI Sales &amp; Marketing Employee?',
+            desc: 'Use <strong>Nexora AI</strong> to discover verified B2B leads daily, send tailored 1-page brochures, auto-reply to inquiries, and pitch prospects live with your AI Twin.',
+            btn: 'Launch Grow My Business on Nexora AI',
+            href: `${publicWebBase}/app?agent=GROW_BUSINESS`,
+          }
+          : {
+            title: 'Hiring or Recruiting Top Talent?',
+            desc: 'Join <strong>Nexora AI</strong> to receive AI-scored CVs (0–100%), verified candidate assessment transcripts, and schedule interviews in one click.',
+            btn: 'Create Free Company Portal',
+            href: `${publicWebBase}/company/register`,
+          };
 
   return `
 <!DOCTYPE html>
@@ -342,7 +416,7 @@ export const buildApplicationEmailHtml = (
         ${escapeHtml(payload.platformName)}
       </h1>
       <p style="margin: 8px 0 0 0; font-size: 14px; color: #cbd5e1;">
-        Applicant: <strong style="color: #ffffff;">${escapeHtml(payload.applicantName)}</strong>
+        ${headerRoleLabel}: <strong style="color: #ffffff;">${escapeHtml(payload.applicantName)}</strong>
       </p>
     </div>
 
@@ -351,13 +425,15 @@ export const buildApplicationEmailHtml = (
 
       ${pitchRoomHtml}
 
+      ${salesRoomHtml}
+
       ${docsHtml}
 
       ${fieldsRowsHtml
       ? `
       <div style="margin-top: 22px; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; background-color: #f8fafc;">
         <div style="padding: 10px 16px; background-color: #f1f5f9; border-bottom: 1px solid #e2e8f0; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.7px; color: #334155;">
-          Applicant Profile &amp; Submission Summary
+          ${summaryHeading}
         </div>
         <table style="width: 100%; border-collapse: collapse; background-color: #ffffff;">
           <tbody>
@@ -374,7 +450,7 @@ export const buildApplicationEmailHtml = (
       <div style="margin-top: 10px; padding: 16px 20px; border-radius: 10px; background: linear-gradient(135deg, #eef2ff 0%, #e0e7ff 100%); border: 1px solid #c7d2fe; color: #1e293b;">
         <strong style="color: #3730a3; font-size: 13.5px;">${ctaContent.title}</strong><br/>
         <span style="display: inline-block; margin-top: 4px; line-height: 1.5;">${ctaContent.desc}</span><br/>
-        <a href="${escapeHtml(process.env.PUBLIC_WEB_URL || 'https://nexora.empirelabs.digital')}/company/register" style="display: inline-block; margin-top: 10px; padding: 9px 18px; border-radius: 8px; background-color: #4f46e5; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 12px;">${ctaContent.btn}</a>
+        <a href="${escapeHtml(ctaContent.href)}" style="display: inline-block; margin-top: 10px; padding: 9px 18px; border-radius: 8px; background-color: #4f46e5; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 12px;">${ctaContent.btn}</a>
       </div>
     </div>
   </div>

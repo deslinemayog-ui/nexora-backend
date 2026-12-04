@@ -1178,11 +1178,17 @@ export function registerPlatformRoutes(
   app.post('/api/v1/system/email-mode', async (request) => {
     const body = z
       .object({
-        mode: z.enum(['TEST', 'LIVE']),
+        mode: z.enum(['TEST', 'LIVE']).optional(),
         testRecipientEmail: z.string().email().optional(),
+        isGrowMyBusinessLive: z.boolean().optional(),
       })
-      .parse(request.body);
-    const cfg = await setEmailDeliveryConfig(body.mode, body.testRecipientEmail);
+      .parse(request.body ?? {});
+    const current = await getEmailDeliveryConfig(true);
+    const cfg = await setEmailDeliveryConfig(
+      body.mode ?? current.mode,
+      body.testRecipientEmail ?? current.testRecipientEmail,
+      body.isGrowMyBusinessLive ?? current.isGrowMyBusinessLive,
+    );
     return { ok: true, data: cfg };
   });
 

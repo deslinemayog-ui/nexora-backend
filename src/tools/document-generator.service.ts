@@ -141,6 +141,22 @@ export interface PitchDeckOptions {
   slides: PitchDeckSlide[];
 }
 
+export interface CompanyBrochureOptions {
+  companyName: string;
+  headline: string;
+  valueProposition: string;
+  services: string[];
+  proofPoints: string[];
+  pricingSummary?: string;
+  targetCustomer?: string;
+  location?: string;
+  websiteUrl?: string;
+  bookingLink?: string;
+  contactName?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+}
+
 export interface GeneratedDocumentResult {
   fileName: string;
   filePath: string;
@@ -2497,6 +2513,358 @@ export class DocumentGeneratorService {
         downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
         docKind: 'PITCH_DECK',
         docLabel: `${options.companyName} Pitch Deck (${totalSlides} Slides)`,
+        createdAt: new Date().toISOString(),
+      };
+    } finally {
+      if (browser) {
+        await browser.close().catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * Generates a crisp 1-page A4 Executive Company Brochure PDF for B2B outbound sales kits.
+   */
+  public async generateCompanyBrochurePdf(
+    options: CompanyBrochureOptions,
+  ): Promise<GeneratedDocumentResult> {
+    await fs.mkdir(this.docsDir, { recursive: true });
+
+    const safeCompany = options.companyName.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase() || 'company';
+    const fileName = `${safeCompany}_brochure_${Date.now()}.pdf`;
+    const filePath = path.join(this.docsDir, fileName);
+    const embeddedFontCss = getEmbeddedMontserratFontCss();
+
+    const servicesHtml = (options.services || [])
+      .filter(Boolean)
+      .slice(0, 6)
+      .map(
+        (svc, idx) => `
+          <div class="brochure-item">
+            <span class="brochure-num">0${idx + 1}</span>
+            <span>${this.escapeHtml(svc)}</span>
+          </div>`,
+      )
+      .join('');
+
+    const proofHtml = (options.proofPoints || [])
+      .filter(Boolean)
+      .slice(0, 5)
+      .map((pt) => `<li>${this.escapeHtml(pt)}</li>`)
+      .join('');
+
+    const contactParts = [
+      options.contactName,
+      options.contactEmail,
+      options.contactPhone,
+      options.websiteUrl,
+    ].filter((v): v is string => Boolean(v && v.trim()));
+
+    const htmlContent = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${this.escapeHtml(options.companyName)} — Company Overview</title>
+  <style>
+    ${embeddedFontCss}
+    @page { size: A4 portrait; margin: 11mm 12mm; }
+    * {
+      box-sizing: border-box;
+      font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      color: #0f172a;
+      background: #ffffff;
+      font-size: 9.8pt;
+      line-height: 1.48;
+    }
+    .sheet {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 266mm;
+      gap: 14px;
+    }
+    .hero {
+      background: linear-gradient(135deg, #0b132b 0%, #172554 100%);
+      color: #ffffff;
+      padding: 22px 24px;
+      border-radius: 14px;
+      position: relative;
+    }
+    .hero-kicker {
+      display: inline-block;
+      font-size: 8pt;
+      font-weight: 800;
+      letter-spacing: 1.4px;
+      text-transform: uppercase;
+      color: #38bdf8;
+      margin-bottom: 8px;
+    }
+    .hero-company {
+      margin: 0 0 6px 0;
+      font-size: 23pt;
+      font-weight: 900;
+      letter-spacing: -0.5px;
+      color: #ffffff;
+    }
+    .hero-headline {
+      margin: 0;
+      font-size: 11.5pt;
+      font-weight: 500;
+      color: #e2e8f0;
+      line-height: 1.4;
+    }
+    .hero-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .hero-tag {
+      font-size: 8.2pt;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.16);
+      border: 1px solid rgba(125, 211, 252, 0.35);
+      color: #bae6fd;
+    }
+    .card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 14px 18px;
+    }
+    .card-label {
+      font-size: 8.2pt;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: #2563eb;
+      margin: 0 0 6px 0;
+    }
+    .value-prop {
+      margin: 0;
+      font-size: 10pt;
+      color: #1e293b;
+      line-height: 1.55;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 12px;
+    }
+    .brochure-items {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .brochure-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 9.2pt;
+      font-weight: 600;
+      color: #0f172a;
+    }
+    .brochure-num {
+      font-size: 8.2pt;
+      font-weight: 800;
+      color: #2563eb;
+      background: #eff6ff;
+      padding: 2px 6px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+    .proof-list {
+      margin: 6px 0 0 0;
+      padding-left: 16px;
+      color: #1e293b;
+      font-size: 9.2pt;
+    }
+    .proof-list li {
+      margin-bottom: 7px;
+      line-height: 1.45;
+    }
+    .pricing-strip {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-left: 4px solid #2563eb;
+      border-radius: 10px;
+      padding: 12px 16px;
+    }
+    .cta-box {
+      background: linear-gradient(135deg, #064e3b 0%, #0f172a 100%);
+      color: #ffffff;
+      border-radius: 12px;
+      padding: 16px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+    }
+    .cta-title {
+      margin: 0 0 4px 0;
+      font-size: 11.5pt;
+      font-weight: 800;
+      color: #6ee7b7;
+    }
+    .cta-sub {
+      margin: 0;
+      font-size: 9pt;
+      color: #e2e8f0;
+    }
+    .cta-pill {
+      background: #10b981;
+      color: #042f2e;
+      font-weight: 800;
+      font-size: 8.8pt;
+      padding: 9px 14px;
+      border-radius: 8px;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+    .footer {
+      border-top: 1px solid #e2e8f0;
+      padding-top: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 8pt;
+      color: #64748b;
+    }
+    .footer-brand {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <div>
+      <header class="hero">
+        <div class="hero-kicker">Executive Capability Brief &amp; One-Pager</div>
+        <h1 class="hero-company">${this.escapeHtml(options.companyName)}</h1>
+        <p class="hero-headline">${this.escapeHtml(options.headline)}</p>
+        <div class="hero-tags">
+          ${options.targetCustomer ? `<span class="hero-tag">Built for: ${this.escapeHtml(options.targetCustomer)}</span>` : ''}
+          ${options.location ? `<span class="hero-tag">${this.escapeHtml(options.location)}</span>` : ''}
+        </div>
+      </header>
+
+      <section class="card" style="margin-top: 12px;">
+        <div class="card-label">Why Partner With Us</div>
+        <p class="value-prop">${this.escapeHtml(options.valueProposition)}</p>
+      </section>
+
+      <section class="grid-2" style="margin-top: 12px;">
+        <div class="card">
+          <div class="card-label">Core Solutions &amp; Services</div>
+          <div class="brochure-items">${servicesHtml}</div>
+        </div>
+        <div class="card">
+          <div class="card-label">Client Impact &amp; Proof Points</div>
+          <ul class="proof-list">${proofHtml}</ul>
+        </div>
+      </section>
+
+      ${
+        options.pricingSummary
+          ? `<section class="pricing-strip" style="margin-top: 12px;">
+               <div class="card-label" style="margin-bottom: 3px;">Engagement &amp; Pricing Overview</div>
+               <div style="font-size: 9.4pt; font-weight: 600; color: #0f172a;">${this.escapeHtml(options.pricingSummary)}</div>
+             </section>`
+          : ''
+      }
+    </div>
+
+    <div>
+      <section class="cta-box">
+        <div>
+          <h3 class="cta-title">Book a 15-Minute Discovery Call</h3>
+          <p class="cta-sub">${this.escapeHtml(
+            contactParts.length > 0
+              ? contactParts.join('  •  ')
+              : `Reply directly to this email to schedule a tailored walkthrough with ${options.companyName}.`,
+          )}</p>
+        </div>
+        ${
+          options.bookingLink
+            ? `<span class="cta-pill">${this.escapeHtml(options.bookingLink)}</span>`
+            : `<span class="cta-pill">Reply to Book Call</span>`
+        }
+      </section>
+
+      <footer class="footer" style="margin-top: 10px;">
+        <span>${this.escapeHtml(options.companyName)} — Capability Brochure</span>
+        <span class="footer-brand">
+          ${NEXORA_ICON_BASE64 ? `<img src="${NEXORA_ICON_BASE64}" style="width:14px;height:14px;border-radius:3px;" />` : ''}
+          Powered by Nexora AI
+        </span>
+      </footer>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    let browser: Browser | null = null;
+    try {
+      const executablePath = process.env.CHROME_EXECUTABLE_PATH || DEFAULT_MAC_CHROME_PATH;
+      browser = await chromium.launch({
+        executablePath,
+        headless: true,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+      });
+      const page = await browser.newPage();
+      await page.setContent(htmlContent, { waitUntil: 'load', timeout: 20000 }).catch(() =>
+        page.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 15000 }),
+      );
+      await page.evaluate('document.fonts.ready').catch(() => undefined);
+      await page.pdf({
+        path: filePath,
+        format: 'A4',
+        printBackground: true,
+        preferCSSPageSize: true,
+      });
+
+      const stats = await fs.stat(filePath);
+      const pdfBuf = await fs.readFile(filePath).catch(() => null);
+      let estimatedPages = 1;
+      if (pdfBuf) {
+        try {
+          const parsed = await pdfParse(pdfBuf);
+          if (parsed.numpages >= 1) estimatedPages = parsed.numpages;
+        } catch {
+          // keep 1
+        }
+      }
+      const firebaseUrl = pdfBuf
+        ? await uploadToFirebaseStorage(`documents/${fileName}`, pdfBuf, 'application/pdf')
+        : null;
+
+      logger.info({ fileName, estimatedPages, sizeBytes: stats.size }, 'Generated 1-page Company Brochure PDF');
+      return {
+        fileName,
+        filePath,
+        fileSizeBytes: stats.size,
+        estimatedPages,
+        downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
+        docKind: 'OTHER',
+        docLabel: `${options.companyName} — 1-Page Company Brochure`,
         createdAt: new Date().toISOString(),
       };
     } finally {

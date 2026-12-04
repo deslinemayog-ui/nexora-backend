@@ -1,6 +1,11 @@
 import Fastify from 'fastify';
-import { describe, expect, it } from 'vitest';
-import { registerPitchRoomRoutes } from '../src/api/pitch-room.routes';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearLiveVacanciesCache,
+  fetchCachedLiveExternalVacancies,
+  registerPitchRoomRoutes,
+} from '../src/api/pitch-room.routes';
+import { jobSearchApiService } from '../src/tools/job-search-api.service';
 import { platformStore } from '../src/modules/platform/platform.store';
 import { evaluateInvestorConflictsAndPolymorph } from '../src/tools/investor-conflict-shield.service';
 import { pitchRoomService } from '../src/tools/pitch-room.service';
@@ -273,5 +278,125 @@ describe('Interactive AI Pitch Room, Conflict Shield, 3-Partner IC & Public Port
     expect(fakeApplyRes.statusCode).toBe(404);
     expect(applyRes.statusCode).toBe(200);
     expect(applyRes.json().data.referenceCode).toMatch(/^VAC-/);
+  });
+
+  describe('Live web vacancy scraping & caching', () => {
+    afterEach(() => {
+      clearLiveVacanciesCache();
+      vi.restoreAllMocks();
+    });
+
+    it('scrapes multi-sector live web jobs with skipEnrichment when roleQuery is empty', async () => {
+      clearLiveVacanciesCache();
+      const spy = vi.spyOn(jobSearchApiService, 'searchJobs').mockImplementation(async (query) => {
+        if (query.role === 'software engineer') {
+          return {
+            jobs: [
+              {
+                id: 'tech-1',
+                source: 'remotive',
+                title: 'Senior Full Stack Engineer',
+                company: 'Nimbus Labs',
+                location: 'Remote',
+                url: 'https://nimbus.example.com/jobs/1',
+                applyUrl: 'https://nimbus.example.com/jobs/1',
+                description: 'Build scalable web apps.',
+                tags: ['TypeScript', 'React'],
+                matchScore: 92,
+              },
+            ],
+            sourcesUsed: ['remotive'],
+          };
+        }
+        return {
+          jobs: [
+            {
+              id: 'care-1',
+              source: 'adzuna',
+              title: 'Registered Nurse (Visa Sponsored)',
+              company: 'UK Health Partners',
+              location: 'Manchester, UK',
+              url: 'https://ukhealth.example.com/apply/nurse',
+              applyUrl: 'https://ukhealth.example.com/apply/nurse',
+              description: 'Health & Care Visa sponsorship available.',
+              tags: ['Nursing', 'Clinical'],
+              matchScore: 90,
+            },
+          ],
+          sourcesUsed: ['adzuna'],
+        };
+      });
+
+      const res = await fetchCachedLiveExternalVacancies({ bypassTestGuard: true });
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ skipEnrichment: true, requireVerifiedEmail: false }),
+      );
+      expect(spy).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ skipEnrichment: true, requireVerifiedEmail: false }),
+      );
+      expect(res.items.length).toBe(2);
+      expect(res.items.map((i) => i.title)).toEqual([
+        'Senior Full Stack Engineer',
+        'Registered Nurse (Visa Sponsored)',
+      ]);
+      expect(res.sourcesUsed).toEqual(expect.arrayContaining(['remotive', 'adzuna']));
+    });
+
+    it('scrapes specific role, caches subsequent requests, and bypasses cache on forceRefresh', async () => {
+      clearLiveVacanciesCache();
+      const spy = vi.spyOn(jobSearchApiService, 'searchJobs').mockResolvedValue({
+        jobs: [
+          {
+            id: 'mech-1',
+            source: 'linkedin',
+            title: 'Diesel Mechanic',
+            company: 'FleetPro ZA',
+            location: 'Johannesburg, South Africa',
+            url: 'https://fleetpro.example.com/jobs/mech',
+            applyUrl: 'https://fleetpro.example.com/jobs/mech',
+            description: 'Heavy diesel diagnostics and maintenance.',
+            tags: ['Diesel', 'Hydraulics'],
+            matchScore: 95,
+          },
+        ],
+        sourcesUsed: ['linkedin'],
+      });
+
+      const first = await fetchCachedLiveExternalVacancies({
+        roleQuery: 'diesel mechanic',
+        country: 'South Africa',
+        bypassTestGuard: true,
+      });
+      expect(first.items.length).toBe(1);
+      expect(first.items[0].title).toBe('Diesel Mechanic');
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          role: 'diesel mechanic',
+          targetCountry: 'South Africa',
+          skipEnrichment: true,
+          requireVerifiedEmail: false,
+        }),
+      );
+
+      const second = await fetchCachedLiveExternalVacancies({
+        roleQuery: 'diesel mechanic',
+        country: 'South Africa',
+        bypassTestGuard: true,
+      });
+      expect(second.items.length).toBe(1);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      await fetchCachedLiveExternalVacancies({
+        roleQuery: 'diesel mechanic',
+        country: 'South Africa',
+        forceRefresh: true,
+        bypassTestGuard: true,
+      });
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
   });
 });

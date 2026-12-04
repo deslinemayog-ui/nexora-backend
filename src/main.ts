@@ -1,5 +1,6 @@
 import { ApprovalService } from './approvals/approval.service';
 import { buildApiServer } from './api/server';
+import { businessGrowthService } from './modules/business-growth/business-growth.service';
 import { hireAgentService } from './modules/hire-agent/hire-agent.service';
 import { WhatsAppService } from './channels/whatsapp/whatsapp.service';
 import { IWhatsAppProvider } from './channels/whatsapp/whatsapp.types';
@@ -39,6 +40,7 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
   setCvMatcherOpenClawService(openclawService);
   autopilotService.bindRepository(repository);
   autopilotService.startScheduler();
+  businessGrowthService.bindServices({ repository, whatsappService });
   const queueService = new QueueService({ useInMemoryDriver: useInMemory });
 
   const customerService = new CustomerService(repository);
@@ -118,6 +120,7 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
       }
       await whatsappService.start();
       hireAgentService.startScheduler();
+      businessGrowthService.startScheduler();
       await apiServer.listen({ host: env.HOST, port: env.PORT });
       logger.info(
         {
@@ -132,6 +135,7 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
     async stop() {
       logger.info('Initiating graceful shutdown of Nexora AI...');
       hireAgentService.stopScheduler();
+      businessGrowthService.stopScheduler();
       await whatsappService.stop();
       await openclawService.getClient().disconnect();
       await queueService.close();
