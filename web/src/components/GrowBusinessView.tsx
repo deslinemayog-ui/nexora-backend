@@ -322,6 +322,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
   const [editAutoReplyMode, setEditAutoReplyMode] = useState<'DRAFT_FOR_APPROVAL' | 'AUTO_REPLY'>(
     'DRAFT_FOR_APPROVAL',
   );
+  const [editModalCampaignId, setEditModalCampaignId] = useState<string | null>(null);
   const [showTargetingEditor, setShowTargetingEditor] = useState(false);
 
   // In-app Boss Report Preview Modal
@@ -757,22 +758,38 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
     }
   };
 
+  const openEditSettingsModal = (campaign: GrowBusinessCampaignItem) => {
+    setEditModalCampaignId(campaign.id);
+    setEditTargetCustomer(campaign.targetCustomer || '');
+    setEditTargetRegion(campaign.targetRegion || '');
+    setEditOwnerWhatsApp(campaign.ownerWhatsApp || '');
+    setEditDailyLimit(campaign.dailyLimit || 10);
+    setEditOutreachMode(campaign.outreachMode || 'REVIEW_BEFORE_SEND');
+    setEditAutoReplyMode(campaign.autoReplyMode || 'DRAFT_FOR_APPROVAL');
+    setShowTargetingEditor(true);
+  };
+
   const handleSaveTargeting = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!selectedCampaign) return;
+    const targetId = editModalCampaignId || selectedCampaign?.id;
+    if (!targetId) return;
     if (!editTargetCustomer.trim()) {
       showError('Please enter an Ideal Target Customer before saving.');
       return;
     }
-    await handleSaveKitAndModes({
-      targetCustomer: editTargetCustomer.trim(),
-      targetRegion: editTargetRegion.trim(),
-      ownerWhatsApp: editOwnerWhatsApp.trim(),
-      dailyLimit: Math.max(1, Math.min(25, Math.round(editDailyLimit || 10))),
-      outreachMode: editOutreachMode,
-      autoReplyMode: editAutoReplyMode,
-    });
+    await handleSaveKitAndModes(
+      {
+        targetCustomer: editTargetCustomer.trim(),
+        targetRegion: editTargetRegion.trim(),
+        ownerWhatsApp: editOwnerWhatsApp.trim(),
+        dailyLimit: Math.max(1, Math.min(50, Math.round(editDailyLimit || 10))),
+        outreachMode: editOutreachMode,
+        autoReplyMode: editAutoReplyMode,
+      },
+      targetId,
+    );
     setShowTargetingEditor(false);
+    setEditModalCampaignId(null);
   };
 
   const handlePollInbox = async (opts?: { silent?: boolean }) => {
@@ -864,12 +881,16 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
     }
   };
 
-  const handleSaveKitAndModes = async (patch: Record<string, any>) => {
-    if (!selectedCampaign) return;
+  const handleSaveKitAndModes = async (
+    patch: Record<string, any>,
+    targetCampaignId?: string,
+  ) => {
+    const campaignId = targetCampaignId || selectedCampaign?.id;
+    if (!campaignId) return;
     setBusyAction('save-kit');
     try {
       const res = await apiFetch(
-        `/api/v1/grow-business/campaigns/${encodeURIComponent(selectedCampaign.id)}`,
+        `/api/v1/grow-business/campaigns/${encodeURIComponent(campaignId)}`,
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -877,7 +898,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
         },
       );
       if (res.ok) {
-        await loadCampaigns(selectedCampaign.id);
+        await loadCampaigns(selectedCampaign?.id || campaignId);
         showInfo('Campaign rules & outreach kit saved.');
       } else {
         showError('Could not save campaign changes.');
@@ -1518,22 +1539,42 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                             {c.targetRegion ? ` · ${c.targetRegion}` : ''}
                           </div>
                         </div>
-                        <span
-                          style={{
-                            fontSize: '10.5px',
-                            fontWeight: 800,
-                            padding: '3px 9px',
-                            borderRadius: '999px',
-                            background:
-                              c.status === 'ACTIVE'
-                                ? 'rgba(16, 185, 129, 0.18)'
-                                : 'rgba(100, 116, 139, 0.22)',
-                            color: c.status === 'ACTIVE' ? '#6ee7b7' : '#cbd5e1',
-                            flexShrink: 0,
-                          }}
-                        >
-                          {c.status}
-                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '5px', flexShrink: 0 }}>
+                          <span
+                            style={{
+                              fontSize: '10.5px',
+                              fontWeight: 800,
+                              padding: '3px 9px',
+                              borderRadius: '999px',
+                              background:
+                                c.status === 'ACTIVE'
+                                  ? 'rgba(16, 185, 129, 0.18)'
+                                  : 'rgba(100, 116, 139, 0.22)',
+                              color: c.status === 'ACTIVE' ? '#6ee7b7' : '#cbd5e1',
+                            }}
+                          >
+                            {c.status}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: '10px',
+                              fontWeight: 700,
+                              padding: '2px 8px',
+                              borderRadius: '999px',
+                              background:
+                                c.outreachMode === 'AUTO_SEND'
+                                  ? 'rgba(14, 165, 233, 0.16)'
+                                  : 'rgba(245, 158, 11, 0.15)',
+                              border:
+                                c.outreachMode === 'AUTO_SEND'
+                                  ? '1px solid rgba(56, 189, 248, 0.35)'
+                                  : '1px solid rgba(251, 191, 36, 0.3)',
+                              color: c.outreachMode === 'AUTO_SEND' ? '#7dd3fc' : '#fde68a',
+                            }}
+                          >
+                            {c.outreachMode === 'AUTO_SEND' ? 'Auto-Send' : 'Review Mode'} · {c.dailyLimit || 10}/day
+                          </span>
+                        </div>
                       </div>
 
                       {c.representativeTwinEnabled && (
@@ -1613,6 +1654,15 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                         style={primaryBtnStyle}
                       >
                         <span>Open Workspace</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditSettingsModal(c)}
+                        style={secondaryBtnStyle}
+                        title="Edit outreach mode, daily limit & lead targeting"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Edit Settings</span>
                       </button>
                       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                         {c.outreachKit?.brochurePdf && (
@@ -1787,14 +1837,14 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
               </div>
               <div>
                 <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Daily Lead Limit (1–25)
+                  Daily Lead Limit (1–50)
                 </div>
                 <input
                   type="number"
                   min={1}
-                  max={25}
+                  max={50}
                   value={dailyLimit}
-                  onChange={(e) => setDailyLimit(Number(e.target.value) || 10)}
+                  onChange={(e) => setDailyLimit(Math.max(1, Math.min(50, Number(e.target.value) || 10)))}
                   style={inputStyle}
                 />
               </div>
@@ -2023,22 +2073,43 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                   marginBottom: '12px',
                 }}
               >
-                <div style={{ fontSize: '12px', color: '#94a3b8' }}>
-                  Mode:{' '}
-                  <strong style={{ color: '#6ee7b7' }}>
-                    {selectedCampaign.outreachMode === 'AUTO_SEND'
-                      ? 'Auto-Send'
-                      : 'Review Before Sending'}
-                  </strong>
-                  {' · '}
-                  Inbox:{' '}
-                  <strong style={{ color: '#7dd3fc' }}>
-                    {selectedCampaign.autoReplyMode === 'AUTO_REPLY'
-                      ? 'Auto-Reply'
-                      : 'Draft for Approval'}
-                  </strong>
-                  {' · '}
-                  Limit: <strong style={{ color: '#e2e8f0' }}>{selectedCampaign.dailyLimit}/day</strong>
+                <div style={{ fontSize: '12px', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span>
+                    Mode:{' '}
+                    <strong style={{ color: '#6ee7b7' }}>
+                      {selectedCampaign.outreachMode === 'AUTO_SEND'
+                        ? 'Auto-Send'
+                        : 'Review Before Sending'}
+                    </strong>
+                    {' · '}
+                    Inbox:{' '}
+                    <strong style={{ color: '#7dd3fc' }}>
+                      {selectedCampaign.autoReplyMode === 'AUTO_REPLY'
+                        ? 'Auto-Reply'
+                        : 'Draft for Approval'}
+                    </strong>
+                    {' · '}
+                    Limit: <strong style={{ color: '#e2e8f0' }}>{selectedCampaign.dailyLimit}/day</strong>
+                  </span>
+                  {selectedCampaign.outreachMode === 'REVIEW_BEFORE_SEND' && (
+                    <button
+                      type="button"
+                      disabled={busyAction === 'save-kit'}
+                      onClick={() => void handleSaveKitAndModes({ outreachMode: 'AUTO_SEND' })}
+                      style={{
+                        padding: '3px 9px',
+                        borderRadius: '999px',
+                        border: '1px solid rgba(56, 189, 248, 0.45)',
+                        background: 'rgba(14, 165, 233, 0.16)',
+                        color: '#7dd3fc',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Switch to Auto-Send
+                    </button>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -2103,7 +2174,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowTargetingEditor((v) => !v)}
+                    onClick={() => openEditSettingsModal(selectedCampaign)}
                     style={{
                       ...secondaryBtnStyle,
                       ...(showTargetingEditor
@@ -2137,140 +2208,6 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                   </button>
                 </div>
               </div>
-
-              {showTargetingEditor && (
-                <form
-                  onSubmit={(e) => void handleSaveTargeting(e)}
-                  style={{
-                    background: 'rgba(15, 23, 42, 0.72)',
-                    border: '1px solid rgba(56, 189, 248, 0.35)',
-                    borderRadius: '11px',
-                    padding: '12px',
-                    marginBottom: '12px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '10px',
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                      gap: '10px',
-                    }}
-                  >
-                    <div>
-                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
-                        Ideal Target Customer *
-                      </label>
-                      <input
-                        required
-                        value={editTargetCustomer}
-                        onChange={(e) => setEditTargetCustomer(e.target.value)}
-                        placeholder="e.g. job recruiters, small businesses"
-                        style={inputStyle}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
-                        Target Country / Region
-                      </label>
-                      <input
-                        value={editTargetRegion}
-                        onChange={(e) => setEditTargetRegion(e.target.value)}
-                        placeholder="e.g. South Africa / United Kingdom / Remote"
-                        style={inputStyle}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
-                        Boss Report WhatsApp Number
-                      </label>
-                      <input
-                        type="tel"
-                        value={editOwnerWhatsApp}
-                        onChange={(e) => setEditOwnerWhatsApp(e.target.value)}
-                        placeholder="+27 82 000 1122"
-                        style={inputStyle}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
-                        Daily Lead Limit (1–25/day)
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={25}
-                        value={editDailyLimit}
-                        onChange={(e) =>
-                          setEditDailyLimit(Math.max(1, Math.min(25, Number(e.target.value) || 1)))
-                        }
-                        style={inputStyle}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
-                        Outreach Automation Mode
-                      </label>
-                      <select
-                        value={editOutreachMode}
-                        onChange={(e) =>
-                          setEditOutreachMode(e.target.value as 'REVIEW_BEFORE_SEND' | 'AUTO_SEND')
-                        }
-                        style={inputStyle}
-                      >
-                        <option value="REVIEW_BEFORE_SEND">
-                          Review Before Sending (Drafts daily for your approval)
-                        </option>
-                        <option value="AUTO_SEND">
-                          Auto-Send (Fully autonomous discovery, emails &amp; follow-ups)
-                        </option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
-                        Inbox Reply Mode
-                      </label>
-                      <select
-                        value={editAutoReplyMode}
-                        onChange={(e) =>
-                          setEditAutoReplyMode(e.target.value as 'DRAFT_FOR_APPROVAL' | 'AUTO_REPLY')
-                        }
-                        style={inputStyle}
-                      >
-                        <option value="DRAFT_FOR_APPROVAL">Draft Replies for Approval</option>
-                        <option value="AUTO_REPLY">Auto-Reply using Approved FAQs</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditTargetCustomer(selectedCampaign.targetCustomer || '');
-                        setEditTargetRegion(selectedCampaign.targetRegion || '');
-                        setEditOwnerWhatsApp(selectedCampaign.ownerWhatsApp || '');
-                        setEditDailyLimit(selectedCampaign.dailyLimit || 10);
-                        setEditOutreachMode(selectedCampaign.outreachMode || 'REVIEW_BEFORE_SEND');
-                        setEditAutoReplyMode(selectedCampaign.autoReplyMode || 'DRAFT_FOR_APPROVAL');
-                        setShowTargetingEditor(false);
-                      }}
-                      style={secondaryBtnStyle}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={busyAction === 'save-kit'}
-                      style={primaryBtnStyle}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{busyAction === 'save-kit' ? 'Saving...' : 'Save Campaign Settings'}</span>
-                    </button>
-                  </div>
-                </form>
-              )}
 
               <div
                 style={{
@@ -3536,6 +3473,252 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Edit Campaign & Lead Settings Modal */}
+      {showTargetingEditor && (() => {
+        const modalCampaign =
+          campaigns.find((c) => c.id === editModalCampaignId) || selectedCampaign;
+        if (!modalCampaign) return null;
+        return (
+          <div
+            onClick={() => {
+              setShowTargetingEditor(false);
+              setEditModalCampaignId(null);
+            }}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 95,
+              background: 'rgba(2, 6, 23, 0.82)',
+              backdropFilter: 'blur(6px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '16px',
+            }}
+          >
+            <form
+              onSubmit={(e) => void handleSaveTargeting(e)}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                maxWidth: '640px',
+                maxHeight: '90vh',
+                overflowY: 'auto',
+                borderRadius: '16px',
+                background: '#0f172a',
+                border: '1px solid rgba(56, 189, 248, 0.42)',
+                padding: '22px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '16px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
+                  <Pencil className="w-4 h-4 text-sky-400" />
+                  <strong style={{ fontSize: '15.5px', color: '#ffffff' }}>
+                    Edit Campaign &amp; Lead Settings — {modalCampaign.companyName}
+                  </strong>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTargetingEditor(false);
+                    setEditModalCampaignId(null);
+                  }}
+                  style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
+                  gap: '12px',
+                }}
+              >
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#cbd5e1', marginBottom: '5px' }}>
+                    Ideal Target Customer *
+                  </label>
+                  <input
+                    required
+                    value={editTargetCustomer}
+                    onChange={(e) => setEditTargetCustomer(e.target.value)}
+                    placeholder="e.g. job recruiters, small businesses"
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#cbd5e1', marginBottom: '5px' }}>
+                    Target Country / Region
+                  </label>
+                  <input
+                    value={editTargetRegion}
+                    onChange={(e) => setEditTargetRegion(e.target.value)}
+                    placeholder="e.g. South Africa / United Kingdom / Remote"
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
+
+              {/* Visual 2-card Outreach Mode selector */}
+              <div>
+                <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#cbd5e1', marginBottom: '6px' }}>
+                  Outreach Mode
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                  {[
+                    {
+                      value: 'REVIEW_BEFORE_SEND' as const,
+                      title: 'Review Before Sending',
+                      desc: 'Discovers leads & drafts daily emails for your 1-click approval before dispatch.',
+                    },
+                    {
+                      value: 'AUTO_SEND' as const,
+                      title: 'Auto-Send (Autonomous)',
+                      desc: 'Automatically discovers matched leads, sends daily outreach & schedules follow-ups.',
+                    },
+                  ].map((opt) => {
+                    const active = editOutreachMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setEditOutreachMode(opt.value)}
+                        style={{
+                          textAlign: 'left',
+                          padding: '12px',
+                          borderRadius: '11px',
+                          cursor: 'pointer',
+                          border: active
+                            ? '1.5px solid #38bdf8'
+                            : '1px solid rgba(148, 163, 184, 0.2)',
+                          background: active
+                            ? 'rgba(14, 165, 233, 0.16)'
+                            : 'rgba(15, 23, 42, 0.72)',
+                          color: '#f8fafc',
+                        }}
+                      >
+                        <div style={{ fontSize: '12.5px', fontWeight: 800, color: active ? '#7dd3fc' : '#ffffff', marginBottom: '3px' }}>
+                          {opt.title}
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#94a3b8', lineHeight: 1.45 }}>
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Daily Submissions Limit with presets */}
+              <div>
+                <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#cbd5e1', marginBottom: '6px' }}>
+                  Daily Submissions Limit (1–50 / day)
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={editDailyLimit}
+                    onChange={(e) =>
+                      setEditDailyLimit(Math.max(1, Math.min(50, Number(e.target.value) || 1)))
+                    }
+                    style={{ ...inputStyle, width: '110px' }}
+                  />
+                  {[5, 10, 20, 30, 50].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setEditDailyLimit(preset)}
+                      style={{
+                        padding: '7px 12px',
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border:
+                          editDailyLimit === preset
+                            ? '1px solid #34d399'
+                            : '1px solid rgba(148, 163, 184, 0.22)',
+                        background:
+                          editDailyLimit === preset
+                            ? 'rgba(16, 185, 129, 0.2)'
+                            : 'rgba(255, 255, 255, 0.05)',
+                        color: editDailyLimit === preset ? '#6ee7b7' : '#cbd5e1',
+                      }}
+                    >
+                      {preset}/day
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
+                  gap: '12px',
+                }}
+              >
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#cbd5e1', marginBottom: '5px' }}>
+                    Inbox Reply Mode
+                  </label>
+                  <select
+                    value={editAutoReplyMode}
+                    onChange={(e) =>
+                      setEditAutoReplyMode(e.target.value as 'DRAFT_FOR_APPROVAL' | 'AUTO_REPLY')
+                    }
+                    style={inputStyle}
+                  >
+                    <option value="DRAFT_FOR_APPROVAL">Draft Replies for Approval</option>
+                    <option value="AUTO_REPLY">Auto-Reply using Approved FAQs</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#cbd5e1', marginBottom: '5px' }}>
+                    Boss Report WhatsApp Number
+                  </label>
+                  <input
+                    type="tel"
+                    value={editOwnerWhatsApp}
+                    onChange={(e) => setEditOwnerWhatsApp(e.target.value)}
+                    placeholder="+27 82 000 1122"
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap', paddingTop: '4px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTargetingEditor(false);
+                    setEditModalCampaignId(null);
+                  }}
+                  style={secondaryBtnStyle}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyAction === 'save-kit'}
+                  style={primaryBtnStyle}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{busyAction === 'save-kit' ? 'Saving...' : 'Save Settings'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
     </div>
   );
 };

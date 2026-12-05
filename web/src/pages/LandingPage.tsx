@@ -19,6 +19,7 @@ import {
   Mic,
   Plane,
   Radio,
+  Rocket,
   ShieldCheck,
   Sparkles,
   TrendingUp,
@@ -48,6 +49,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
     visaAgentPerSubmissionUsd: number | null;
     investorAgentPerSubmissionUsd: number | null;
     educationAgentPerSubmissionUsd: number | null;
+    businessAgentPerSubmissionUsd: number | null;
     tavusHourlyRateUsd: number | null;
     hireAgentHourlyRateUsd: number | null;
   }>({
@@ -55,6 +57,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
     visaAgentPerSubmissionUsd: null,
     investorAgentPerSubmissionUsd: null,
     educationAgentPerSubmissionUsd: null,
+    businessAgentPerSubmissionUsd: null,
     tavusHourlyRateUsd: null,
     hireAgentHourlyRateUsd: null,
   });
@@ -71,6 +74,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           visaAgentPerSubmissionUsd: byType.get('VISA_AGENT') ?? null,
           investorAgentPerSubmissionUsd: byType.get('INVESTOR_AGENT') ?? null,
           educationAgentPerSubmissionUsd: byType.get('EDUCATION_AGENT') ?? null,
+          businessAgentPerSubmissionUsd: byType.get('BUSINESS_AGENT') ?? null,
           hireAgentHourlyRateUsd: meetingRate,
           tavusHourlyRateUsd: meetingRate,
         });
@@ -86,6 +90,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 visaAgentPerSubmissionUsd: json.data.visaAgentPerSubmissionUsd ?? null,
                 investorAgentPerSubmissionUsd: json.data.investorAgentPerSubmissionUsd ?? null,
                 educationAgentPerSubmissionUsd: json.data.educationAgentPerSubmissionUsd ?? null,
+                businessAgentPerSubmissionUsd: json.data.businessAgentPerSubmissionUsd ?? null,
                 tavusHourlyRateUsd: json.data.tavusHourlyRateUsd ?? null,
                 hireAgentHourlyRateUsd: json.data.hireAgentHourlyRateUsd ?? null,
               });
@@ -214,6 +219,25 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </a>
             <a href="#faq" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
               FAQ
+            </a>
+            <a
+              href="/app?agent=GROW_BUSINESS"
+              onClick={(e) => linkClick(e, '/app?agent=GROW_BUSINESS')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                color: '#6ee7b7',
+                textDecoration: 'none',
+                padding: '7px 14px',
+                borderRadius: '999px',
+                background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(14, 165, 233, 0.14))',
+                border: '1px solid rgba(52, 211, 153, 0.42)',
+                fontWeight: 700,
+              }}
+            >
+              <Rocket className="w-3.5 h-3.5 text-emerald-300" />
+              <span>Grow Business</span>
             </a>
             <a
               href="/app?agent=MEETING_AGENT"
@@ -385,6 +409,26 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               >
                 <Building2 className="w-4 h-4 text-emerald-400" />
                 <span>Register Company / Agency</span>
+              </a>
+              <a
+                href="/app?agent=GROW_BUSINESS"
+                onClick={(e) => linkClick(e, '/app?agent=GROW_BUSINESS')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '13px 22px',
+                  borderRadius: '12px',
+                  background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.22) 0%, rgba(14, 165, 233, 0.22) 100%)',
+                  border: '1px solid rgba(56, 189, 248, 0.45)',
+                  color: '#e0f2fe',
+                  textDecoration: 'none',
+                  fontWeight: 700,
+                  fontSize: '14px',
+                }}
+              >
+                <Rocket className="w-4 h-4 text-sky-300" />
+                <span>Grow My Business (AI Leads)</span>
               </a>
               <a
                 href="/app?agent=MEETING_AGENT"
@@ -1247,17 +1291,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           </div>
         </section>
 
-        {/* ==================== 5. FIVE AUTONOMOUS SPECIALIST AGENTS ==================== */}
+        {/* ==================== 5. SIX AUTONOMOUS SPECIALIST AGENTS ==================== */}
         <section id="agents" style={{ maxWidth: '1200px', margin: '0 auto', padding: '48px 20px' }}>
           <div style={{ textAlign: 'center', marginBottom: '36px' }}>
             <h2 style={{ fontSize: '28px', fontWeight: 800, color: '#ffffff', margin: '0 0 10px 0' }}>
-              Five Autonomous Specialist Agents
+              Six Autonomous Specialist Agents
             </h2>
-            <p style={{ color: '#94a3b8', fontSize: '14.5px', maxWidth: '700px', margin: '0 auto' }}>
+            <p style={{ color: '#94a3b8', fontSize: '14.5px', maxWidth: '720px', margin: '0 auto' }}>
               One unified Nexora account and credit wallet. Every user starts with{' '}
-              <strong style={{ color: '#34d399' }}>$5.00 free credit</strong> for job, visa, scholarship, and investor
-              outreach — plus on-demand <strong style={{ color: '#c4b5fd' }}>photorealistic AI Meeting Agents</strong>{' '}
-              with voice cloning for live Google Meet, Zoom, and Teams calls.
+              <strong style={{ color: '#34d399' }}>$5.00 free credit</strong> for job, visa, scholarship, investor,
+              and <strong style={{ color: '#7dd3fc' }}>B2B lead generation &amp; sales outreach</strong> — plus
+              on-demand <strong style={{ color: '#c4b5fd' }}>photorealistic AI Meeting Agents</strong> with voice cloning
+              for live Google Meet, Zoom, and Teams calls.
             </p>
           </div>
 
@@ -1290,28 +1335,40 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 name: 'Employment & Staffing',
                 price: `${fmtUsd(livePricing.jobAgentPerSubmissionUsd)} / submission`,
                 desc: 'Matches your CV across partner companies + global & African job feeds for any profession, drafts tailored pitches, and tracks replies.',
-                targetPath: '/app',
+                targetPath: '/app?agent=JOB_AGENT',
+                accent: 'emerald' as const,
               },
               {
                 icon: Plane,
                 name: 'Relocate Abroad & Visas',
                 price: `${fmtUsd(livePricing.visaAgentPerSubmissionUsd)} / submission`,
                 desc: 'Pairs your Passport, Police Clearance & Relocation Transcript with licensed visa-sponsoring employers and agencies.',
-                targetPath: '/app',
+                targetPath: '/app?agent=VISA_AGENT',
+                accent: 'emerald' as const,
               },
               {
                 icon: TrendingUp,
                 name: 'Investments & Funding',
                 price: `${fmtUsd(livePricing.investorAgentPerSubmissionUsd)} / submission`,
                 desc: 'Attaches your Pitch Deck, Interactive AI Pitch Room & Conflict Shield to target matched VCs, angel syndicates, and accelerators.',
-                targetPath: '/app',
+                targetPath: '/app?agent=INVESTOR_AGENT',
+                accent: 'emerald' as const,
               },
               {
                 icon: GraduationCap,
                 name: 'Scholarships & Study',
                 price: `${fmtUsd(livePricing.educationAgentPerSubmissionUsd)} / submission`,
                 desc: 'Combines your Academic Transcripts, Motivation Letter & Assessment with global postgraduate funding committees.',
-                targetPath: '/app',
+                targetPath: '/app?agent=EDUCATION_AGENT',
+                accent: 'emerald' as const,
+              },
+              {
+                icon: Rocket,
+                name: 'Grow My Business (AI Sales & Lead Gen)',
+                price: `${fmtUsd(livePricing.businessAgentPerSubmissionUsd, '$0.50')} / lead`,
+                desc: 'Discovers B2B decision-makers daily (Review or Auto-Send up to 50/day), generates a 1-page Brochure PDF, hosts a Live AI Twin Sales Room, handles FAQ auto-replies & sends WhatsApp Boss Reports.',
+                targetPath: '/app?agent=GROW_BUSINESS',
+                accent: 'cyan' as const,
               },
               {
                 icon: Video,
@@ -1319,10 +1376,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 price: `${fmtHourly(livePricing.hireAgentHourlyRateUsd)} • Unused Mins Refunded`,
                 desc: 'Pick from lifelike avatars or train your own face + cloned voice to host client demos, investor pitches, sales calls, and team standups with full transcripts.',
                 targetPath: '/app?agent=MEETING_AGENT',
+                accent: 'violet' as const,
               },
             ].map((agent, idx) => {
               const Icon = agent.icon;
-              const isMeeting = agent.targetPath === '/app?agent=MEETING_AGENT';
+              const isMeeting = agent.accent === 'violet';
+              const isBusiness = agent.accent === 'cyan';
               return (
                 <div
                   key={idx}
@@ -1333,21 +1392,37 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
-                    borderColor: isMeeting ? 'rgba(139, 92, 246, 0.38)' : undefined,
+                    borderColor: isMeeting
+                      ? 'rgba(139, 92, 246, 0.38)'
+                      : isBusiness
+                        ? 'rgba(56, 189, 248, 0.42)'
+                        : undefined,
                   }}
                 >
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '14px' }}>
-                      <Icon className={`w-5 h-5 ${isMeeting ? 'text-violet-300' : 'text-emerald-400'}`} />
+                      <Icon
+                        className={`w-5 h-5 ${
+                          isMeeting ? 'text-violet-300' : isBusiness ? 'text-sky-300' : 'text-emerald-400'
+                        }`}
+                      />
                       <span
                         style={{
                           fontSize: '10.5px',
                           fontWeight: 700,
                           padding: '3px 9px',
                           borderRadius: '999px',
-                          background: isMeeting ? 'rgba(139, 92, 246, 0.16)' : 'rgba(16, 185, 129, 0.14)',
-                          border: isMeeting ? '1px solid rgba(167, 139, 250, 0.36)' : '1px solid rgba(16, 185, 129, 0.32)',
-                          color: isMeeting ? '#ddd6fe' : '#6ee7b7',
+                          background: isMeeting
+                            ? 'rgba(139, 92, 246, 0.16)'
+                            : isBusiness
+                              ? 'rgba(14, 165, 233, 0.16)'
+                              : 'rgba(16, 185, 129, 0.14)',
+                          border: isMeeting
+                            ? '1px solid rgba(167, 139, 250, 0.36)'
+                            : isBusiness
+                              ? '1px solid rgba(56, 189, 248, 0.4)'
+                              : '1px solid rgba(16, 185, 129, 0.32)',
+                          color: isMeeting ? '#ddd6fe' : isBusiness ? '#bae6fd' : '#6ee7b7',
                         }}
                       >
                         {agent.price}
@@ -1361,10 +1436,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                     </p>
                   </div>
                   <a
-                    href={agent.targetPath || '/app'}
-                    onClick={(e) => linkClick(e, agent.targetPath || '/app')}
+                    href={agent.targetPath}
+                    onClick={(e) => linkClick(e, agent.targetPath)}
                     style={{
-                      color: isMeeting ? '#c4b5fd' : '#34d399',
+                      color: isMeeting ? '#c4b5fd' : isBusiness ? '#7dd3fc' : '#34d399',
                       textDecoration: 'none',
                       fontSize: '13px',
                       fontWeight: 700,
@@ -1373,7 +1448,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                       gap: '6px',
                     }}
                   >
-                    <span>{isMeeting ? 'Choose Your AI Avatar' : 'Launch Agent'}</span>
+                    <span>
+                      {isMeeting
+                        ? 'Choose Your AI Avatar'
+                        : isBusiness
+                          ? 'Launch Lead Gen Agent'
+                          : 'Launch Agent'}
+                    </span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </a>
                 </div>
@@ -1446,6 +1527,74 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 {livePricing.hireAgentHourlyRateUsd !== null
                   ? ` ($${livePricing.hireAgentHourlyRateUsd.toFixed(2)}/hr)`
                   : ''}
+              </span>
+              <ArrowRight className="w-4 h-4" />
+            </a>
+          </div>
+
+          {/* Dedicated Grow My Business — Autonomous B2B Lead Gen & AI Sales Room Feature Strip */}
+          <div
+            style={{
+              marginTop: '18px',
+              padding: '24px 26px',
+              borderRadius: '18px',
+              background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.14) 0%, rgba(14, 165, 233, 0.12) 100%)',
+              border: '1px solid rgba(56, 189, 248, 0.35)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '20px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ maxWidth: '720px' }}>
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.07em',
+                  color: '#7dd3fc',
+                  marginBottom: '6px',
+                }}
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                <span>NEW • Autonomous B2B Lead Generation &amp; Live AI Sales Room</span>
+              </div>
+              <h3 style={{ margin: '0 0 6px', fontSize: '19px', fontWeight: 800, color: '#ffffff' }}>
+                Grow My Business — Automated Client Acquisition on Autopilot
+              </h3>
+              <p style={{ margin: 0, fontSize: '13.5px', lineHeight: 1.6, color: '#cbd5e1' }}>
+                Target ideal customers by industry and region with a custom{' '}
+                <strong>1-page Brochure PDF</strong>, switch anytime between{' '}
+                <strong>Review Before Sending</strong> and full <strong>Auto-Send (1–50 leads/day)</strong>, invite
+                prospects into your interactive <strong>Representative AI Twin Sales Room</strong>, automate FAQ replies
+                &amp; follow-ups, and receive daily summaries via <strong>WhatsApp Boss Reports</strong>.
+              </p>
+            </div>
+            <a
+              href="/app?agent=GROW_BUSINESS"
+              onClick={(e) => linkClick(e, '/app?agent=GROW_BUSINESS')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '13px 22px',
+                borderRadius: '12px',
+                background: 'linear-gradient(135deg, #10b981 0%, #0284c7 100%)',
+                color: '#ffffff',
+                textDecoration: 'none',
+                fontWeight: 800,
+                fontSize: '13.5px',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <Rocket className="w-4 h-4" />
+              <span>
+                Launch Grow My Business ({fmtUsd(livePricing.businessAgentPerSubmissionUsd, '$0.50')}/lead)
               </span>
               <ArrowRight className="w-4 h-4" />
             </a>
@@ -2066,6 +2215,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               </a>
               <a href="/vacancies" onClick={(e) => linkClick(e, '/vacancies')} style={{ color: '#7dd3fc', textDecoration: 'none', fontWeight: 600 }}>
                 Vacancies Portal
+              </a>
+              <a href="/app?agent=GROW_BUSINESS" onClick={(e) => linkClick(e, '/app?agent=GROW_BUSINESS')} style={{ color: '#7dd3fc', textDecoration: 'none', fontWeight: 600 }}>
+                Grow My Business
               </a>
               <a href="/app" onClick={(e) => linkClick(e, '/app')} style={{ color: '#cbd5e1', textDecoration: 'none' }}>
                 Candidate App

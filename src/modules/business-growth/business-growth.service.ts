@@ -642,7 +642,7 @@ export class BusinessGrowthService {
       representativeMaxMinutesPerCall,
       outreachMode: input.outreachMode ?? 'REVIEW_BEFORE_SEND',
       autoReplyMode: input.autoReplyMode ?? 'DRAFT_FOR_APPROVAL',
-      dailyLimit: Math.max(1, Math.min(25, Math.round(input.dailyLimit ?? 10))),
+      dailyLimit: Math.max(1, Math.min(50, Math.round(input.dailyLimit ?? 10))),
       status: input.status ?? 'ACTIVE',
       reportHourLocal: Math.max(0, Math.min(23, Math.round(input.reportHourLocal ?? 18))),
       stats: emptyCampaignStats(),
@@ -700,7 +700,7 @@ export class BusinessGrowthService {
     if (patch.outreachMode) campaign.outreachMode = patch.outreachMode;
     if (patch.autoReplyMode) campaign.autoReplyMode = patch.autoReplyMode;
     if (typeof patch.dailyLimit === 'number') {
-      campaign.dailyLimit = Math.max(1, Math.min(25, Math.round(patch.dailyLimit)));
+      campaign.dailyLimit = Math.max(1, Math.min(50, Math.round(patch.dailyLimit)));
     }
     if (patch.bookingLink !== undefined) campaign.bookingLink = patch.bookingLink.trim() || undefined;
     if (patch.ownerWhatsApp !== undefined) {
@@ -1078,7 +1078,7 @@ Return ONLY valid JSON:
 
     const desiredCount = Math.max(
       1,
-      Math.min(25, Math.round(options?.limit ?? campaign.dailyLimit)),
+      Math.min(50, Math.round(options?.limit ?? campaign.dailyLimit)),
     );
     const existingLeads = businessGrowthStore.listLeads(campaignId);
     const existingEmails = new Set(existingLeads.map((l) => l.contactEmail.toLowerCase()));

@@ -2283,7 +2283,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         representativeMaxMinutesPerCall: z.number().int().min(1).max(30).optional(),
         outreachMode: z.enum(['REVIEW_BEFORE_SEND', 'AUTO_SEND']).optional(),
         autoReplyMode: z.enum(['DRAFT_FOR_APPROVAL', 'AUTO_REPLY']).optional(),
-        dailyLimit: z.number().int().min(1).max(25).optional(),
+        dailyLimit: z.number().int().min(1).max(50).optional(),
         reportHourLocal: z.number().int().min(0).max(23).optional(),
       })
       .parse(request.body ?? {});
@@ -2299,7 +2299,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         status: z.enum(['ACTIVE', 'PAUSED', 'DRAFT']).optional(),
         outreachMode: z.enum(['REVIEW_BEFORE_SEND', 'AUTO_SEND']).optional(),
         autoReplyMode: z.enum(['DRAFT_FOR_APPROVAL', 'AUTO_REPLY']).optional(),
-        dailyLimit: z.number().int().min(1).max(25).optional(),
+        dailyLimit: z.number().int().min(1).max(50).optional(),
         bookingLink: z.string().optional(),
         ownerWhatsApp: z.string().optional(),
         targetCustomer: z.string().optional(),
