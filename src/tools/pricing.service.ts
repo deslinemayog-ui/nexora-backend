@@ -20,7 +20,7 @@ export interface LivePricingConfig {
 }
 
 let cachedPricing: { expiresAt: number; data: LivePricingConfig } | null = null;
-const PRICING_CACHE_TTL_MS = 60_000;
+const PRICING_CACHE_TTL_MS = 15_000;
 
 function parseAgentCentsFromFirestoreFields(fields: Record<string, any> | undefined): number | null {
   if (!fields) return null;

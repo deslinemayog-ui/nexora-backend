@@ -196,4 +196,20 @@ describe('Wallet Credit Integrity & Starter Credit Protection', () => {
     expect(dossierCodeOnly).not.toContain('creditBalanceCents');
     expect(dossierCodeOnly).toContain('{ merge: true }');
   });
+
+  it('verifies Firestore agents pricing is never overwritten by frontend read loader or backend seeder', () => {
+    const firebaseTs = fs.readFileSync(path.resolve(process.cwd(), 'web', 'src', 'firebase.ts'), 'utf8');
+    const loaderMatch = firebaseTs.match(/export async function loadOrSeedFirestoreAgents[\s\S]*?\n\}/);
+    expect(loaderMatch?.[0]).toBeDefined();
+    const loaderCodeOnly = (loaderMatch?.[0] || '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    expect(loaderCodeOnly).not.toContain('setDoc(');
+    expect(loaderCodeOnly).not.toContain('deleteDoc(');
+
+    const repoTs = fs.readFileSync(path.resolve(process.cwd(), 'src', 'database', 'repository.ts'), 'utf8');
+    const seederMatch = repoTs.match(/private async ensureFirestoreAgentsSeeded[\s\S]*?\n  \}/);
+    expect(seederMatch?.[0]).toBeDefined();
+    expect(seederMatch?.[0]).toContain('currentDocument.exists=false');
+  });
 });

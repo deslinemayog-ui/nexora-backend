@@ -62,14 +62,22 @@ export const HIRE_CREDIT_PACKAGES: HireCreditPackage[] = [
   },
 ];
 
-export function computeMeetingCostCents(minutes: number): number {
+export function computeMeetingCostCents(
+  minutes: number,
+  hourlyRateCents = HIRE_AGENT_HOURLY_RATE_CENTS,
+): number {
   const safeMinutes = Math.max(1, Math.min(240, Math.round(minutes)));
-  return Math.ceil((safeMinutes / 60) * HIRE_AGENT_HOURLY_RATE_CENTS);
+  const safeRate = Number.isFinite(hourlyRateCents) && hourlyRateCents > 0 ? hourlyRateCents : HIRE_AGENT_HOURLY_RATE_CENTS;
+  return Math.ceil((safeMinutes / 60) * safeRate);
 }
 
-export function computeMinutesFromCents(cents: number): number {
+export function computeMinutesFromCents(
+  cents: number,
+  hourlyRateCents = HIRE_AGENT_HOURLY_RATE_CENTS,
+): number {
   if (cents <= 0) return 0;
-  return Math.floor((cents / HIRE_AGENT_HOURLY_RATE_CENTS) * 60);
+  const safeRate = Number.isFinite(hourlyRateCents) && hourlyRateCents > 0 ? hourlyRateCents : HIRE_AGENT_HOURLY_RATE_CENTS;
+  return Math.floor((cents / safeRate) * 60);
 }
 
 export interface HireWalletRecord {
@@ -190,6 +198,7 @@ export interface HireMeetingRecord {
   dispatchMode: 'NOW' | 'SCHEDULED';
   scheduledFor?: string;
   maxDurationMinutes: number;
+  hourlyRateCents?: number;
   reservedCentsUsd: number;
   billedCentsUsd: number;
   refundedCentsUsd: number;

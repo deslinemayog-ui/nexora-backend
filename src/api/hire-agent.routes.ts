@@ -7,7 +7,7 @@ export function registerHireAgentRoutes(app: FastifyInstance): void {
   app.get('/api/v1/hire-agent/config', async () => {
     return {
       ok: true,
-      data: hireAgentService.getConfig(),
+      data: await hireAgentService.getConfig(),
     };
   });
 

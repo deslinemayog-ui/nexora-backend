@@ -23,6 +23,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { loadOrSeedFirestoreAgents } from '../firebase';
 
 interface StockFace {
   faceId: string;
@@ -134,8 +135,7 @@ export interface MeetingAgentChatViewProps {
   onClose?: () => void;
 }
 
-const HOURLY_RATE_USD = 29;
-const HOURLY_RATE_CENTS = 2900;
+const DEFAULT_HOURLY_RATE_CENTS = 2900;
 const CUSTOM_AVATAR_FEE_CENTS = 4900;
 const DURATION_OPTIONS = [15, 30, 60, 90, 120];
 
@@ -188,8 +188,8 @@ function formatPlatformName(platform: HireMeeting['platform']): string {
   }
 }
 
-function estimateCostCents(minutes: number): number {
-  return Math.ceil((minutes / 60) * HOURLY_RATE_CENTS);
+function estimateCostCents(minutes: number, hourlyRateCents = DEFAULT_HOURLY_RATE_CENTS): number {
+  return Math.ceil((minutes / 60) * hourlyRateCents);
 }
 
 function formatCents(cents: number): string {
@@ -231,6 +231,7 @@ export const MeetingAgentChatView: React.FC<MeetingAgentChatViewProps> = ({
   const [clonedVoices, setClonedVoices] = useState<ClonedVoice[]>([]);
   const [savedAgents, setSavedAgents] = useState<SavedAgent[]>([]);
   const [meetings, setMeetings] = useState<HireMeeting[]>([]);
+  const [hourlyRateCents, setHourlyRateCents] = useState<number>(DEFAULT_HOURLY_RATE_CENTS);
   const [loading, setLoading] = useState(false);
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -306,9 +307,11 @@ export const MeetingAgentChatView: React.FC<MeetingAgentChatViewProps> = ({
     setLoading(true);
     try {
       const uidQuery = userUid ? `?userUid=${encodeURIComponent(userUid)}` : '';
-      const promises: Promise<Response>[] = [
+      const promises: Promise<any>[] = [
         apiFetch(`/api/v1/hire-agent/faces${uidQuery}`),
         apiFetch(`/api/v1/hire-agent/voices${uidQuery}`),
+        loadOrSeedFirestoreAgents().catch(() => []),
+        apiFetch('/api/v1/hire-agent/config'),
       ];
       if (userUid) {
         const dashQs = new URLSearchParams({
@@ -319,10 +322,22 @@ export const MeetingAgentChatView: React.FC<MeetingAgentChatViewProps> = ({
         promises.push(apiFetch(`/api/v1/hire-agent/dashboard?${dashQs.toString()}`));
       }
 
-      const [facesRes, voicesRes, dashRes] = await Promise.all(promises);
+      const [facesRes, voicesRes, fsAgents, cfgRes, dashRes] = await Promise.all(promises);
       const facesJson = await facesRes?.json().catch(() => null);
       const voicesJson = await voicesRes?.json().catch(() => null);
+      const cfgJson = await cfgRes?.json().catch(() => null);
       const dashJson = dashRes ? await dashRes.json().catch(() => null) : null;
+
+      const fsMeeting = Array.isArray(fsAgents)
+        ? fsAgents.find((a: any) => a.agentType === 'MEETING_AGENT')
+        : null;
+      if (fsMeeting && typeof fsMeeting.costPerSubmissionCents === 'number' && fsMeeting.costPerSubmissionCents > 0) {
+        setHourlyRateCents(Math.round(fsMeeting.costPerSubmissionCents));
+      } else if (typeof dashJson?.data?.config?.hourlyRateCents === 'number' && dashJson.data.config.hourlyRateCents > 0) {
+        setHourlyRateCents(Math.round(dashJson.data.config.hourlyRateCents));
+      } else if (typeof cfgJson?.data?.hourlyRateCents === 'number' && cfgJson.data.config.hourlyRateCents > 0) {
+        setHourlyRateCents(Math.round(cfgJson.data.hourlyRateCents));
+      }
 
       if (facesJson?.ok && facesJson.data) {
         const stocks: StockFace[] = facesJson.data.stockFaces || [];
@@ -416,10 +431,14 @@ export const MeetingAgentChatView: React.FC<MeetingAgentChatViewProps> = ({
   );
 
   const walletCents = Math.round((parseFloat(walletBalanceDollars || '0') || 0) * 100);
-  const estimatedCostCents = estimateCostCents(maxDurationMinutes);
+  const hourlyRateUsd = hourlyRateCents / 100;
+  const hourlyRateLabel = Number.isInteger(hourlyRateUsd)
+    ? String(hourlyRateUsd)
+    : hourlyRateUsd.toFixed(2);
+  const estimatedCostCents = estimateCostCents(maxDurationMinutes, hourlyRateCents);
   const hasEnoughBalance = walletCents >= estimatedCostCents;
   const platformBadge = detectPlatformBadge(meetingUrl);
-  const remainingMinutes = Math.floor((walletCents / HOURLY_RATE_CENTS) * 60);
+  const remainingMinutes = Math.floor((walletCents / Math.max(1, hourlyRateCents)) * 60);
 
   const scrollChatBottom = () => {
     window.setTimeout(() => {
@@ -947,7 +966,7 @@ export const MeetingAgentChatView: React.FC<MeetingAgentChatViewProps> = ({
               color: '#c4b5fd',
             }}
           >
-            ${HOURLY_RATE_USD}/hr • Shared Credits (~{remainingMinutes}m available)
+            ${hourlyRateLabel}/hr • Shared Credits (~{remainingMinutes}m available)
           </span>
           <span
             style={{
@@ -1600,7 +1619,7 @@ export const MeetingAgentChatView: React.FC<MeetingAgentChatViewProps> = ({
                           cursor: 'pointer',
                         }}
                       >
-                        {mins}m ({formatCents(estimateCostCents(mins))})
+                        {mins}m ({formatCents(estimateCostCents(mins, hourlyRateCents))})
                       </button>
                     ))}
                   </div>

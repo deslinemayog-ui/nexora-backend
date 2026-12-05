@@ -535,8 +535,8 @@ const DEFAULT_FIRESTORE_AGENTS: Omit<FirestoreAgentConfig, 'id'>[] = [
 const REMOVED_AGENT_DOC_IDS = new Set(['PITCH_TWIN_AGENT', 'AUTOPILOT_AGENT']);
 
 /**
- * Load all specialist agents & fees directly from Firebase Firestore (`agents` collection),
- * seeding any missing agent documents and cleaning up any stray non-agent docs.
+ * Read specialist agents & fees directly from Firebase Firestore (`agents` collection).
+ * Strictly read-only: NEVER writes, overwrites, or deletes Firestore `agents` documents from the browser.
  */
 export async function loadOrSeedFirestoreAgents(): Promise<FirestoreAgentConfig[]> {
   try {
@@ -546,7 +546,6 @@ export async function loadOrSeedFirestoreAgents(): Promise<FirestoreAgentConfig[
 
     for (const d of snap.docs) {
       if (REMOVED_AGENT_DOC_IDS.has(d.id)) {
-        void deleteDoc(doc(db, 'agents', d.id)).catch(() => undefined);
         continue;
       }
       const raw = d.data() as Partial<FirestoreAgentConfig>;
@@ -572,13 +571,9 @@ export async function loadOrSeedFirestoreAgents(): Promise<FirestoreAgentConfig[
       });
     }
 
+    // In-memory fallback only if a default agent doc is absent from the snapshot (never write to Firestore)
     for (const def of DEFAULT_FIRESTORE_AGENTS) {
       if (!byId.has(def.agentType)) {
-        await setDoc(doc(db, 'agents', def.agentType), {
-          ...def,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
         byId.set(def.agentType, { id: def.agentType, ...def });
       }
     }

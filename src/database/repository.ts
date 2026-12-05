@@ -1399,7 +1399,9 @@ export class NexoraRepository {
       for (const s of seeds) {
         if (existingIds.has(s.agentType)) continue;
         const billingUnit = s.agentType === AgentType.MEETING_AGENT ? 'per_hour' : 'per_submission';
-        await fetch(`${base}/agents/${encodeURIComponent(s.agentType)}?key=${apiKey}`, {
+        await fetch(
+          `${base}/agents/${encodeURIComponent(s.agentType)}?currentDocument.exists=false&key=${apiKey}`,
+          {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

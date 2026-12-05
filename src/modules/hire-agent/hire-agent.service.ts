@@ -3,13 +3,13 @@ import fs from 'fs/promises';
 import path from 'path';
 import { logger } from '../../utils/logger';
 import { paystackService } from '../../tools/paystack.service';
+import { getLivePricingConfig } from '../../tools/pricing.service';
 import { uploadToFirebaseStorage } from '../../tools/firebase-storage.service';
 import {
   computeMeetingCostCents,
   computeMinutesFromCents,
   HIRE_AGENT_CUSTOM_AVATAR_FEE_CENTS,
   HIRE_AGENT_HOURLY_RATE_CENTS,
-  HIRE_AGENT_HOURLY_RATE_USD,
   HIRE_CREDIT_PACKAGES,
   HireAgentProfileRecord,
   hireAgentStore,
@@ -155,11 +155,25 @@ export class HireAgentService {
     return (process.env.TAVUS_API_KEY || '').trim();
   }
 
-  public getConfig() {
+  private async getLiveHourlyRateCents(): Promise<number> {
+    try {
+      const live = await getLivePricingConfig();
+      if (Number.isFinite(live.hireAgentHourlyRateCents) && live.hireAgentHourlyRateCents > 0) {
+        return Math.round(live.hireAgentHourlyRateCents);
+      }
+    } catch {
+      // fall back to default constant
+    }
+    return HIRE_AGENT_HOURLY_RATE_CENTS;
+  }
+
+  public async getConfig() {
+    const hourlyRateCents = await this.getLiveHourlyRateCents();
+    const hourlyRateUsd = Number((hourlyRateCents / 100).toFixed(2));
     return {
-      hourlyRateUsd: HIRE_AGENT_HOURLY_RATE_USD,
-      hourlyRateCents: HIRE_AGENT_HOURLY_RATE_CENTS,
-      perMinuteUsd: Number((HIRE_AGENT_HOURLY_RATE_USD / 60).toFixed(2)),
+      hourlyRateUsd,
+      hourlyRateCents,
+      perMinuteUsd: Number((hourlyRateUsd / 60).toFixed(2)),
       customAvatarFeeUsd: HIRE_AGENT_CUSTOM_AVATAR_FEE_CENTS / 100,
       customAvatarFeeCents: HIRE_AGENT_CUSTOM_AVATAR_FEE_CENTS,
       packages: HIRE_CREDIT_PACKAGES,
@@ -290,18 +304,20 @@ export class HireAgentService {
       .filter((v) => v.userUid === params.userUid)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
+    const config = await this.getConfig();
+
     return {
       wallet: {
         ...wallet,
         balanceDollars: (wallet.balanceCentsUsd / 100).toFixed(2),
-        remainingMinutes: computeMinutesFromCents(wallet.balanceCentsUsd),
+        remainingMinutes: computeMinutesFromCents(wallet.balanceCentsUsd, config.hourlyRateCents),
       },
       transactions,
       agents,
       meetings,
       avatars,
       voices,
-      config: this.getConfig(),
+      config,
     };
   }
 
@@ -944,11 +960,15 @@ export class HireAgentService {
     });
 
     const maxDurationMinutes = Math.max(5, Math.min(240, Math.round(params.maxDurationMinutes)));
-    const reservedCentsUsd = computeMeetingCostCents(maxDurationMinutes);
+    const liveHourlyRateCents = await this.getLiveHourlyRateCents();
+    const liveHourlyRateUsdLabel = Number.isInteger(liveHourlyRateCents / 100)
+      ? String(liveHourlyRateCents / 100)
+      : (liveHourlyRateCents / 100).toFixed(2);
+    const reservedCentsUsd = computeMeetingCostCents(maxDurationMinutes, liveHourlyRateCents);
 
     if (wallet.balanceCentsUsd < reservedCentsUsd) {
       throw new Error(
-        `Insufficient credits. A ${maxDurationMinutes}-minute meeting reserves $${(reservedCentsUsd / 100).toFixed(2)} ($${HIRE_AGENT_HOURLY_RATE_USD}/hr), and your balance is $${(wallet.balanceCentsUsd / 100).toFixed(2)}. Unused minutes are automatically refunded when the call ends early.`,
+        `Insufficient credits. A ${maxDurationMinutes}-minute meeting reserves $${(reservedCentsUsd / 100).toFixed(2)} ($${liveHourlyRateUsdLabel}/hr), and your balance is $${(wallet.balanceCentsUsd / 100).toFixed(2)}. Unused minutes are automatically refunded when the call ends early.`,
       );
     }
 
@@ -995,6 +1015,7 @@ export class HireAgentService {
       dispatchMode: params.dispatchMode,
       scheduledFor: params.dispatchMode === 'SCHEDULED' ? params.scheduledFor : undefined,
       maxDurationMinutes,
+      hourlyRateCents: liveHourlyRateCents,
       reservedCentsUsd,
       billedCentsUsd: 0,
       refundedCentsUsd: 0,
@@ -1191,7 +1212,15 @@ export class HireAgentService {
 
     meeting.actualDurationSeconds = elapsedSec;
     const billedMinutes = Math.max(1, Math.ceil(elapsedSec / 60));
-    const billedCents = Math.min(meeting.reservedCentsUsd, computeMeetingCostCents(billedMinutes));
+    const inferredRateCents =
+      meeting.maxDurationMinutes > 0 && meeting.reservedCentsUsd > 0
+        ? Math.round((meeting.reservedCentsUsd / meeting.maxDurationMinutes) * 60)
+        : HIRE_AGENT_HOURLY_RATE_CENTS;
+    const rateCents = meeting.hourlyRateCents || inferredRateCents;
+    const billedCents = Math.min(
+      meeting.reservedCentsUsd,
+      computeMeetingCostCents(billedMinutes, rateCents),
+    );
     meeting.billedCentsUsd = billedCents;
 
     const unusedCents = Math.max(0, meeting.reservedCentsUsd - billedCents);
@@ -1408,6 +1437,7 @@ export class HireAgentService {
     const existing = state.transactions.find(
       (t) => t.reference === params.reference && t.type === 'TOPUP' && t.status === 'COMPLETED',
     );
+    const liveRateCents = await this.getLiveHourlyRateCents();
     const wallet = this.getOrCreateWallet({ userUid: params.userUid, email: params.email });
     if (existing) {
       return {
@@ -1415,7 +1445,7 @@ export class HireAgentService {
         alreadyCredited: true,
         creditedCents: existing.amountCentsUsd,
         balanceCentsUsd: wallet.balanceCentsUsd,
-        remainingMinutes: computeMinutesFromCents(wallet.balanceCentsUsd),
+        remainingMinutes: computeMinutesFromCents(wallet.balanceCentsUsd, liveRateCents),
       };
     }
 
@@ -1426,7 +1456,7 @@ export class HireAgentService {
         alreadyCredited: false,
         creditedCents: 0,
         balanceCentsUsd: wallet.balanceCentsUsd,
-        remainingMinutes: computeMinutesFromCents(wallet.balanceCentsUsd),
+        remainingMinutes: computeMinutesFromCents(wallet.balanceCentsUsd, liveRateCents),
         status: result.status,
       };
     }
@@ -1456,7 +1486,7 @@ export class HireAgentService {
       alreadyCredited: false,
       creditedCents: result.creditCents,
       balanceCentsUsd: targetWallet.balanceCentsUsd,
-      remainingMinutes: computeMinutesFromCents(targetWallet.balanceCentsUsd),
+      remainingMinutes: computeMinutesFromCents(targetWallet.balanceCentsUsd, liveRateCents),
     };
   }
 

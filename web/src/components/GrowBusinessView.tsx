@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { PdfViewer } from './PdfViewer';
+import { loadOrSeedFirestoreAgents } from '../firebase';
 
 interface TwinFaceOption {
   faceId: string;
@@ -451,9 +452,10 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
     Promise.all([
       apiFetch(`/api/v1/hire-agent/faces${uidQ}`).then((r) => r.json()).catch(() => null),
       apiFetch(`/api/v1/hire-agent/voices${uidQ}`).then((r) => r.json()).catch(() => null),
+      loadOrSeedFirestoreAgents().catch(() => []),
       apiFetch('/api/v1/pricing').then((r) => r.json()).catch(() => null),
     ])
-      .then(([facesJson, voicesJson, pricingJson]) => {
+      .then(([facesJson, voicesJson, fsAgents, pricingJson]) => {
         if (!active) return;
         const customFaces: TwinFaceOption[] = Array.isArray(facesJson?.data?.customAvatars)
           ? facesJson.data.customAvatars
@@ -503,7 +505,12 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
           : [];
         setTwinVoices([...clonedVoices, ...stockVoices]);
 
-        if (typeof pricingJson?.data?.tavusHourlyRateUsd === 'number') {
+        const fsMeeting = Array.isArray(fsAgents)
+          ? fsAgents.find((a: any) => a.agentType === 'MEETING_AGENT')
+          : null;
+        if (fsMeeting && typeof fsMeeting.costPerSubmissionCents === 'number') {
+          setTwinHourlyRateUsd(fsMeeting.costPerSubmissionCents / 100);
+        } else if (typeof pricingJson?.data?.tavusHourlyRateUsd === 'number') {
           setTwinHourlyRateUsd(pricingJson.data.tavusHourlyRateUsd);
         }
       })
