@@ -124,6 +124,9 @@ export interface BusinessGrowthLead {
   sequenceStepSent: 0 | 1 | 2 | 3;
   draftSubject: string;
   draftBody: string;
+  qaScore?: number;
+  qaReviewedAt?: string;
+  qaNotes?: string[];
   lastSentAt?: string;
   nextFollowUpAt?: string;
   pendingReplyDraft?: {

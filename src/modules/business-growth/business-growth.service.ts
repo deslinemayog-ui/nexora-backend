@@ -87,8 +87,31 @@ export interface CreateCampaignInput {
   status?: CampaignStatus;
 }
 
+export interface EmailQualityEvaluationResult {
+  approved: boolean;
+  qualityScore: number;
+  correctedCompanyName?: string;
+  polishedSubject?: string;
+  polishedBody?: string;
+  issuesFixed?: string[];
+  rejectReason?: string;
+}
+
 export interface BusinessGrowthTestHooks {
   searchLeads?: (campaign: BusinessGrowthCampaign, limit: number) => Promise<DiscoveredLeadCandidate[]>;
+  evaluateEmail?: (params: {
+    campaign: BusinessGrowthCampaign;
+    lead: {
+      companyName: string;
+      websiteUrl?: string;
+      contactEmail: string;
+      contactName?: string;
+      location?: string;
+      snippet?: string;
+    };
+    subject: string;
+    body: string;
+  }) => Promise<EmailQualityEvaluationResult | null>;
   sendEmail?: (params: {
     to: string;
     subject: string;
@@ -309,6 +332,20 @@ function hasStaleMultiCountryOrSlopTemplate(campaign: BusinessGrowthCampaign): b
   ) {
     return true;
   }
+  // Detect duplicate Sales Room CTA or CTA pasted after signature
+  if (campaign.salesRoomUrl) {
+    const urlHits = step1Body.split(campaign.salesRoomUrl).length - 1;
+    if (urlHits >= 2) return true;
+  }
+  const sigMatch = /\n\s*(?:Best(?:\s+regards|\s+wishes)?|Regards|Sincerely|Cheers)\s*,/i.exec(
+    step1Body,
+  );
+  if (sigMatch && sigMatch.index !== undefined) {
+    const afterSig = step1Body.slice(sigMatch.index);
+    if (/https?:\/\/|\{\{\s*(?:meetingLink|bookingLink)\s*\}\}/i.test(afterSig)) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -458,6 +495,263 @@ export function extractBusinessEmailFromHtml(
   return uniqueValid[0];
 }
 
+const FREE_WEBMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.co.uk',
+  'yahoo.co.za',
+  'hotmail.com',
+  'hotmail.co.uk',
+  'outlook.com',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'protonmail.com',
+  'proton.me',
+  'aol.com',
+  'ymail.com',
+  'zohomail.com',
+]);
+
+const LISTICLE_TITLE_PATTERN =
+  /\b(?:top\s+\d+|best\s+\d+|list\s+of|directory\s+of|\d+\s+best|\d+\s+top|company\s+recruitment\s+emails|recruitment\s+emails|email\s+list|email\s+addresses|companies\s+in\b|agencies\s+in\b|recruiters\s+in\b|hiring\s+in\b|jobs\s+in\b|vacancies\s+in\b|how\s+to\b|guide\s+to\b)\b/i;
+
+const LISTICLE_URL_PATTERN =
+  /(?:\/blog\/|\/article\/|\/articles\/|\/news\/|\/list-of-|\/top-\d+|\/best-\d+|\/directory\/|\/recruitment-emails|\/email-list|\/companies-in-)/i;
+
+export function isListicleOrDirectoryPage(title?: string, url?: string): boolean {
+  const cleanTitle = String(title || '').trim();
+  const cleanUrl = String(url || '').trim();
+  if (cleanTitle && LISTICLE_TITLE_PATTERN.test(cleanTitle)) return true;
+  if (cleanUrl && LISTICLE_URL_PATTERN.test(cleanUrl)) return true;
+  return false;
+}
+
+export function formatCompanyNameFromDomain(domain: string): string {
+  const host = normalizeDomain(domain);
+  if (!host || FREE_WEBMAIL_DOMAINS.has(host)) return '';
+  const root = host.split('.')[0] || '';
+  if (!root || root.length < 2) return '';
+  return root
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+export function normalizeCompanyAcronymCasing(text: string): string {
+  return String(text || '').replace(/\b([A-Za-z0-9]{2,})\s+Ai\b/g, '$1 AI');
+}
+
+export function stripWebPageCompanyPrefixes(raw: string): string {
+  let out = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .replace(/[|\-–—:]+$/, '')
+    .trim();
+
+  for (let pass = 0; pass < 4; pass += 1) {
+    const prev = out;
+    out = out
+      .replace(
+        /^(?:contact\s+us|get\s+in\s+touch(?:\s+with)?|reach\s+out(?:\s+to)?|about\s+us|welcome\s+to|home\s+page|careers?\s+(?:at|with|in)|jobs?\s+(?:at|with|in)|work\s+(?:at|with)|apply\s+(?:at|to|with)|join\s+us(?:\s+at)?|connect\s+with|talk\s+to|speak\s+(?:to|with)|find\s+us(?:\s+at)?)(?:\s*[:|\-–—]\s*|\s+)/i,
+        '',
+      )
+      .replace(/^(?:contact|about|home|careers?|jobs?|apply|enquiries|inquiries)\s*[:|\-–—]\s+/i, '')
+      .replace(
+        /\s*(?:[:|\-–—]\s*(?:contact(?:\s+us)?|about(?:\s+us)?|home(?:\s+page)?|careers?|jobs?|get\s+in\s+touch|official\s+(?:site|website)|enquiries|inquiries)|(?:contact\s+us|about\s+us|get\s+in\s+touch|home\s+page))\s*$/i,
+        '',
+      )
+      .replace(/^[:|\-–—,\s]+|[:|\-–—,\s]+$/g, '')
+      .trim();
+
+    const contactNoSepMatch =
+      /^contact\s+(?!(?:cent(?:er|re)|lens(?:es)?|solutions?|services?|management|database|list|form|page|info|details|us)\b)(.+)$/i.exec(
+        out,
+      );
+    if (contactNoSepMatch?.[1] && contactNoSepMatch[1].trim().length >= 2) {
+      out = contactNoSepMatch[1].trim();
+    }
+
+    const aboutNoSepMatch = /^about\s+(?!(?:us|me|face)\b)([A-Z][A-Za-z0-9&'.-]*(?:\s+.*)?)$/.exec(
+      out,
+    );
+    if (aboutNoSepMatch?.[1] && aboutNoSepMatch[1].trim().length >= 2) {
+      out = aboutNoSepMatch[1].trim();
+    }
+
+    if (out === prev) break;
+  }
+
+  return out.length >= 2 ? out : '';
+}
+
+function normalizeStandaloneCompanyName(rawTitle: string, websiteUrl: string): string {
+  const clean = stripWebPageCompanyPrefixes(rawTitle);
+  const genericPageTitle = /^(?:home|welcome|contact(?:\s+us)?|about(?:\s+us)?|index|main)$/i;
+  if (
+    !clean ||
+    clean.length > 55 ||
+    genericPageTitle.test(clean) ||
+    isListicleOrDirectoryPage(clean)
+  ) {
+    return formatCompanyNameFromDomain(websiteUrl) || normalizeDomain(websiteUrl) || clean;
+  }
+  return clean;
+}
+
+function cleanExtractedCompanyLabel(raw: string): string {
+  const stripped = String(raw || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\s*(?:\d{1,3}[.)]\s*|[-•*·]+\s*)/, '')
+    .replace(/^(?:company|organization|organisation|agency|employer|firm|name)\s*[:\-–]\s*/i, '')
+    .replace(/\s*(?:email|e-mail|mail|contact(?:\s+email)?|website|apply|hr|careers?)\s*[:\-–]?\s*$/i, '')
+    .trim()
+    .replace(/[:\-–|,/]+$/, '')
+    .trim();
+
+  const label = stripWebPageCompanyPrefixes(stripped);
+  if (!label || label.length < 2 || label.length > 65) return '';
+  if (/@/.test(label) || /^https?:\/\//i.test(label) || /^\+?\d[\d\s\-()]{5,}$/.test(label)) {
+    return '';
+  }
+  if (/^(?:email|e-mail|contact(?:\s+us)?|website|home|about(?:\s+us)?|careers?|jobs?|hr|info|phone|tel|address|apply(?:\s+now)?|unknown|n\/a|none)$/i.test(label)) {
+    return '';
+  }
+  if (isListicleOrDirectoryPage(label)) return '';
+  return label;
+}
+
+function decodeHtmlEmailsInline(rawHtml: string): string {
+  let out = String(rawHtml || '');
+  out = out.replace(
+    /<(?:a|span)\b[^>]*data-cfemail=["']([0-9a-fA-F]+)["'][^>]*>[\s\S]*?<\/(?:a|span)>/gi,
+    (_m, hex) => decodeCloudflareEmail(hex) || ' ',
+  );
+  out = out.replace(/\/cdn-cgi\/l\/email-protection#([0-9a-fA-F]+)/gi, (_m, hex) => {
+    return decodeCloudflareEmail(hex) || ' ';
+  });
+  return out
+    .replace(/&#64;|&#x40;/gi, '@')
+    .replace(/&#46;|&#x2e;/gi, '.')
+    .replace(/&amp;/gi, '&')
+    .replace(/&nbsp;/gi, ' ');
+}
+
+export function extractDirectoryLeadsFromHtml(
+  rawHtml: string,
+  pageUrl: string,
+  defaultLocation?: string,
+): Array<{ companyName: string; contactEmail: string; websiteUrl: string; location?: string }> {
+  if (!rawHtml) return [];
+  const html = decodeHtmlEmailsInline(rawHtml)
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ');
+
+  const results: Array<{
+    companyName: string;
+    contactEmail: string;
+    websiteUrl: string;
+    location?: string;
+  }> = [];
+  const seenEmails = new Set<string>();
+  const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,12}/g;
+
+  const pushLead = (rawLabel: string, rawEmail: string, hasStructuredLabel = true) => {
+    const email = String(rawEmail || '').trim().toLowerCase();
+    if (!isValidBusinessLeadEmail(email) || seenEmails.has(email)) return;
+    const emailDomain = email.split('@')[1] || '';
+    const isWebmail = FREE_WEBMAIL_DOMAINS.has(emailDomain);
+
+    let companyName = hasStructuredLabel ? cleanExtractedCompanyLabel(rawLabel) : '';
+    if (!companyName) {
+      if (isWebmail) return;
+      companyName = formatCompanyNameFromDomain(emailDomain);
+    }
+    if (!companyName) return;
+
+    seenEmails.add(email);
+    const websiteUrl = !isWebmail && emailDomain ? `https://${emailDomain}` : pageUrl;
+    results.push({
+      companyName,
+      contactEmail: email,
+      websiteUrl,
+      location: defaultLocation,
+    });
+  };
+
+  // 1. HTML table rows: pair non-email cell(s) with email cell
+  for (const rowMatch of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const rowHtml = rowMatch[1] || '';
+    const cells = Array.from(rowHtml.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)).map((c) =>
+      (c[1] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+    );
+    if (cells.length === 0) continue;
+    const rowEmails = Array.from(rowHtml.matchAll(emailRegex)).map((m) => m[0]);
+    if (rowEmails.length === 0) continue;
+    const nonEmailCells = cells.filter((c) => c && !/@/.test(c));
+    const candidateLabel = nonEmailCells[0] || '';
+    for (const em of rowEmails) {
+      pushLead(candidateLabel, em, true);
+    }
+  }
+
+  // 2. HTML list items: <li><strong>Company</strong>: email</li> or <li>Company - email</li>
+  for (const liMatch of html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)) {
+    const liHtml = liMatch[1] || '';
+    const emailsInLi = Array.from(liHtml.matchAll(emailRegex)).map((m) => m[0]);
+    if (emailsInLi.length === 0) continue;
+    const boldMatch = liHtml.match(/<(?:strong|b|h[1-6]|a)\b[^>]*>([\s\S]*?)<\/(?:strong|b|h[1-6]|a)>/i);
+    const boldText = boldMatch ? boldMatch[1]!.replace(/<[^>]+>/g, ' ').trim() : '';
+    const liPlain = liHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const beforeEmail = liPlain.split(emailsInLi[0]!)[0] || '';
+    const hasBoldLabel = Boolean(boldText && !/@/.test(boldText) && cleanExtractedCompanyLabel(boldText));
+    const hasDelimitedLabel = /[:\-–—|]\s*$/.test(beforeEmail);
+    const candidateLabel = hasBoldLabel ? boldText : beforeEmail;
+    for (const em of emailsInLi) {
+      pushLead(candidateLabel, em, hasBoldLabel || hasDelimitedLabel);
+    }
+  }
+
+  // 3. Heading/Bold blocks followed shortly by an email
+  const headingRe = /<(?:h[1-6]|strong|b)\b[^>]*>([\s\S]*?)<\/(?:h[1-6]|strong|b)>/gi;
+  for (const hMatch of html.matchAll(headingRe)) {
+    const rawHeading = (hMatch[1] || '').replace(/<[^>]+>/g, ' ').trim();
+    const label = cleanExtractedCompanyLabel(rawHeading);
+    if (!label) continue;
+    const startIdx = (hMatch.index || 0) + hMatch[0].length;
+    const sliceAfter = html.slice(startIdx, startIdx + 500).split(/<(?:h[1-6]|strong|b)\b/i)[0] || '';
+    const emailsAfter = Array.from(
+      sliceAfter.replace(/<[^>]+>/g, ' ').matchAll(emailRegex),
+    ).map((m) => m[0]);
+    if (emailsAfter.length > 0 && emailsAfter.length <= 2) {
+      pushLead(label, emailsAfter[0]!, true);
+    }
+  }
+
+  // 4. Plain-text line pairs (e.g. "1. Kipps Employment Agency - info@kipps.co.zw")
+  const blockText = html
+    .replace(/<(?:br|\/p|\/div|\/li|\/tr|\/h[1-6])\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ');
+  for (const rawLine of blockText.split(/\n+/)) {
+    const line = rawLine.replace(/\s+/g, ' ').trim();
+    if (!line || line.length > 220) continue;
+    const emMatch = line.match(emailRegex);
+    if (!emMatch) continue;
+    const email = emMatch[0]!;
+    const beforeEmail = line.split(email)[0] || '';
+    const hasDelimitedLabel = /[:\-–—|]\s*$/.test(beforeEmail);
+    pushLead(beforeEmail, email, hasDelimitedLabel);
+  }
+
+  return results;
+}
+
 function todayYmd(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -526,6 +820,64 @@ function renderTemplate(text: string, vars: Record<string, string>): string {
   const safeGreeting = vars.leadName || formatLeadGreetingName(undefined, vars.leadCompany);
   out = out.replace(/\b(?:Dear|Hi|Hello)\s+there\s*,/gi, `Hi ${safeGreeting},`);
   return out;
+}
+
+function enforceSinglePreSignatureLink(
+  body: string,
+  effectiveLink?: string,
+  repLabel?: string,
+): { body: string; modified: boolean } {
+  let out = String(body || '').trim();
+  const original = out;
+  const link = String(effectiveLink || '').trim();
+  const hasHttpLink = /^https?:\/\//i.test(link);
+
+  // Strip duplicate CTA / URL blocks appended after signature
+  const sigRe = /\n\s*(?:Best(?:\s+regards|\s+wishes)?|Warm\s+regards|Kind\s+regards|Regards|Sincerely|Cheers)\s*,/i;
+  const sigMatch = sigRe.exec(out);
+  if (sigMatch && sigMatch.index !== undefined) {
+    const beforeSig = out.slice(0, sigMatch.index).trimEnd();
+    const afterSig = out.slice(sigMatch.index);
+    const cleanedAfter = afterSig
+      .split(/\n{2,}/)
+      .filter((para, idx) => idx === 0 || !/https?:\/\/|\bspeak\s+live\b|\bmeeting\s+link\b/i.test(para))
+      .join('\n\n')
+      .trim();
+    out = `${beforeSig}\n\n${cleanedAfter}`.trim();
+  }
+
+  // Deduplicate exact URL if it still appears more than once
+  if (hasHttpLink && out.split(link).length - 1 > 1) {
+    let seenFirst = false;
+    out = out
+      .split('\n')
+      .filter((line) => {
+        if (!line.includes(link)) return true;
+        if (!seenFirst) {
+          seenFirst = true;
+          return true;
+        }
+        return false;
+      })
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  // Ensure the URL wasn't lost when stripping post-signature links
+  if (hasHttpLink && !out.includes(link)) {
+    const ctaLine = repLabel
+      ? `If you'd like to explore how it works right away, you can speak live with our AI representative (${repLabel}'s AI Twin) here:\n${link}`
+      : `You can explore more and connect directly here:\n${link}`;
+    const postSigMatch = sigRe.exec(out);
+    if (postSigMatch && postSigMatch.index !== undefined) {
+      out = `${out.slice(0, postSigMatch.index).trimEnd()}\n\n${ctaLine}\n\n${out.slice(postSigMatch.index).trimStart()}`;
+    } else {
+      out = `${out}\n\n${ctaLine}`;
+    }
+  }
+
+  return { body: out, modified: out !== original };
 }
 
 function plainTextToHtml(text: string): string {
@@ -823,23 +1175,50 @@ export class BusinessGrowthService {
     if (introTpl) {
       const effectiveLink =
         this.getEffectiveMeetingLink(campaign) || 'reply directly to schedule';
+      const displaySenderCompany = normalizeCompanyAcronymCasing(campaign.companyName);
       for (const lead of businessGrowthStore.listLeads(campaignId)) {
         if (lead.status !== 'PENDING_REVIEW') continue;
         const cleanLeadLoc = sanitizeSingleLeadLocation(lead.location);
+        const cleanLeadCompany =
+          normalizeStandaloneCompanyName(lead.companyName, lead.websiteUrl || '') ||
+          lead.companyName;
         const vars = {
-          leadCompany: lead.companyName || 'your team',
-          leadName: formatLeadGreetingName(lead.contactName, lead.companyName),
+          leadCompany: cleanLeadCompany || 'your team',
+          leadName: formatLeadGreetingName(lead.contactName, cleanLeadCompany),
           leadLocation: cleanLeadLoc,
           leadMarket: cleanLeadLoc,
           leadLocationPhrase: cleanLeadLoc ? ` in ${cleanLeadLoc}` : '',
           senderName: campaign.ownerName,
-          companyName: campaign.companyName,
+          companyName: displaySenderCompany,
           bookingLink: effectiveLink,
           meetingLink: effectiveLink,
         };
-        lead.draftSubject = renderTemplate(introTpl.subject, vars);
-        lead.draftBody = renderTemplate(introTpl.body, vars);
-        lead.updatedAt = new Date().toISOString();
+        const rawSubject = renderTemplate(introTpl.subject, vars);
+        const rawBody = renderTemplate(introTpl.body, vars);
+        const qa = await this.evaluateAndPolishLeadDraft(
+          campaign,
+          {
+            companyName: cleanLeadCompany,
+            websiteUrl: lead.websiteUrl,
+            contactEmail: lead.contactEmail,
+            contactName: lead.contactName,
+            location: cleanLeadLoc,
+            snippet: lead.snippet,
+          },
+          rawSubject,
+          rawBody,
+        );
+        const nowIso = new Date().toISOString();
+        lead.companyName = qa.companyName;
+        lead.draftSubject = qa.subject;
+        lead.draftBody = qa.body;
+        lead.qaScore = qa.qualityScore;
+        lead.qaReviewedAt = nowIso;
+        lead.qaNotes = qa.issuesFixed;
+        if (!qa.approved) {
+          lead.status = 'SKIPPED';
+        }
+        lead.updatedAt = nowIso;
         businessGrowthStore.saveLead(lead);
       }
     }
@@ -996,6 +1375,260 @@ export class BusinessGrowthService {
     }
   }
 
+  private async evaluateAndPolishLeadDraft(
+    campaign: BusinessGrowthCampaign,
+    lead: {
+      companyName: string;
+      websiteUrl?: string;
+      contactEmail: string;
+      contactName?: string;
+      location?: string;
+      snippet?: string;
+    },
+    draftSubject: string,
+    draftBody: string,
+  ): Promise<{
+    approved: boolean;
+    qualityScore: number;
+    companyName: string;
+    subject: string;
+    body: string;
+    issuesFixed: string[];
+    rejectReason?: string;
+  }> {
+    const issuesFixed: string[] = [];
+    const rawCompany = String(lead.companyName || '').trim();
+    const cleanCompany =
+      normalizeStandaloneCompanyName(rawCompany, lead.websiteUrl || '') || rawCompany;
+
+    if (!cleanCompany || cleanCompany.length < 2 || isListicleOrDirectoryPage(cleanCompany)) {
+      return {
+        approved: false,
+        qualityScore: 0,
+        companyName: cleanCompany || rawCompany,
+        subject: draftSubject.trim(),
+        body: draftBody.trim(),
+        issuesFixed,
+        rejectReason: 'Company name is a directory/article title, not a real business',
+      };
+    }
+
+    let subject = String(draftSubject || '').trim();
+    let body = String(draftBody || '').trim();
+
+    if (cleanCompany !== rawCompany && rawCompany) {
+      const rawRe = new RegExp(escapeRegExp(rawCompany), 'gi');
+      subject = subject.replace(rawRe, cleanCompany);
+      body = body.replace(rawRe, cleanCompany);
+      issuesFixed.push('Cleaned webpage prefix from company name');
+    }
+
+    // Also scrub leftover phrasing like "at Contact Michael Page" if rawCompany differed slightly
+    const strippedViaHelper = stripWebPageCompanyPrefixes(rawCompany);
+    if (strippedViaHelper && strippedViaHelper !== rawCompany) {
+      const hiBrokenRe = new RegExp(
+        `\\b(Hi|Hello|Dear)\\s+${escapeRegExp(rawCompany)}(\\s+Team)?\\s*,`,
+        'gi',
+      );
+      body = body.replace(hiBrokenRe, `$1 ${cleanCompany}$2,`);
+    }
+
+    const displaySenderCompany = normalizeCompanyAcronymCasing(campaign.companyName.trim());
+    const casedSubject = normalizeCompanyAcronymCasing(subject);
+    const casedBody = normalizeCompanyAcronymCasing(body);
+    if (casedSubject !== subject || casedBody !== body) {
+      subject = casedSubject;
+      body = casedBody;
+      issuesFixed.push('Normalized brand acronym casing');
+    }
+
+    const safeGreeting = formatLeadGreetingName(lead.contactName, cleanCompany);
+    const fixedGreetingBody = body.replace(/^\s*(?:Dear|Hi|Hello)\s+there\s*,/im, `Hi ${safeGreeting},`);
+    if (fixedGreetingBody !== body) {
+      body = fixedGreetingBody;
+      issuesFixed.push('Replaced generic greeting with recipient company team greeting');
+    }
+
+    const effectiveLink = this.getEffectiveMeetingLink(campaign) || '';
+    const repLabel = campaign.representativeFaceName || campaign.ownerName;
+    const linkPass = enforceSinglePreSignatureLink(
+      body,
+      /^https?:\/\//i.test(effectiveLink) ? effectiveLink : undefined,
+      repLabel,
+    );
+    if (linkPass.modified) {
+      body = linkPass.body;
+      issuesFixed.push('Enforced single pre-signature meeting link');
+    }
+
+    let companyName = cleanCompany;
+    let qualityScore = 88;
+    let aiResult: EmailQualityEvaluationResult | null = null;
+
+    if (this.testHooks.evaluateEmail) {
+      try {
+        aiResult = await this.testHooks.evaluateEmail({
+          campaign,
+          lead: {
+            ...lead,
+            companyName,
+          },
+          subject,
+          body,
+        });
+      } catch (err) {
+        logger.warn({ err, companyName }, 'evaluateEmail test hook failed; using deterministic QA');
+      }
+    } else if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      const prompt = `Review and QA-proofread this B2B cold outreach email before it is queued or sent.
+
+RECIPIENT METADATA:
+- Extracted Company Name: ${companyName}
+- Website: ${lead.websiteUrl || 'N/A'}
+- Contact Email: ${lead.contactEmail}
+- Target Customer Description: ${campaign.targetCustomer}
+- Lead Location: ${lead.location || 'N/A'}
+${lead.snippet ? `- Page Snippet: ${lead.snippet}` : ''}
+
+SENDER IDENTITY (DO NOT CHANGE OR INVENT):
+- Sender Name: ${campaign.ownerName}
+- Sender Company: ${displaySenderCompany}
+- Meeting / Sales Room Link (MUST appear ONCE before "Best regards," if URL): ${effectiveLink || 'Reply directly to schedule'}
+
+CURRENT DRAFT:
+Subject: ${subject}
+
+Body:
+${body}
+
+QA CHECKLIST:
+1. COMPANY NAME VERIFICATION: Is "${companyName}" a real business/agency (not a scraped webpage title like "Contact Michael Page Africa", "About Us", a blog article title, or generic junk)? Strip any remaining navigation words into "correctedCompanyName", OR set "approved": false with "rejectReason" if it is NOT a real business or relevant prospect.
+2. NATURAL HUMAN PROOFREADING: Rewrite any robotic, awkward, or unnatural phrasing (e.g. "at Contact X", weird greetings, broken grammar, casing bugs like "Nexora Ai" -> "Nexora AI", or multi-country lists). Keep the email persuasive, sharp, concise (100-150 words), with bullet points preserved where helpful.
+3. LINK & SIGN-OFF HYGIENE: Ensure the meeting/Sales Room link appears ONCE right before "Best regards," and NEVER after the sign-off. Sign off cleanly with "${campaign.ownerName}" and "${displaySenderCompany}". Never leave any "{{...}}" template tags.
+
+Return ONLY valid JSON matching:
+{
+  "approved": true,
+  "qualityScore": 92,
+  "correctedCompanyName": "${companyName}",
+  "polishedSubject": "...",
+  "polishedBody": "...",
+  "issuesFixed": ["short list of fixes made, or empty array"],
+  "rejectReason": "only when approved is false"
+}`;
+
+      try {
+        const rawAi = await callOpenClawJson(
+          prompt,
+          campaign.userUid || campaign.id,
+          'You are an executive B2B email QA editor and deliverability reviewer. Output ONLY valid JSON. Never include markdown fences.',
+          15000,
+        );
+        if (rawAi && typeof rawAi === 'object') {
+          aiResult = {
+            approved: rawAi.approved !== false,
+            qualityScore: Number.isFinite(Number(rawAi.qualityScore))
+              ? Math.max(0, Math.min(100, Math.round(Number(rawAi.qualityScore))))
+              : 85,
+            correctedCompanyName:
+              typeof rawAi.correctedCompanyName === 'string'
+                ? rawAi.correctedCompanyName.trim()
+                : undefined,
+            polishedSubject:
+              typeof rawAi.polishedSubject === 'string'
+                ? rawAi.polishedSubject.trim()
+                : undefined,
+            polishedBody:
+              typeof rawAi.polishedBody === 'string' ? rawAi.polishedBody.trim() : undefined,
+            issuesFixed: Array.isArray(rawAi.issuesFixed)
+              ? rawAi.issuesFixed.map(String).filter(Boolean).slice(0, 8)
+              : [],
+            rejectReason:
+              typeof rawAi.rejectReason === 'string' ? rawAi.rejectReason.trim() : undefined,
+          };
+        }
+      } catch (err) {
+        logger.warn({ err, companyName }, 'AI email QA evaluator failed; using deterministic QA');
+      }
+    }
+
+    if (aiResult) {
+      if (Number.isFinite(aiResult.qualityScore)) {
+        qualityScore = Math.max(0, Math.min(100, Math.round(aiResult.qualityScore)));
+      }
+      if (Array.isArray(aiResult.issuesFixed)) {
+        for (const note of aiResult.issuesFixed) {
+          if (note && !issuesFixed.includes(note)) issuesFixed.push(note);
+        }
+      }
+
+      if (aiResult.approved === false) {
+        return {
+          approved: false,
+          qualityScore,
+          companyName,
+          subject,
+          body,
+          issuesFixed,
+          rejectReason: aiResult.rejectReason || 'Rejected by AI email QA evaluator',
+        };
+      }
+
+      if (aiResult.correctedCompanyName) {
+        const cleanedCorrected =
+          stripWebPageCompanyPrefixes(aiResult.correctedCompanyName) ||
+          aiResult.correctedCompanyName.trim();
+        if (
+          cleanedCorrected.length >= 2 &&
+          cleanedCorrected.length <= 65 &&
+          !isListicleOrDirectoryPage(cleanedCorrected)
+        ) {
+          companyName = cleanedCorrected;
+        }
+      }
+
+      if (
+        aiResult.polishedSubject &&
+        aiResult.polishedSubject.length >= 4 &&
+        aiResult.polishedSubject.length <= 140 &&
+        !/\{\{|\}\}/.test(aiResult.polishedSubject)
+      ) {
+        subject = normalizeCompanyAcronymCasing(aiResult.polishedSubject);
+      }
+
+      if (
+        aiResult.polishedBody &&
+        aiResult.polishedBody.length >= 60 &&
+        !/\{\{|\}\}/.test(aiResult.polishedBody)
+      ) {
+        const identityText = `${campaign.companyName} ${campaign.ownerName}`;
+        const introducedEmpire =
+          !/empire\s+digitals/i.test(identityText) &&
+          /\bEmpire\s+Digitals\b/i.test(aiResult.polishedBody);
+        const droppedHttpLink =
+          /^https?:\/\//i.test(effectiveLink) && !aiResult.polishedBody.includes(effectiveLink);
+
+        if (!introducedEmpire && !droppedHttpLink) {
+          const postAiLinkPass = enforceSinglePreSignatureLink(
+            normalizeCompanyAcronymCasing(aiResult.polishedBody),
+            /^https?:\/\//i.test(effectiveLink) ? effectiveLink : undefined,
+            repLabel,
+          );
+          body = postAiLinkPass.body;
+        }
+      }
+    }
+
+    return {
+      approved: true,
+      qualityScore,
+      companyName,
+      subject,
+      body,
+      issuesFixed,
+    };
+  }
+
   private async buildOutreachKit(
     campaign: BusinessGrowthCampaign,
   ): Promise<BusinessGrowthOutreachKit> {
@@ -1108,17 +1741,23 @@ Return ONLY valid JSON:
       return tpl;
     });
 
-    // Guarantee that if Representative AI Twin is enabled, step 1 clearly invites prospects to click the Sales Room link
+    // Guarantee that if Representative AI Twin is enabled, step 1 includes the Sales Room link ONCE before signature
     if (campaign.representativeTwinEnabled && campaign.salesRoomUrl && parsedSequence[0]) {
       const step1Body = parsedSequence[0].body;
       const hasUrl =
         step1Body.includes(campaign.salesRoomUrl) ||
         /\{\{\s*(?:meetingLink|bookingLink)\s*\}\}/i.test(step1Body);
-      const hasHearMore = /ready to hear more/i.test(step1Body);
-      if (!hasUrl || !hasHearMore) {
+      if (!hasUrl) {
+        const ctaSentence = `If you'd like to explore how it works right away, speak live with our AI representative (${repLabel}'s AI Twin) here:\n${campaign.salesRoomUrl}`;
+        const sigMatch = /\n{1,2}(?:Best(?:\s+regards|\s+wishes)?|Regards|Sincerely|Cheers)\s*,/i.exec(
+          step1Body,
+        );
+        const updatedBody = sigMatch
+          ? `${step1Body.slice(0, sigMatch.index).trim()}\n\n${ctaSentence}\n\n${step1Body.slice(sigMatch.index).trim()}`
+          : `${step1Body.trim()}\n\n${ctaSentence}`;
         parsedSequence[0] = {
           ...parsedSequence[0],
-          body: `${step1Body.trim()}\n\nIf you are ready to hear more, please click the meeting link below to speak live with our AI representative (${repLabel}'s AI Twin):\n${campaign.salesRoomUrl}`,
+          body: updatedBody,
         };
       }
     }
@@ -1206,8 +1845,10 @@ Return ONLY valid JSON:
     const company = campaign.companyName;
     const target = campaign.targetCustomer;
     const parsedRegions = parseTargetRegions(campaign.targetRegion);
-    const regionLabel =
-      parsedRegions.length === 1 ? ` in ${parsedRegions[0]}` : '';
+    const singleRegion = parsedRegions.length === 1 ? parsedRegions[0]! : '';
+    const regionAlreadyInTarget =
+      Boolean(singleRegion) && target.toLowerCase().includes(singleRegion.toLowerCase());
+    const regionLabel = singleRegion && !regionAlreadyInTarget ? ` in ${singleRegion}` : '';
     const snippet = campaign.companyKnowledgeText
       .replace(/\s+/g, ' ')
       .trim()
@@ -1217,7 +1858,7 @@ Return ONLY valid JSON:
 
     const ctaLine =
       campaign.representativeTwinEnabled && campaign.salesRoomUrl
-        ? `If you'd like to explore how it works right away, speak live with ${repLabel}'s AI Representative here:\n${campaign.salesRoomUrl}`
+        ? `If you are ready to hear more, please click the meeting link below to speak live with our AI representative (${repLabel}'s AI Twin):\n${campaign.salesRoomUrl}`
         : campaign.bookingLink
           ? `Book a quick 15-minute intro directly here: ${campaign.bookingLink}`
           : `Just reply to this email with two times that work this week for a quick 15-minute call.`;
@@ -1356,10 +1997,18 @@ Return ONLY valid JSON:
       if (verifiedContactsStore.isBlacklisted(email)) continue;
 
       const host = normalizeDomain(c.websiteUrl) || email.split('@')[1] || '';
-      if (ownDomain && host === ownDomain) continue;
+      const emailDomain = email.split('@')[1] || '';
+      if (ownDomain && (host === ownDomain || emailDomain === ownDomain)) continue;
       if (isExcludedLeadHost(host)) continue;
 
-      if (existingEmails.has(email) || (host && existingDomains.has(host))) {
+      const dedupeHost =
+        emailDomain && !FREE_WEBMAIL_DOMAINS.has(emailDomain)
+          ? emailDomain
+          : c.source !== 'directory_article_extract' && !FREE_WEBMAIL_DOMAINS.has(host)
+            ? host
+            : '';
+
+      if (existingEmails.has(email) || (dedupeHost && existingDomains.has(dedupeHost))) {
         skippedDuplicates += 1;
         continue;
       }
@@ -1368,22 +2017,54 @@ Return ONLY valid JSON:
       if (!mxCheck.valid) continue;
 
       existingEmails.add(email);
-      if (host) existingDomains.add(host);
+      if (dedupeHost) existingDomains.add(dedupeHost);
 
       const effectiveLink =
         this.getEffectiveMeetingLink(campaign) || 'reply directly to schedule';
       const cleanLeadLoc = sanitizeSingleLeadLocation(c.location);
+      const cleanCompanyName =
+        normalizeStandaloneCompanyName(c.companyName, c.websiteUrl || '') || c.companyName.trim();
+      const displaySenderCompany = normalizeCompanyAcronymCasing(campaign.companyName);
       const vars = {
-        leadCompany: c.companyName || host || 'your team',
-        leadName: formatLeadGreetingName(c.contactName, c.companyName),
+        leadCompany: cleanCompanyName || host || 'your team',
+        leadName: formatLeadGreetingName(c.contactName, cleanCompanyName),
         leadLocation: cleanLeadLoc,
         leadMarket: cleanLeadLoc,
         leadLocationPhrase: cleanLeadLoc ? ` in ${cleanLeadLoc}` : '',
         senderName: campaign.ownerName,
-        companyName: campaign.companyName,
+        companyName: displaySenderCompany,
         bookingLink: effectiveLink,
         meetingLink: effectiveLink,
       };
+
+      const rawSubject = renderTemplate(introTpl.subject, vars);
+      const rawBody = renderTemplate(introTpl.body, vars);
+      const qa = await this.evaluateAndPolishLeadDraft(
+        campaign,
+        {
+          companyName: cleanCompanyName,
+          websiteUrl: c.websiteUrl,
+          contactEmail: email,
+          contactName: c.contactName,
+          location: cleanLeadLoc,
+          snippet: c.snippet,
+        },
+        rawSubject,
+        rawBody,
+      );
+
+      if (!qa.approved) {
+        logger.info(
+          {
+            campaignId: campaign.id,
+            companyName: cleanCompanyName,
+            contactEmail: email,
+            rejectReason: qa.rejectReason,
+          },
+          'Skipping discovered B2B lead rejected by AI email QA evaluator',
+        );
+        continue;
+      }
 
       const verificationStatus: 'VERIFIED' | 'UNVERIFIED' =
         c.emailVerificationStatus || 'VERIFIED';
@@ -1394,7 +2075,7 @@ Return ONLY valid JSON:
         campaignId: campaign.id,
         userUid: campaign.userUid,
         receiptId: businessGrowthStore.newReceiptId(),
-        companyName: c.companyName.trim(),
+        companyName: qa.companyName,
         websiteUrl: c.websiteUrl,
         contactEmail: email,
         emailVerificationStatus: verificationStatus,
@@ -1411,8 +2092,11 @@ Return ONLY valid JSON:
             : `Matched "${campaign.targetCustomer}"${campaign.targetRegion ? ` in ${campaign.targetRegion}` : ''} with verified domain email`),
         status: 'PENDING_REVIEW',
         sequenceStepSent: 0,
-        draftSubject: renderTemplate(introTpl.subject, vars),
-        draftBody: renderTemplate(introTpl.body, vars),
+        draftSubject: qa.subject,
+        draftBody: qa.body,
+        qaScore: qa.qualityScore,
+        qaReviewedAt: nowIso,
+        qaNotes: qa.issuesFixed,
         thread: [],
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1619,51 +2303,64 @@ Return ONLY valid JSON:
 
     const targetsToScan = rawTargets.slice(0, Math.min(20, limit * 3));
     const enriched: DiscoveredLeadCandidate[] = [];
+    const seenBatchEmails = new Set<string>();
     const batchSize = 5;
     for (let i = 0; i < targetsToScan.length && enriched.length < limit; i += batchSize) {
       const batch = targetsToScan.slice(i, i + batchSize);
       const settled = await Promise.allSettled(
-        batch.map(async (target) => {
-          const host = normalizeDomain(target.websiteUrl);
-          const email = await this.findBusinessEmailFromWebsite(target.websiteUrl, target.snippet);
-          if (email && isValidBusinessLeadEmail(email)) {
-            return {
-              companyName: target.companyName,
-              websiteUrl: target.websiteUrl,
-              contactEmail: email,
+        batch.map(async (target): Promise<DiscoveredLeadCandidate[]> => {
+          const isDirectory = isListicleOrDirectoryPage(target.companyName, target.websiteUrl);
+          if (isDirectory) {
+            const page = await fetchHtmlQuick(target.websiteUrl, 6000).catch(() => null);
+            const htmlPool = [page?.html || '', target.snippet || ''].filter(Boolean).join('\n');
+            const extracted = extractDirectoryLeadsFromHtml(
+              htmlPool,
+              page?.finalUrl || target.websiteUrl,
+              target.location,
+            );
+            return extracted.map((item) => ({
+              companyName: item.companyName,
+              websiteUrl: item.websiteUrl,
+              contactEmail: item.contactEmail,
               emailVerificationStatus: 'VERIFIED' as const,
-              phone: target.phone,
-              location: target.location,
-              source: target.source,
-              snippet: target.snippet,
-              fitScore: 84,
-            } satisfies DiscoveredLeadCandidate;
+              location: item.location,
+              source: 'directory_article_extract',
+              fitScore: 83,
+            }));
           }
 
-          // Keep real companies whose website does not list an email publicly, as UNVERIFIED
-          if (host && !isExcludedLeadHost(host)) {
-            const mx = await hasValidMailDomain(host);
-            if (mx.valid) {
-              return {
-                companyName: target.companyName,
+          const cleanCompanyName = normalizeStandaloneCompanyName(
+            target.companyName,
+            target.websiteUrl,
+          );
+          const email = await this.findBusinessEmailFromWebsite(target.websiteUrl, target.snippet);
+          if (email && isValidBusinessLeadEmail(email)) {
+            return [
+              {
+                companyName: cleanCompanyName,
                 websiteUrl: target.websiteUrl,
-                contactEmail: `info@${host}`,
-                emailVerificationStatus: 'UNVERIFIED' as const,
+                contactEmail: email,
+                emailVerificationStatus: 'VERIFIED' as const,
                 phone: target.phone,
                 location: target.location,
                 source: target.source,
                 snippet: target.snippet,
-                fitScore: 76,
-                fitReason: `Matched "${campaign.targetCustomer}"${campaign.targetRegion ? ` in ${campaign.targetRegion}` : ''} — email not listed publicly on site; confirm or update email before sending.`,
-              } satisfies DiscoveredLeadCandidate;
-            }
+                fitScore: 84,
+              },
+            ];
           }
-          return null;
+          // Strictly take real extracted emails — never generalize or fabricate info@<host> guesses.
+          return [];
         }),
       );
       for (const r of settled) {
-        if (r.status === 'fulfilled' && r.value && enriched.length < limit) {
-          enriched.push(r.value);
+        if (r.status !== 'fulfilled') continue;
+        for (const item of r.value) {
+          if (enriched.length >= limit) break;
+          const emKey = item.contactEmail.toLowerCase();
+          if (seenBatchEmails.has(emKey)) continue;
+          seenBatchEmails.add(emKey);
+          enriched.push(item);
         }
       }
     }
@@ -1875,6 +2572,40 @@ Return ONLY valid JSON:
       if (ov?.body?.trim()) lead.draftBody = ov.body.trim();
       if (lead.draftBody && STALE_PUBLIC_WEB_REGEX.test(lead.draftBody)) {
         lead.draftBody = lead.draftBody.replace(STALE_PUBLIC_WEB_REGEX, baseUrl);
+      }
+
+      if (!lead.qaReviewedAt && !ov?.subject?.trim() && !ov?.body?.trim()) {
+        const qa = await this.evaluateAndPolishLeadDraft(
+          campaign,
+          {
+            companyName: lead.companyName,
+            websiteUrl: lead.websiteUrl,
+            contactEmail: lead.contactEmail,
+            contactName: lead.contactName,
+            location: sanitizeSingleLeadLocation(lead.location),
+            snippet: lead.snippet,
+          },
+          lead.draftSubject,
+          lead.draftBody,
+        );
+        const nowQaIso = new Date().toISOString();
+        lead.companyName = qa.companyName;
+        lead.draftSubject = qa.subject;
+        lead.draftBody = qa.body;
+        lead.qaScore = qa.qualityScore;
+        lead.qaReviewedAt = nowQaIso;
+        lead.qaNotes = qa.issuesFixed;
+        if (!qa.approved) {
+          lead.status = 'SKIPPED';
+          lead.updatedAt = nowQaIso;
+          businessGrowthStore.saveLead(lead);
+          errors.push(
+            `${lead.companyName}: Blocked by AI email QA (${qa.rejectReason || 'low quality'})`,
+          );
+          continue;
+        }
+        lead.updatedAt = nowQaIso;
+        businessGrowthStore.saveLead(lead);
       }
 
       const cleanBody = lead.draftBody.trim();
@@ -2219,7 +2950,7 @@ Return ONLY valid JSON:
       throw new Error('Campaign or lead not found');
     }
 
-    const effectiveLink = this.getEffectiveMeetingLink(campaign);
+    const effectiveLink = this.getEffectiveMeetingLink(campaign) || '';
     const draft = lead.pendingReplyDraft;
     const subject = override?.subject?.trim() || draft?.subject || `Re: ${lead.draftSubject}`;
     const body =
@@ -2263,7 +2994,7 @@ Return ONLY valid JSON:
       .join('\n');
     const guardBlock = kit.doNotPromiseRules.map((r) => `- ${r}`).join('\n');
 
-    const effectiveLink = this.getEffectiveMeetingLink(campaign);
+    const effectiveLink = this.getEffectiveMeetingLink(campaign) || '';
     const aiPrompt = `Draft a concise, helpful B2B email reply on behalf of ${campaign.ownerName} at ${campaign.companyName} to ${lead.companyName}.
 INBOUND EMAIL:
 Subject: ${inbound.subject}

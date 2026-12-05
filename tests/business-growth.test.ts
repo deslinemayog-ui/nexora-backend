@@ -8,7 +8,10 @@ import {
   classifyLeadReplyIntent,
   decodeCloudflareEmail,
   extractBusinessEmailFromHtml,
+  extractDirectoryLeadsFromHtml,
+  isListicleOrDirectoryPage,
   isValidBusinessLeadEmail,
+  stripWebPageCompanyPrefixes,
 } from '../src/modules/business-growth/business-growth.service';
 import { businessGrowthStore } from '../src/modules/business-growth/business-growth.store';
 import {
@@ -900,5 +903,232 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     expect(jobhustlesDraft).not.toContain('Micky');
     expect(jobhustlesDraft).not.toContain('Empire Digitals');
     expect(jobhustlesDraft).not.toContain('South African, Zimbabwean');
+  }, 30000);
+
+  it('extracts individual company leads from directory articles without generalizing emails and keeps Sales Room link single & before signature', async () => {
+    expect(
+      isListicleOrDirectoryPage(
+        'Zimbabwe Company Recruitment Emails',
+        'https://exampleblog.co.zw/zimbabwe-company-recruitment-emails',
+      ),
+    ).toBe(true);
+    expect(isListicleOrDirectoryPage('Apex Talent Recruiters', 'https://apextalent.co.za')).toBe(
+      false,
+    );
+
+    const key = 0x55;
+    const rawAddr = 'hello@cvpeopleafrica.com';
+    const encodedHex =
+      key.toString(16).padStart(2, '0') +
+      Array.from(rawAddr)
+        .map((ch) => (ch.charCodeAt(0) ^ key).toString(16).padStart(2, '0'))
+        .join('');
+
+    const articleHtml = `
+      <html><body>
+        <h1>Zimbabwe Company Recruitment Emails</h1>
+        <table>
+          <tr><th>Company</th><th>Recruitment Email</th></tr>
+          <tr><td>Kipps Employment Agency</td><td>info@kipps.co.zw</td></tr>
+          <tr><td>Lorimak Holdings</td><td><a href="mailto:recruitment@lorimak.co.zw">recruitment@lorimak.co.zw</a></td></tr>
+        </table>
+        <ul>
+          <li><strong>CVPeople Africa</strong> - <a href="/cdn-cgi/l/email-protection" data-cfemail="${encodedHex}">[email protected]</a></li>
+          <li>Sunrise Recruiters: sunriserecruiters@gmail.com</li>
+          <li>Random unlabelled email randomperson@gmail.com</li>
+        </ul>
+      </body></html>
+    `;
+
+    const extracted = extractDirectoryLeadsFromHtml(
+      articleHtml,
+      'https://exampleblog.co.zw/zimbabwe-company-recruitment-emails',
+      'Zimbabwe',
+    );
+    expect(extracted.map((e) => ({ companyName: e.companyName, contactEmail: e.contactEmail }))).toEqual([
+      { companyName: 'Kipps Employment Agency', contactEmail: 'info@kipps.co.zw' },
+      { companyName: 'Lorimak Holdings', contactEmail: 'recruitment@lorimak.co.zw' },
+      { companyName: 'CVPeople Africa', contactEmail: 'hello@cvpeopleafrica.com' },
+      { companyName: 'Sunrise Recruiters', contactEmail: 'sunriserecruiters@gmail.com' },
+    ]);
+    expect(extracted.some((e) => /zimbabwe company recruitment emails/i.test(e.companyName))).toBe(false);
+    expect(extracted.some((e) => e.contactEmail === 'randomperson@gmail.com')).toBe(false);
+
+    // Ensure Representative AI Twin Step 1 email never appends a duplicate link after Best regards,
+    const twinCampaign = await businessGrowthService.createCampaignAndBuildKit({
+      userUid: 'biz-single-cta-test',
+      ownerName: 'Lameck Ndhlovu',
+      ownerEmail: 'lameck@nexora.test',
+      companyName: 'Nexora AI',
+      targetCustomer: 'recruitment agencies',
+      targetRegion: 'Zimbabwe',
+      representativeTwinEnabled: true,
+      representativeFaceName: 'Brooke',
+      companyProfileText:
+        'Nexora AI automates candidate sourcing, CV screening, outreach, and AI video interviews.',
+    });
+
+    const body = twinCampaign.outreachKit!.emailSequence[0]!.body;
+    const roomUrl = twinCampaign.salesRoomUrl!;
+    const urlOccurrences = body.split(roomUrl).length - 1;
+    expect(urlOccurrences).toBe(1);
+    const sigIdx = body.indexOf('Best regards,');
+    expect(sigIdx).toBeGreaterThan(-1);
+    expect(body.indexOf(roomUrl)).toBeLessThan(sigIdx);
+  }, 30000);
+
+  it('strips webpage nav prefixes like "Contact Michael Page Africa", fixes brand casing, and gates drafts through the AI email QA evaluator', async () => {
+    await setEmailDeliveryConfig('LIVE', 'info@empiredigitals.org', true);
+
+    expect(stripWebPageCompanyPrefixes('Contact Michael Page Africa')).toBe('Michael Page Africa');
+    expect(stripWebPageCompanyPrefixes('About Us - Talent Bridge | Home')).toBe('Talent Bridge');
+    expect(stripWebPageCompanyPrefixes('Careers at Randstad South Africa')).toBe(
+      'Randstad South Africa',
+    );
+    expect(stripWebPageCompanyPrefixes('Contact Centre Solutions')).toBe(
+      'Contact Centre Solutions',
+    );
+
+    const campaign = await businessGrowthService.createCampaignAndBuildKit({
+      userUid: 'biz-qa-test-1',
+      ownerName: 'Lameck Ndhlovu',
+      ownerEmail: 'lameck@nexora.test',
+      companyName: 'Nexora Ai',
+      targetCustomer: 'recruitment agencies',
+      targetRegion: 'South Africa',
+      representativeTwinEnabled: true,
+      representativeFaceName: 'Maya',
+      outreachMode: 'REVIEW_BEFORE_SEND',
+      dailyLimit: 10,
+      companyProfileText:
+        'Nexora AI provides autonomous recruitment agents to interview candidates and deliver scored transcripts.',
+    });
+
+    // 1. Deterministic prefix cleaning & brand casing normalization ("Contact Michael Page Africa" -> "Michael Page Africa", "Nexora Ai" -> "Nexora AI")
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'Contact Michael Page Africa',
+          websiteUrl: 'https://www.michaelpageafrica.com/contact-us',
+          contactEmail: 'info@michaelpageafrica.com',
+          emailVerificationStatus: 'VERIFIED',
+          location: 'South Africa',
+          source: 'web_search',
+        },
+      ],
+    });
+
+    const cleanDisc = await businessGrowthService.discoverLeadsForCampaign(campaign.id);
+    expect(cleanDisc.discovered).toHaveLength(1);
+    const mpLead = cleanDisc.discovered[0]!;
+    expect(mpLead.companyName).toBe('Michael Page Africa');
+    expect(mpLead.draftBody).toContain('Hi Michael Page Africa Team,');
+    expect(mpLead.draftBody).toContain('Nexora AI');
+    expect(mpLead.draftBody).not.toContain('Contact Michael Page Africa');
+    expect(mpLead.draftBody).not.toContain('Nexora Ai');
+    expect(mpLead.qaReviewedAt).toBeTruthy();
+
+    // 2. AI QA evaluator gate: polishes valid leads and rejects non-business junk even in AUTO_SEND mode
+    await businessGrowthService.updateCampaign(campaign.id, { outreachMode: 'AUTO_SEND' });
+    const sentEmails: Array<{ to: string; subject: string; html: string }> = [];
+
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'About Robert Walters Africa',
+          websiteUrl: 'https://www.robertwalters.co.za/about',
+          contactEmail: 'jobs@robertwalters.co.za',
+          emailVerificationStatus: 'VERIFIED',
+          location: 'South Africa',
+          source: 'web_search',
+        },
+        {
+          companyName: 'Random Spam Aggregator Portal',
+          websiteUrl: 'https://randomspamlist.co.za',
+          contactEmail: 'editor@randomspamlist.co.za',
+          emailVerificationStatus: 'VERIFIED',
+          location: 'South Africa',
+          source: 'web_search',
+        },
+      ],
+      evaluateEmail: async ({ lead, body }) => {
+        if (/Random Spam Aggregator/i.test(lead.companyName)) {
+          return {
+            approved: false,
+            qualityScore: 14,
+            rejectReason: 'Not a real B2B recruitment agency',
+          };
+        }
+        return {
+          approved: true,
+          qualityScore: 95,
+          correctedCompanyName: 'Robert Walters Africa',
+          polishedSubject: 'Cutting first-round screening time at Robert Walters Africa',
+          polishedBody: body.replace(
+            'Hi Robert Walters Africa Team,',
+            'Hi Robert Walters Africa Team,\n\nI noticed your hiring volume across South Africa.',
+          ),
+          issuesFixed: ['Polished opening hook for executive tone'],
+          };
+      },
+      sendEmail: async (params) => {
+        sentEmails.push({ to: params.to, subject: params.subject, html: params.html });
+        return { messageId: `<qa-${sentEmails.length}@nexora.test>` };
+      },
+    });
+
+    const qaDisc = await businessGrowthService.discoverLeadsForCampaign(campaign.id);
+    expect(qaDisc.discovered).toHaveLength(1);
+    expect(qaDisc.autoSentCount).toBe(1);
+    expect(sentEmails).toHaveLength(1);
+    expect(sentEmails[0]!.to).toBe('jobs@robertwalters.co.za');
+    expect(sentEmails[0]!.subject).toBe(
+      'Cutting first-round screening time at Robert Walters Africa',
+    );
+    expect(qaDisc.discovered[0]!.qaScore).toBe(95);
+    expect(qaDisc.discovered[0]!.qaNotes).toContain('Polished opening hook for executive tone');
+
+    // 3. Pre-send safety net in approveAndSendLeads cleans legacy unreviewed PENDING_REVIEW leads
+    businessGrowthService.setTestHooks({
+      sendEmail: async (params) => {
+        sentEmails.push({ to: params.to, subject: params.subject, html: params.html });
+        return { messageId: `<qa-${sentEmails.length}@nexora.test>` };
+      },
+    });
+    await businessGrowthService.updateCampaign(campaign.id, { outreachMode: 'REVIEW_BEFORE_SEND' });
+    const legacyLead = businessGrowthStore.saveLead({
+      id: 'lead-legacy-contact-prefix',
+      campaignId: campaign.id,
+      userUid: campaign.userUid,
+      receiptId: businessGrowthStore.newReceiptId(),
+      companyName: 'Contact Hayes Recruitment',
+      websiteUrl: 'https://hayesrecruit.co.za/contact-us',
+      contactEmail: 'hello@hayesrecruit.co.za',
+      emailVerificationStatus: 'VERIFIED',
+      location: 'South Africa',
+      source: 'web_search',
+      fitScore: 84,
+      fitReason: 'Matched recruitment agencies',
+      status: 'PENDING_REVIEW',
+      sequenceStepSent: 0,
+      draftSubject: 'Streamlining screening at Contact Hayes Recruitment',
+      draftBody: `Hi Contact Hayes Recruitment Team,\n\nNexora Ai helps agencies automate first-round interviews.\n\nSpeak live with Maya's AI Twin here:\n${campaign.salesRoomUrl}\n\nBest regards,\nLameck Ndhlovu\nNexora Ai`,
+      thread: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    const approveRes = await businessGrowthService.approveAndSendLeads(campaign.id, {
+      leadIds: [legacyLead.id],
+    });
+    expect(approveRes.sentCount).toBe(1);
+    const updatedLegacy = businessGrowthStore.getLead(legacyLead.id)!;
+    expect(updatedLegacy.companyName).toBe('Hayes Recruitment');
+    expect(updatedLegacy.draftSubject).toBe('Streamlining screening at Hayes Recruitment');
+    expect(updatedLegacy.draftBody).toContain('Hi Hayes Recruitment Team,');
+    expect(updatedLegacy.draftBody).toContain('Nexora AI');
+    expect(updatedLegacy.draftBody).not.toContain('Contact Hayes Recruitment');
+    expect(updatedLegacy.draftBody).not.toContain('Nexora Ai');
+    expect(updatedLegacy.qaReviewedAt).toBeTruthy();
   }, 30000);
 });
