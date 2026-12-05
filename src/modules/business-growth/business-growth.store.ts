@@ -61,6 +61,7 @@ export interface BusinessGrowthCampaignStats {
   leadsDiscovered: number;
   pendingReview: number;
   emailsSent: number;
+  formsSubmitted?: number;
   followUpsSent: number;
   repliesReceived: number;
   interestedLeads: number;
@@ -127,6 +128,17 @@ export interface BusinessGrowthLead {
   qaScore?: number;
   qaReviewedAt?: string;
   qaNotes?: string[];
+  formProof?: {
+    formDetectedOnLiveSite: boolean;
+    registrationCompleted: boolean;
+    submitTriggered: boolean;
+    finalUrl?: string;
+    screenshotFileName?: string;
+    confirmationText?: string;
+    blockedReason?: string;
+    fieldsFilledCount?: number;
+    submittedAt: string;
+  };
   lastSentAt?: string;
   nextFollowUpAt?: string;
   pendingReplyDraft?: {
@@ -396,6 +408,7 @@ class BusinessGrowthStore {
       leadsDiscovered: leads.length,
       pendingReview: leads.filter((l) => l.status === 'PENDING_REVIEW').length,
       emailsSent: leads.filter((l) => l.sequenceStepSent >= 1 && l.status !== 'BOUNCED').length,
+      formsSubmitted: leads.filter((l) => Boolean(l.formProof?.registrationCompleted)).length,
       followUpsSent: leads.reduce(
         (acc, l) => acc + Math.max(0, (l.sequenceStepSent || 0) - 1),
         0,

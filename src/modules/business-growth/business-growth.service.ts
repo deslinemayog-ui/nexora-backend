@@ -31,6 +31,10 @@ import {
 } from '../../tools/job-search-api.service';
 import { verifiedContactsStore } from '../../tools/verified-contacts.store';
 import {
+  browserFormFillerService,
+  type BrowserFormFillResult,
+} from '../../tools/browser-form-filler.service';
+import {
   businessGrowthStore,
   emptyCampaignStats,
   type AutoReplyMode,
@@ -120,6 +124,10 @@ export interface BusinessGrowthTestHooks {
     attachmentPath?: string;
     attachmentName?: string;
   }) => Promise<{ messageId?: string }>;
+  fillWebForm?: (params: {
+    lead: BusinessGrowthLead;
+    campaign: BusinessGrowthCampaign;
+  }) => Promise<BrowserFormFillResult | null>;
   pollImap?: (submissions: SubmissionLookupTarget[]) => Promise<SubmissionThreadMessage[]>;
   sendWhatsApp?: (to: string, text: string) => Promise<void>;
 }
@@ -2540,6 +2548,59 @@ Return ONLY valid JSON:
     };
   }
 
+  private async fillLeadContactForm(
+    campaign: BusinessGrowthCampaign,
+    lead: BusinessGrowthLead,
+  ): Promise<BusinessGrowthLead['formProof'] | undefined> {
+    const targetUrl = String(lead.websiteUrl || '').trim();
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) return undefined;
+
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    if (isTestEnv && !this.testHooks.fillWebForm) return undefined;
+
+    try {
+      const result = this.testHooks.fillWebForm
+        ? await this.testHooks.fillWebForm({ lead, campaign })
+        : await browserFormFillerService.fillWebFormAndCaptureProof({
+            agentType: AgentType.BUSINESS_AGENT,
+            applicantName: campaign.ownerName,
+            companyName: campaign.companyName,
+            email: campaign.ownerEmail,
+            phone: campaign.ownerWhatsApp || '',
+            websiteUrl: campaign.websiteUrl || campaign.salesRoomUrl || '',
+            location: lead.location || campaign.targetRegion || 'International',
+            stageOrRole: campaign.targetCustomer,
+            targetRaiseOrSalary: campaign.outreachKit?.pricingSummary || 'Custom',
+            oneLinePitch: campaign.outreachKit?.headline || lead.draftSubject,
+            detailedPitch: lead.draftBody,
+            targetPlatformName: lead.companyName,
+            targetCategory: 'B2B Outreach & Partnership',
+            targetApplicationUrl: targetUrl,
+            referenceId: lead.receiptId,
+            fileUploadPath: campaign.outreachKit?.brochurePdf?.filePath,
+          });
+      if (!result) return undefined;
+
+      return {
+        formDetectedOnLiveSite: result.formDetectedOnLiveSite,
+        registrationCompleted: result.registrationCompleted,
+        submitTriggered: result.submitTriggered,
+        finalUrl: result.finalUrlAfterNavigation,
+        screenshotFileName: result.screenshotFileName || undefined,
+        confirmationText: result.confirmationText,
+        blockedReason: result.blockedReason,
+        fieldsFilledCount: result.fieldsFilled?.length || 0,
+        submittedAt: result.completedAt || new Date().toISOString(),
+      };
+    } catch (err) {
+      logger.warn(
+        { err, campaignId: campaign.id, leadId: lead.id, websiteUrl: targetUrl },
+        'Business Growth website contact form fill failed (continuing with email)',
+      );
+      return undefined;
+    }
+  }
+
   public async approveAndSendLeads(
     campaignId: string,
     params: {
@@ -2609,6 +2670,11 @@ Return ONLY valid JSON:
       }
 
       const cleanBody = lead.draftBody.trim();
+      const formProof = await this.fillLeadContactForm(campaign, lead);
+      if (formProof) {
+        lead.formProof = formProof;
+      }
+
       try {
         const sent = await this.dispatchEmail({
           to: lead.contactEmail,

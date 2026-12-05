@@ -1089,11 +1089,32 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     expect(qaDisc.discovered[0]!.qaScore).toBe(95);
     expect(qaDisc.discovered[0]!.qaNotes).toContain('Polished opening hook for executive tone');
 
-    // 3. Pre-send safety net in approveAndSendLeads cleans legacy unreviewed PENDING_REVIEW leads
+    // 3. Pre-send safety net in approveAndSendLeads cleans legacy unreviewed PENDING_REVIEW leads AND fills website contact form
+    const filledForms: string[] = [];
     businessGrowthService.setTestHooks({
       sendEmail: async (params) => {
         sentEmails.push({ to: params.to, subject: params.subject, html: params.html });
         return { messageId: `<qa-${sentEmails.length}@nexora.test>` };
+      },
+      fillWebForm: async ({ lead }) => {
+        filledForms.push(lead.websiteUrl || '');
+        return {
+          targetUrl: lead.websiteUrl || '',
+          finalUrlAfterNavigation: 'https://hayesrecruit.co.za/contact-us',
+          pageTitle: 'Contact Hayes Recruitment',
+          formDetectedOnLiveSite: true,
+          registrationCompleted: true,
+          fieldsFilled: [
+            { fieldLabel: 'Name', selector: 'input[name="name"]', valueFilled: 'Lameck Ndhlovu' },
+            { fieldLabel: 'Email', selector: 'input[name="email"]', valueFilled: 'lameck@nexora.test' },
+            { fieldLabel: 'Message', selector: 'textarea[name="message"]', valueFilled: 'Pitch' },
+          ],
+          submitTriggered: true,
+          confirmationText: 'Filled 3 real DOM form field(s) and triggered submit',
+          screenshotPath: '/tmp/hayes-form.png',
+          screenshotFileName: 'hayes-form.png',
+          completedAt: new Date().toISOString(),
+        };
       },
     });
     await businessGrowthService.updateCampaign(campaign.id, { outreachMode: 'REVIEW_BEFORE_SEND' });
@@ -1123,6 +1144,7 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
       leadIds: [legacyLead.id],
     });
     expect(approveRes.sentCount).toBe(1);
+    expect(filledForms).toEqual(['https://hayesrecruit.co.za/contact-us']);
     const updatedLegacy = businessGrowthStore.getLead(legacyLead.id)!;
     expect(updatedLegacy.companyName).toBe('Hayes Recruitment');
     expect(updatedLegacy.draftSubject).toBe('Streamlining screening at Hayes Recruitment');
@@ -1131,5 +1153,8 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     expect(updatedLegacy.draftBody).not.toContain('Contact Hayes Recruitment');
     expect(updatedLegacy.draftBody).not.toContain('Nexora Ai');
     expect(updatedLegacy.qaReviewedAt).toBeTruthy();
+    expect(updatedLegacy.formProof?.registrationCompleted).toBe(true);
+    expect(updatedLegacy.formProof?.fieldsFilledCount).toBe(3);
+    expect(businessGrowthStore.getCampaign(campaign.id)?.stats.formsSubmitted).toBe(1);
   }, 30000);
 });

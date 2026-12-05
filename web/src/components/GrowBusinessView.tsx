@@ -105,6 +105,7 @@ export interface GrowBusinessCampaignItem {
     leadsDiscovered: number;
     pendingReview: number;
     emailsSent: number;
+    formsSubmitted?: number;
     followUpsSent: number;
     repliesReceived: number;
     interestedLeads: number;
@@ -143,6 +144,17 @@ export interface GrowBusinessLeadItem {
   sequenceStepSent: number;
   draftSubject: string;
   draftBody: string;
+  formProof?: {
+    formDetectedOnLiveSite: boolean;
+    registrationCompleted: boolean;
+    submitTriggered: boolean;
+    finalUrl?: string;
+    screenshotFileName?: string;
+    confirmationText?: string;
+    blockedReason?: string;
+    fieldsFilledCount?: number;
+    submittedAt: string;
+  };
   lastSentAt?: string;
   nextFollowUpAt?: string;
   pendingReplyDraft?: {
@@ -2644,6 +2656,30 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                           </div>
 
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            {lead.formProof?.registrationCompleted && (
+                              <a
+                                href={
+                                  lead.formProof.screenshotFileName
+                                    ? resolveApiUrl(`/api/v1/screenshots/${lead.formProof.screenshotFileName}`)
+                                    : lead.formProof.finalUrl || lead.websiteUrl
+                                }
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{
+                                  fontSize: '10.5px',
+                                  fontWeight: 700,
+                                  padding: '3px 9px',
+                                  borderRadius: '999px',
+                                  background: 'rgba(16, 185, 129, 0.16)',
+                                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                                  color: '#6ee7b7',
+                                  textDecoration: 'none',
+                                }}
+                                title={lead.formProof.confirmationText || 'Website contact form submitted'}
+                              >
+                                Web Form Filled ({lead.formProof.fieldsFilledCount ?? 0} fields)
+                              </a>
+                            )}
                             <span
                               style={{
                                 fontSize: '10.5px',
