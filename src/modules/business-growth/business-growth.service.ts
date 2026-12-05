@@ -239,6 +239,79 @@ function sanitizeSingleLeadLocation(location?: string): string {
   return REGION_DEMONYM_TO_COUNTRY[clean.toLowerCase()] || clean;
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function countMentionedTargetRegions(text: string, targetRegion?: string): number {
+  const lower = String(text || '').toLowerCase();
+  const parsed = parseTargetRegions(targetRegion);
+  if (parsed.length === 0) return 0;
+
+  let count = 0;
+  for (const country of parsed) {
+    const variants = new Set<string>([country.toLowerCase()]);
+    for (const [k, v] of Object.entries(REGION_DEMONYM_TO_COUNTRY)) {
+      if (v.toLowerCase() === country.toLowerCase()) {
+        variants.add(k);
+      }
+    }
+    const hit = Array.from(variants).some((v) =>
+      new RegExp(`\\b${escapeRegExp(v)}\\b`, 'i').test(lower),
+    );
+    if (hit) count += 1;
+  }
+  return count;
+}
+
+function sanitizeOutreachTemplateBody(body: string, campaign: BusinessGrowthCampaign): string {
+  let out = String(body || '').trim();
+  out = out.replace(/^(?:Dear|Hi|Hello)\s+(?:there|\{\{\s*leadName\s*\}\})\s*,/i, 'Hi {{leadName}},');
+
+  const identityText = `${campaign.companyName} ${campaign.ownerName}`;
+  if (!/empire\s+digitals/i.test(identityText)) {
+    out = out.replace(/\bEmpire\s+Digitals\s+offers\s+/gi, '');
+    out = out.replace(/\bEmpire\s+Digitals\b/gi, '{{companyName}}');
+  }
+
+  const signOffRe =
+    /\n{1,2}(?:Best(?:\s+regards|\s+wishes)?|Warm\s+regards|Kind\s+regards|Regards|Sincerely|Cheers)\s*,\s*\n[\s\S]{1,100}$/i;
+  if (signOffRe.test(out)) {
+    out = out.replace(signOffRe, '\n\nBest regards,\n{{senderName}}\n{{companyName}}');
+  }
+  return out;
+}
+
+function hasStaleMultiCountryOrSlopTemplate(campaign: BusinessGrowthCampaign): boolean {
+  const step1Body = campaign.outreachKit?.emailSequence?.[0]?.body || '';
+  if (!step1Body.trim()) return true;
+  if (
+    /\bAs\s+a\s+leading\b|\bOur\s+overview\s+highlights\s+how\s+to\s+achieve\b|\bDear\s+(?:\{\{\s*leadName\s*\}\}|there)\b/i.test(
+      step1Body,
+    )
+  ) {
+    return true;
+  }
+  if (
+    parseTargetRegions(campaign.targetRegion).length > 1 &&
+    countMentionedTargetRegions(step1Body, campaign.targetRegion) >= 2
+  ) {
+    return true;
+  }
+  const identityText = `${campaign.companyName} ${campaign.ownerName}`;
+  if (!/empire\s+digitals/i.test(identityText) && /\bEmpire\s+Digitals\b/i.test(step1Body)) {
+    return true;
+  }
+  if (
+    !/\{\{\s*senderName\s*\}\}/i.test(step1Body) &&
+    campaign.ownerName.trim() &&
+    !step1Body.toLowerCase().includes(campaign.ownerName.trim().toLowerCase())
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function buildLeadSearchQueriesWithRegions(
   targetCustomer: string,
   targetRegion?: string,
@@ -752,11 +825,13 @@ export class BusinessGrowthService {
         this.getEffectiveMeetingLink(campaign) || 'reply directly to schedule';
       for (const lead of businessGrowthStore.listLeads(campaignId)) {
         if (lead.status !== 'PENDING_REVIEW') continue;
+        const cleanLeadLoc = sanitizeSingleLeadLocation(lead.location);
         const vars = {
           leadCompany: lead.companyName || 'your team',
           leadName: formatLeadGreetingName(lead.contactName, lead.companyName),
-          leadLocation: sanitizeSingleLeadLocation(lead.location),
-          leadMarket: sanitizeSingleLeadLocation(lead.location),
+          leadLocation: cleanLeadLoc,
+          leadMarket: cleanLeadLoc,
+          leadLocationPhrase: cleanLeadLoc ? ` in ${cleanLeadLoc}` : '',
           senderName: campaign.ownerName,
           companyName: campaign.companyName,
           bookingLink: effectiveLink,
@@ -806,6 +881,10 @@ export class BusinessGrowthService {
     if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
 
     this.ensureSalesRoomUrls(campaign);
+
+    const prevOwnerName = campaign.ownerName;
+    const prevTargetCustomer = campaign.targetCustomer;
+    const prevTargetRegion = campaign.targetRegion;
 
     if (patch.status) campaign.status = patch.status;
     if (patch.outreachMode) campaign.outreachMode = patch.outreachMode;
@@ -866,7 +945,17 @@ export class BusinessGrowthService {
       }
     }
 
-    return businessGrowthStore.saveCampaign(campaign);
+    const saved = businessGrowthStore.saveCampaign(campaign);
+    const shouldAutoRebuild =
+      Boolean(campaign.outreachKit) &&
+      !(Array.isArray(patch.emailSequence) && patch.emailSequence.length > 0) &&
+      (saved.ownerName !== prevOwnerName ||
+        saved.targetCustomer !== prevTargetCustomer ||
+        saved.targetRegion !== prevTargetRegion);
+    if (shouldAutoRebuild) {
+      return await this.rebuildOutreachKit(saved.id);
+    }
+    return saved;
   }
 
   private async extractUploadedProfileText(file: {
@@ -992,7 +1081,7 @@ Return ONLY valid JSON:
       45000,
     );
 
-    const parsedSequence: OutreachEmailTemplate[] =
+    const parsedSequence: OutreachEmailTemplate[] = (
       Array.isArray(ai?.emailSequence) && ai.emailSequence.length >= 2
         ? ai.emailSequence.slice(0, 3).map((e: any, idx: number) => ({
             step: (idx + 1) as 1 | 2 | 3,
@@ -1001,9 +1090,23 @@ Return ONLY valid JSON:
             subject: String(
               e?.subject || fallbackKit.emailSequence[idx]?.subject || 'Quick introduction',
             ),
-            body: String(e?.body || fallbackKit.emailSequence[idx]?.body || ''),
+            body: sanitizeOutreachTemplateBody(
+              String(e?.body || fallbackKit.emailSequence[idx]?.body || ''),
+              campaign,
+            ),
           }))
-        : fallbackKit.emailSequence;
+        : fallbackKit.emailSequence
+    ).map((tpl, idx) => {
+      const hasMultiCountrySlop =
+        parsedRegions.length > 1 && countMentionedTargetRegions(tpl.body, campaign.targetRegion) >= 2;
+      const hasSlopPhrase = /\bAs\s+a\s+leading\b|\bOur\s+overview\s+highlights\s+how\s+to\s+achieve\b/i.test(
+        tpl.body,
+      );
+      if (hasMultiCountrySlop || hasSlopPhrase) {
+        return fallbackKit.emailSequence[idx] || tpl;
+      }
+      return tpl;
+    });
 
     // Guarantee that if Representative AI Twin is enabled, step 1 clearly invites prospects to click the Sales Room link
     if (campaign.representativeTwinEnabled && campaign.salesRoomUrl && parsedSequence[0]) {
@@ -1144,14 +1247,14 @@ Return ONLY valid JSON:
           delayDays: 0,
           label: 'Initial Personalized Intro',
           subject: `Idea for {{leadCompany}} — faster pipeline without extra headcount`,
-          body: `Hi {{leadName}},\n\nTeams working with ${target}${regionLabel} rarely struggle to find potential opportunities—the real bottleneck is the manual outreach, follow-ups, and qualification slowing down closings.\n\nAt ${company}, we built a system to take that repetitive workload off your team's plate so you can:\n• Reach verified decision-makers consistently every week without manual chasing\n• Keep prospects engaged with personalized follow-ups and instant Q&A\n• Review a concise 1-page overview (attached) tailored to how teams like {{leadCompany}} operate\n\n${ctaLine}\n\nBest regards,\n{{senderName}}\n${company}`,
+          body: `Hi {{leadName}},\n\nTeams working with ${target}${parsedRegions.length === 1 ? regionLabel : '{{leadLocationPhrase}}'} rarely struggle to find opportunities—the real bottleneck is the manual outreach, screening, and follow-up slowing down closings.\n\nAt ${company}, we built a system to take that repetitive workload off your team's plate so you can:\n• Reach verified decision-makers consistently every week without manual chasing\n• Keep prospects engaged with personalized follow-ups and instant Q&A\n• Review a concise 1-page overview (attached) tailored to how teams like {{leadCompany}} operate\n\n${ctaLine}\n\nBest regards,\n{{senderName}}\n${company}`,
         },
         {
           step: 2,
           delayDays: 3,
           label: 'Day 3 Value Follow-Up',
           subject: `Re: Quick question for {{leadCompany}} — ${company}`,
-          body: `Hi {{leadName}},\n\nJust floating this back up in case it got buried this week. Happy to share how ${company} is supporting organizations like {{leadCompany}}${regionLabel}.\n\n${followUpCta}\n\nBest,\n{{senderName}}`,
+          body: `Hi {{leadName}},\n\nJust floating this back up in case it got buried this week. Happy to share how ${company} is supporting organizations like {{leadCompany}}${parsedRegions.length === 1 ? regionLabel : '{{leadLocationPhrase}}'}.\n\n${followUpCta}\n\nBest regards,\n{{senderName}}\n${company}`,
         },
         {
           step: 3,
@@ -1235,7 +1338,11 @@ Return ONLY valid JSON:
       };
     }
 
-    const kit = campaign.outreachKit || (await this.buildOutreachKit(campaign));
+    if (!campaign.outreachKit || hasStaleMultiCountryOrSlopTemplate(campaign)) {
+      campaign.outreachKit = await this.buildOutreachKit(campaign);
+      businessGrowthStore.saveCampaign(campaign);
+    }
+    const kit = campaign.outreachKit;
     const introTpl = kit.emailSequence[0]!;
     const discovered: BusinessGrowthLead[] = [];
     let skippedDuplicates = 0;
@@ -1271,6 +1378,7 @@ Return ONLY valid JSON:
         leadName: formatLeadGreetingName(c.contactName, c.companyName),
         leadLocation: cleanLeadLoc,
         leadMarket: cleanLeadLoc,
+        leadLocationPhrase: cleanLeadLoc ? ` in ${cleanLeadLoc}` : '',
         senderName: campaign.ownerName,
         companyName: campaign.companyName,
         bookingLink: effectiveLink,
@@ -1879,6 +1987,7 @@ Return ONLY valid JSON:
         leadName: formatLeadGreetingName(lead.contactName, lead.companyName),
         leadLocation: cleanLeadLoc,
         leadMarket: cleanLeadLoc,
+        leadLocationPhrase: cleanLeadLoc ? ` in ${cleanLeadLoc}` : '',
         senderName: campaign.ownerName,
         companyName: campaign.companyName,
         bookingLink: effectiveLink,

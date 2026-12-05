@@ -866,9 +866,39 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     });
     expect(updated.ownerName).toBe('Lameck Ndhlovu');
 
-    await businessGrowthService.rebuildOutreachKit(campaign.id);
+    // updateCampaign automatically refreshes pending lead drafts with the new ownerName
     const refreshedLead = businessGrowthStore.getLead(disc.discovered[0]!.id);
     expect(refreshedLead?.draftBody).toContain('Lameck Ndhlovu');
     expect(refreshedLead?.draftBody).not.toContain('Empire Digitals');
+
+    // Stale pre-fix template with Dear/multi-country/Micky/Empire Digitals auto-rebuilds during lead discovery
+    const storedCampaign = businessGrowthStore.getCampaign(campaign.id)!;
+    storedCampaign.outreachKit!.emailSequence[0]!.body =
+      "Dear {{leadName}},\n\nAs a leading recruiter in the South African, Zimbabwean, Nigerian, Zambian, or Indian market, Empire Digitals offers Nexora AI.\n\nOur overview highlights how to achieve 'One click.'\n\nBest,\nMicky\nEmpire Digitals";
+    businessGrowthStore.saveCampaign(storedCampaign);
+
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'Jobhustles',
+          websiteUrl: 'https://jobhustles.co.za',
+          contactEmail: 'hello@jobhustles.co.za',
+          emailVerificationStatus: 'VERIFIED',
+          location: 'South Africa',
+          source: 'local_directory',
+        },
+      ],
+    });
+
+    const staleDisc = await businessGrowthService.discoverLeadsForCampaign(campaign.id);
+    expect(staleDisc.discovered).toHaveLength(1);
+    const jobhustlesDraft = staleDisc.discovered[0]!.draftBody;
+    expect(jobhustlesDraft).toContain('Hi Jobhustles Team,');
+    expect(jobhustlesDraft).toContain('South Africa');
+    expect(jobhustlesDraft).toContain('Lameck Ndhlovu');
+    expect(jobhustlesDraft).not.toMatch(/\bDear Jobhustles Team\b/i);
+    expect(jobhustlesDraft).not.toContain('Micky');
+    expect(jobhustlesDraft).not.toContain('Empire Digitals');
+    expect(jobhustlesDraft).not.toContain('South African, Zimbabwean');
   }, 30000);
 });
