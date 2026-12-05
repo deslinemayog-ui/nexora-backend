@@ -1038,7 +1038,7 @@ Return STRICT JSON ONLY:
         const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
         await Promise.allSettled([
           fetch(
-            `${base}/users/${encodeURIComponent(uid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt&key=${apiKey}`,
+            `${base}/users/${encodeURIComponent(uid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt&currentDocument.exists=true&key=${apiKey}`,
             {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },

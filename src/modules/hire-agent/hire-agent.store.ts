@@ -480,7 +480,7 @@ class HireAgentStore {
     const cleanCents = Math.max(0, Math.round(balanceCents));
     const nowIso = new Date().toISOString();
     try {
-      const url = `${FIRESTORE_BASE}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt&key=${FIREBASE_API_KEY}`;
+      const url = `${FIRESTORE_BASE}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt&currentDocument.exists=true&key=${FIREBASE_API_KEY}`;
       await fetch(url, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },

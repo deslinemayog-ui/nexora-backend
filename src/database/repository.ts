@@ -1597,7 +1597,7 @@ export class NexoraRepository {
     // Persist to BOTH users/<userUid> (if rules allow) AND nexora_wallets/<walletKey> so deductions are never lost
     if (userUid && userUid !== 'guest-user') {
       try {
-        const userUrl = `${base}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt&key=${apiKey}`;
+        const userUrl = `${base}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt&currentDocument.exists=true&key=${apiKey}`;
         await fetch(userUrl, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },

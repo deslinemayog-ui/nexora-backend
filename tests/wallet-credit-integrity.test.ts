@@ -101,6 +101,7 @@ describe('Wallet Credit Integrity & Starter Credit Protection', () => {
 
     const userPatch = patchBodies.find((p) => p.url.includes(`/users/${uid}`));
     expect(userPatch).toBeDefined();
+    expect(userPatch?.url).toContain('currentDocument.exists=true');
     expect(userPatch?.body?.fields?.creditBalanceCents?.integerValue).toBe('7425');
   });
 
