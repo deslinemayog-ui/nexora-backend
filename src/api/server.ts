@@ -2301,6 +2301,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         autoReplyMode: z.enum(['DRAFT_FOR_APPROVAL', 'AUTO_REPLY']).optional(),
         dailyLimit: z.number().int().min(1).max(50).optional(),
         bookingLink: z.string().optional(),
+        ownerName: z.string().optional(),
         ownerWhatsApp: z.string().optional(),
         targetCustomer: z.string().optional(),
         targetRegion: z.string().optional(),

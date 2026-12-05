@@ -166,26 +166,108 @@ function buildConciseLeadSearchQuery(targetCustomer: string, targetRegion?: stri
   return [core, targetRegion].filter(Boolean).join(' ').trim();
 }
 
-export function buildLeadSearchQueries(targetCustomer: string, targetRegion?: string): string[] {
+const REGION_DEMONYM_TO_COUNTRY: Record<string, string> = {
+  'south african': 'South Africa',
+  'south africa': 'South Africa',
+  zimbabwean: 'Zimbabwe',
+  zimbabwe: 'Zimbabwe',
+  nigerian: 'Nigeria',
+  nigeria: 'Nigeria',
+  zambian: 'Zambia',
+  zambia: 'Zambia',
+  indian: 'India',
+  india: 'India',
+  kenyan: 'Kenya',
+  kenya: 'Kenya',
+  ghanaian: 'Ghana',
+  ghana: 'Ghana',
+  botswanan: 'Botswana',
+  botswana: 'Botswana',
+  namibian: 'Namibia',
+  namibia: 'Namibia',
+  british: 'United Kingdom',
+  uk: 'United Kingdom',
+  'united kingdom': 'United Kingdom',
+  american: 'United States',
+  usa: 'United States',
+  us: 'United States',
+  'united states': 'United States',
+  canadian: 'Canada',
+  canada: 'Canada',
+  australian: 'Australia',
+  australia: 'Australia',
+  uae: 'UAE',
+  emirates: 'UAE',
+};
+
+export function parseTargetRegions(targetRegion?: string): string[] {
+  const raw = String(targetRegion || '').trim();
+  if (!raw) return [];
+  const parts = raw
+    .split(/[,;|/]+|\s+(?:and|or)\s+/i)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 2);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of parts) {
+    const normalized = REGION_DEMONYM_TO_COUNTRY[part.toLowerCase()] || part;
+    const key = normalized.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+function formatLeadGreetingName(contactName?: string, leadCompany?: string): string {
+  const cleanContact = String(contactName || '').trim();
+  if (cleanContact && !/^(?:there|team|sir|madam|hello|hi)$/i.test(cleanContact)) {
+    return cleanContact;
+  }
+  const cleanCompany = String(leadCompany || '').trim();
+  if (cleanCompany) {
+    return `${cleanCompany} Team`;
+  }
+  return 'Team';
+}
+
+function sanitizeSingleLeadLocation(location?: string): string {
+  const clean = String(location || '').trim();
+  if (!clean) return '';
+  if (parseTargetRegions(clean).length > 1) return '';
+  return REGION_DEMONYM_TO_COUNTRY[clean.toLowerCase()] || clean;
+}
+
+function buildLeadSearchQueriesWithRegions(
+  targetCustomer: string,
+  targetRegion?: string,
+): Array<{ query: string; region?: string }> {
   const segments = String(targetCustomer || '')
     .split(/[,;|]+/)
     .map((s) => s.trim())
     .filter((s) => s.length >= 2);
-  if (segments.length <= 1) {
-    const single = buildConciseLeadSearchQuery(targetCustomer, targetRegion);
-    return single ? [single] : [];
-  }
+  const effectiveSegments = segments.length > 0 ? segments : [targetCustomer];
+  const regions = parseTargetRegions(targetRegion);
+  const effectiveRegions: Array<string | undefined> = regions.length > 0 ? regions : [undefined];
+
   const seen = new Set<string>();
-  const out: string[] = [];
-  for (const seg of segments) {
-    const q = buildConciseLeadSearchQuery(seg, targetRegion);
-    const key = q.toLowerCase();
-    if (q && !seen.has(key)) {
-      seen.add(key);
-      out.push(q);
+  const out: Array<{ query: string; region?: string }> = [];
+  for (const seg of effectiveSegments) {
+    for (const reg of effectiveRegions) {
+      const q = buildConciseLeadSearchQuery(seg, reg);
+      const key = q.toLowerCase();
+      if (q && !seen.has(key)) {
+        seen.add(key);
+        out.push({ query: q, region: reg });
+      }
     }
   }
   return out;
+}
+
+export function buildLeadSearchQueries(targetCustomer: string, targetRegion?: string): string[] {
+  return buildLeadSearchQueriesWithRegions(targetCustomer, targetRegion).map((item) => item.query);
 }
 
 const B2B_PLACEHOLDER_DOMAINS = new Set([
@@ -368,6 +450,8 @@ function renderTemplate(text: string, vars: Record<string, string>): string {
   for (const [k, v] of Object.entries(vars)) {
     out = out.replace(new RegExp(`\\{\\{\\s*${k}\\s*\\}\\}`, 'gi'), v);
   }
+  const safeGreeting = vars.leadName || formatLeadGreetingName(undefined, vars.leadCompany);
+  out = out.replace(/\b(?:Dear|Hi|Hello)\s+there\s*,/gi, `Hi ${safeGreeting},`);
   return out;
 }
 
@@ -659,7 +743,33 @@ export class BusinessGrowthService {
     const campaign = businessGrowthStore.getCampaign(campaignId);
     if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
     campaign.outreachKit = await this.buildOutreachKit(campaign);
-    return businessGrowthStore.saveCampaign(campaign);
+    const saved = businessGrowthStore.saveCampaign(campaign);
+
+    // Refresh pending review lead drafts so regenerated copy + updated sender name apply immediately
+    const introTpl = campaign.outreachKit.emailSequence[0];
+    if (introTpl) {
+      const effectiveLink =
+        this.getEffectiveMeetingLink(campaign) || 'reply directly to schedule';
+      for (const lead of businessGrowthStore.listLeads(campaignId)) {
+        if (lead.status !== 'PENDING_REVIEW') continue;
+        const vars = {
+          leadCompany: lead.companyName || 'your team',
+          leadName: formatLeadGreetingName(lead.contactName, lead.companyName),
+          leadLocation: sanitizeSingleLeadLocation(lead.location),
+          leadMarket: sanitizeSingleLeadLocation(lead.location),
+          senderName: campaign.ownerName,
+          companyName: campaign.companyName,
+          bookingLink: effectiveLink,
+          meetingLink: effectiveLink,
+        };
+        lead.draftSubject = renderTemplate(introTpl.subject, vars);
+        lead.draftBody = renderTemplate(introTpl.body, vars);
+        lead.updatedAt = new Date().toISOString();
+        businessGrowthStore.saveLead(lead);
+      }
+    }
+
+    return saved;
   }
 
   public async updateCampaign(
@@ -672,6 +782,7 @@ export class BusinessGrowthService {
         | 'autoReplyMode'
         | 'dailyLimit'
         | 'bookingLink'
+        | 'ownerName'
         | 'ownerWhatsApp'
         | 'targetCustomer'
         | 'targetRegion'
@@ -703,6 +814,9 @@ export class BusinessGrowthService {
       campaign.dailyLimit = Math.max(1, Math.min(50, Math.round(patch.dailyLimit)));
     }
     if (patch.bookingLink !== undefined) campaign.bookingLink = patch.bookingLink.trim() || undefined;
+    if (patch.ownerName !== undefined && patch.ownerName.trim()) {
+      campaign.ownerName = patch.ownerName.trim();
+    }
     if (patch.ownerWhatsApp !== undefined) {
       campaign.ownerWhatsApp = patch.ownerWhatsApp.trim() || undefined;
     }
@@ -801,19 +915,33 @@ export class BusinessGrowthService {
     const effectiveLink = this.getEffectiveMeetingLink(campaign);
     const repLabel = campaign.representativeFaceName || campaign.ownerName;
 
+    const parsedRegions = parseTargetRegions(campaign.targetRegion);
+    const singleMarket = parsedRegions.length === 1 ? parsedRegions[0] : '';
+
     const twinInstruction = campaign.representativeTwinEnabled
-      ? `REPRESENTATIVE AI TWIN MEETING ROOM ENABLED: ${campaign.salesRoomUrl} (Representative: ${repLabel}).
-IMPORTANT: In email step 1 (and step 3), include a clear sentence saying: "If you are ready to hear more, please click the meeting link below to speak live with our AI representative (${repLabel}'s AI Twin) about how ${campaign.companyName} can help:" followed immediately by ${campaign.salesRoomUrl}.`
+      ? `REPRESENTATIVE AI TWIN SALES ROOM: ${campaign.salesRoomUrl} (AI Representative: ${repLabel}).
+Include a natural human invitation in Step 1 and Step 3: "If you'd like to explore how it works right away, you can speak live with our AI representative (${repLabel}'s AI Twin) here:" followed immediately by {{meetingLink}}.`
       : '';
 
-    const prompt = `Build a B2B Sales & Marketing Outreach Kit JSON for "${campaign.companyName}".
+    const prompt = `Write a sharp, credible, high-converting B2B cold outreach kit JSON for "${campaign.companyName}".
 TARGET CUSTOMER: ${campaign.targetCustomer}
-TARGET REGION: ${campaign.targetRegion || 'Global'}
-MEETING / BOOKING LINK: ${effectiveLink || 'Reply to email to schedule'}
+${singleMarket ? `PRIMARY MARKET: ${singleMarket}` : 'MARKET SCOPE: Multi-country individual outreach (each lead receives a 1-to-1 email — NEVER list multiple countries or nationalities in the email copy!)'}
+MEETING / SALES ROOM LINK: ${effectiveLink || 'Reply to email to schedule'}
 ${twinInstruction}
-OWNER: ${campaign.ownerName} (${campaign.ownerEmail})
+SENDER SIGN-OFF NAME (ONLY USE THIS NAME / {{senderName}}): ${campaign.ownerName}
 COMPANY KNOWLEDGE / BROCHURE / WEBSITE:
 ${campaign.companyKnowledgeText.slice(0, 7500)}
+
+STRICT COPYWRITING RULES:
+1. NEVER write "Dear there", "Hi there", "As a leading...", "I hope this email finds you well", or paste multi-country lists into the email.
+2. NEVER quote internal taglines awkwardly like "Our overview highlights how to achieve '...'". State concrete capabilities directly and persuasively.
+3. NEVER invent any person's name (such as "Micky" or random first names) or any company name other than {{companyName}}. Always use {{leadName}} for the greeting and sign off with {{senderName}} and {{companyName}}.
+4. Use a clean scannable structure for Step 1 (110–145 words):
+   - Line 1: "Hi {{leadName}},"
+   - Hook (1–2 crisp sentences): Name the specific operational pain for {{leadCompany}} (e.g. qualified outreach, screening, and manual follow-up slowing growth).
+   - Solution + Outcomes: Introduce {{companyName}} in 1 clear sentence, followed by 3 concise bullet points ("• ...") showing concrete value grounded strictly in the company knowledge above.
+   - Soft CTA: Mention the attached 1-page brochure and invite them cleanly to {{meetingLink}}.
+   - Sign-off: "Best regards,\\n{{senderName}}\\n{{companyName}}"
 
 Return ONLY valid JSON:
 {
@@ -827,22 +955,22 @@ Return ONLY valid JSON:
       "step": 1,
       "delayDays": 0,
       "label": "Initial Personalized Intro",
-      "subject": "short B2B subject mentioning {{leadCompany}} (no spammy ALL CAPS)",
-      "body": "concise 90-120 word email addressing {{leadCompany}}, introducing {{companyName}}, referencing our attached 1-page overview brochure, and inviting them with: If you are ready to hear more, please click the meeting link below: {{meetingLink}}"
+      "subject": "short B2B subject mentioning {{leadCompany}} (no spammy ALL CAPS, max 8 words)",
+      "body": "110-145 word personalized B2B email following ALL 4 strict rules above, starting with Hi {{leadName}}, mentioning {{leadCompany}} & our attached 1-page brochure, ending with CTA {{meetingLink}} and signing off {{senderName}} / {{companyName}}"
     },
     {
       "step": 2,
       "delayDays": 3,
       "label": "Day 3 Value Follow-Up",
       "subject": "Re: Quick follow-up for {{leadCompany}}",
-      "body": "polite 70-word bump highlighting 1 tangible benefit and linking {{meetingLink}}"
+      "body": "concise 65-85 word follow-up starting with Hi {{leadName}}, sharing 1 specific ROI angle for {{leadCompany}} and inviting them to {{meetingLink}}, signed {{senderName}}"
     },
     {
       "step": 3,
       "delayDays": 7,
       "label": "Day 7 Brief Closing Check-In",
       "subject": "Closing the loop — {{companyName}} x {{leadCompany}}",
-      "body": "polite 55-word final nudge inviting them to click {{meetingLink}} when ready"
+      "body": "polite 55-word final check-in starting with Hi {{leadName}}, inviting them to {{meetingLink}} when the timing is right, signed {{senderName}}"
     }
   ],
   "faqRules": [
@@ -974,7 +1102,9 @@ Return ONLY valid JSON:
   private buildFallbackOutreachKit(campaign: BusinessGrowthCampaign): BusinessGrowthOutreachKit {
     const company = campaign.companyName;
     const target = campaign.targetCustomer;
-    const regionLabel = campaign.targetRegion ? ` across ${campaign.targetRegion}` : '';
+    const parsedRegions = parseTargetRegions(campaign.targetRegion);
+    const regionLabel =
+      parsedRegions.length === 1 ? ` in ${parsedRegions[0]}` : '';
     const snippet = campaign.companyKnowledgeText
       .replace(/\s+/g, ' ')
       .trim()
@@ -984,37 +1114,37 @@ Return ONLY valid JSON:
 
     const ctaLine =
       campaign.representativeTwinEnabled && campaign.salesRoomUrl
-        ? `If you are ready to hear more, please click the meeting link below to speak live with our AI representative (${repLabel}'s AI Twin), who will explain our offering and answer any questions:\n${campaign.salesRoomUrl}`
+        ? `If you'd like to explore how it works right away, speak live with ${repLabel}'s AI Representative here:\n${campaign.salesRoomUrl}`
         : campaign.bookingLink
           ? `Book a quick 15-minute intro directly here: ${campaign.bookingLink}`
-          : `Just reply to this email with a good time for a quick 15-minute call.`;
+          : `Just reply to this email with two times that work this week for a quick 15-minute call.`;
 
     const followUpCta =
       campaign.representativeTwinEnabled && campaign.salesRoomUrl
-        ? `If you are ready to hear more, click the meeting link below anytime to meet our AI representative:\n${campaign.salesRoomUrl}`
+        ? `You can test it anytime or speak live with ${repLabel}'s AI Representative here:\n${campaign.salesRoomUrl}`
         : ctaLine;
 
     return {
-      headline: `Helping ${target}${regionLabel} streamline operations & accelerate measurable growth`,
-      valueProposition: `${company} partners with ${target}${regionLabel} to deliver fast, reliable execution backed by dedicated specialist support. ${snippet}`,
+      headline: `Helping ${target}${regionLabel} convert faster with less manual overhead`,
+      valueProposition: `${company} partners with ${target}${regionLabel} to automate repetitive outreach and convert more opportunities without expanding headcount. ${snippet}`,
       services: [
-        `Dedicated Advisory & Service Delivery tailored for ${target}`,
-        'Transparent Monthly Reporting & SLA-Backed Turnaround',
-        'Rapid Onboarding & Ongoing Dedicated Account Support',
+        `Autonomous End-to-End Execution tailored for ${target}`,
+        'Consistent Daily Pipeline & Fast Follow-Up Workflows',
+        'Dedicated Setup, Reporting & Guardrail Controls',
       ],
       proofPoints: [
-        `Specialized focus on ${target}${regionLabel}`,
-        'Clear, predictable engagement structure with fast onboarding',
-        'Single point of accountability from kickoff through delivery',
+        `Built specifically for ${target}${regionLabel}`,
+        'Removes repetitive manual outreach & follow-up bottlenecks',
+        'Live interactive demo + 1-page overview ready for your team',
       ],
-      pricingSummary: `Flexible engagement packages scoped clearly to team size and volume—custom quotes provided during discovery.`,
+      pricingSummary: `Transparent pay-as-you-go usage with flexible onboarding—custom plans scoped during discovery.`,
       emailSequence: [
         {
           step: 1,
           delayDays: 0,
           label: 'Initial Personalized Intro',
-          subject: `Quick question for {{leadCompany}} — ${company}`,
-          body: `Hi {{leadName}},\n\nI noticed {{leadCompany}} operates in the same space where we help ${target}${regionLabel}.\n\nAt ${company}, we help teams cut operational overhead and get faster results without adding internal headcount. I attached our 1-page overview brochure with our services and client outcomes.\n\n${ctaLine}\n\nBest regards,\n{{senderName}}\n${company}`,
+          subject: `Idea for {{leadCompany}} — faster pipeline without extra headcount`,
+          body: `Hi {{leadName}},\n\nTeams working with ${target}${regionLabel} rarely struggle to find potential opportunities—the real bottleneck is the manual outreach, follow-ups, and qualification slowing down closings.\n\nAt ${company}, we built a system to take that repetitive workload off your team's plate so you can:\n• Reach verified decision-makers consistently every week without manual chasing\n• Keep prospects engaged with personalized follow-ups and instant Q&A\n• Review a concise 1-page overview (attached) tailored to how teams like {{leadCompany}} operate\n\n${ctaLine}\n\nBest regards,\n{{senderName}}\n${company}`,
         },
         {
           step: 2,
@@ -1135,9 +1265,12 @@ Return ONLY valid JSON:
 
       const effectiveLink =
         this.getEffectiveMeetingLink(campaign) || 'reply directly to schedule';
+      const cleanLeadLoc = sanitizeSingleLeadLocation(c.location);
       const vars = {
         leadCompany: c.companyName || host || 'your team',
-        leadName: c.contactName?.trim() || 'there',
+        leadName: formatLeadGreetingName(c.contactName, c.companyName),
+        leadLocation: cleanLeadLoc,
+        leadMarket: cleanLeadLoc,
         senderName: campaign.ownerName,
         companyName: campaign.companyName,
         bookingLink: effectiveLink,
@@ -1238,9 +1371,12 @@ Return ONLY valid JSON:
       return { candidates: [], scannedSitesCount: 0, serpKeyMissing: true };
     }
 
-    const queries = buildLeadSearchQueries(campaign.targetCustomer, campaign.targetRegion);
+    const queryPairs = buildLeadSearchQueriesWithRegions(
+      campaign.targetCustomer,
+      campaign.targetRegion,
+    );
     const primaryQuery =
-      queries[0] || buildConciseLeadSearchQuery(campaign.targetCustomer, campaign.targetRegion);
+      queryPairs[0]?.query || buildConciseLeadSearchQuery(campaign.targetCustomer, campaign.targetRegion);
     const startOffset = Math.min(40, Math.floor((context?.existingCount || 0) / 5) * 10);
     const rawTargets: Array<{
       companyName: string;
@@ -1268,7 +1404,7 @@ Return ONLY valid JSON:
       rawTargets.push({ ...item, websiteUrl: item.websiteUrl });
     };
 
-    const runGoogleQuery = async (queryText: string, offset: number) => {
+    const runGoogleQuery = async (queryText: string, offset: number, queryRegion?: string) => {
       try {
         const params = new URLSearchParams({
           engine: 'google',
@@ -1293,12 +1429,13 @@ Return ONLY valid JSON:
             }>;
           };
         };
+        const fallbackLoc = queryRegion || sanitizeSingleLeadLocation(campaign.targetRegion) || undefined;
         for (const place of json.local_results?.places || []) {
           addCandidate({
             companyName: place.title || normalizeDomain(place.website || place.links?.website),
             websiteUrl: place.website || place.links?.website,
             phone: place.phone,
-            location: place.address || campaign.targetRegion,
+            location: place.address || fallbackLoc,
             source: 'local_directory',
           });
         }
@@ -1306,7 +1443,7 @@ Return ONLY valid JSON:
           addCandidate({
             companyName: (org.title || '').split(/[|\-–]/)[0]!.trim() || normalizeDomain(org.link),
             websiteUrl: org.link,
-            location: campaign.targetRegion,
+            location: fallbackLoc,
             source: 'web_directory',
             snippet: org.snippet,
           });
@@ -1316,22 +1453,27 @@ Return ONLY valid JSON:
       }
     };
 
-    if (queries.length > 1) {
+    if (queryPairs.length > 1) {
       await Promise.allSettled(
-        queries.slice(0, 3).map((qText, idx) =>
-          runGoogleQuery(qText, idx === 0 ? startOffset : Math.max(0, startOffset - 10)),
+        queryPairs.slice(0, 5).map((pair, idx) =>
+          runGoogleQuery(
+            pair.query,
+            idx === 0 ? startOffset : Math.max(0, startOffset - 10),
+            pair.region,
+          ),
         ),
       );
     } else if (primaryQuery) {
-      await runGoogleQuery(primaryQuery, startOffset);
+      await runGoogleQuery(primaryQuery, startOffset, queryPairs[0]?.region);
     }
 
     if (rawTargets.length < limit * 2 && primaryQuery) {
       try {
-        const mapQuery =
-          queries.length > 1
-            ? queries[Math.floor((context?.existingCount || 0) / 5) % queries.length] || primaryQuery
-            : primaryQuery;
+        const chosenPair =
+          queryPairs.length > 1
+            ? queryPairs[Math.floor((context?.existingCount || 0) / 5) % queryPairs.length]
+            : queryPairs[0];
+        const mapQuery = chosenPair?.query || primaryQuery;
         const mapParams = new URLSearchParams({
           engine: 'google_maps',
           q: mapQuery,
@@ -1356,7 +1498,7 @@ Return ONLY valid JSON:
               companyName: item.title || normalizeDomain(item.website),
               websiteUrl: item.website,
               phone: item.phone,
-              location: item.address || campaign.targetRegion,
+              location: item.address || chosenPair?.region || sanitizeSingleLeadLocation(campaign.targetRegion) || undefined,
               source: 'business_maps',
               snippet: item.type,
             });
@@ -1504,9 +1646,16 @@ Return ONLY valid JSON:
       campaign.representativeFaceName || campaign.ownerName;
     const effectiveLink = this.getEffectiveMeetingLink(campaign);
 
+    const cleanOwner = campaign.ownerName?.trim();
+    const cleanComp = campaign.companyName.trim();
+    const senderHeader =
+      cleanOwner && cleanOwner.toLowerCase() !== cleanComp.toLowerCase()
+        ? `${cleanOwner} · ${cleanComp}`
+        : cleanComp;
+
     const finalHtml = buildApplicationEmailHtml(
       {
-        applicantName: `${campaign.ownerName} · ${campaign.companyName}`,
+        applicantName: senderHeader,
         intendedRecipientEmail: params.to,
         platformName: campaign.companyName,
         platformCategory: 'BUSINESS_AGENT',
@@ -1724,9 +1873,12 @@ Return ONLY valid JSON:
 
       const effectiveLink =
         this.getEffectiveMeetingLink(campaign) || 'reply directly to schedule';
+      const cleanLeadLoc = sanitizeSingleLeadLocation(lead.location);
       const vars = {
         leadCompany: lead.companyName,
-        leadName: lead.contactName || 'there',
+        leadName: formatLeadGreetingName(lead.contactName, lead.companyName),
+        leadLocation: cleanLeadLoc,
+        leadMarket: cleanLeadLoc,
         senderName: campaign.ownerName,
         companyName: campaign.companyName,
         bookingLink: effectiveLink,
@@ -1964,7 +2116,7 @@ Return ONLY valid JSON:
     const body =
       override?.body?.trim() ||
       draft?.body ||
-      `Hi ${lead.contactName || 'there'},\n\nThank you for your reply! ${effectiveLink ? `If you are ready to hear more, please click the meeting link below: ${effectiveLink}` : 'Please share two times this week that suit you for a quick call.'}\n\nBest regards,\n${campaign.ownerName}`;
+      `Hi ${formatLeadGreetingName(lead.contactName, lead.companyName)},\n\nThank you for your reply! ${effectiveLink ? `If you are ready to hear more, please click the meeting link below: ${effectiveLink}` : 'Please share two times this week that suit you for a quick call.'}\n\nBest regards,\n${campaign.ownerName}`;
 
     const sent = await this.dispatchEmail({
       to: lead.contactEmail,
@@ -2044,7 +2196,7 @@ Return JSON ONLY:
     });
 
     const parts = [
-      `Hi ${lead.contactName || 'there'},`,
+      `Hi ${formatLeadGreetingName(lead.contactName, lead.companyName)},`,
       '',
       `Thanks so much for getting back to us at ${campaign.companyName}!`,
       matchedFaq

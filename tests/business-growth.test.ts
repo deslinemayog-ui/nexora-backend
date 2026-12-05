@@ -812,4 +812,63 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     const emptyDisc = await businessGrowthService.discoverLeadsForCampaign(campaign.id);
     expect(emptyDisc.message).not.toMatch(/serpapi/i);
   }, 30000);
+
+  it('splits multi-country target regions, eliminates Dear there, omits multi-country dumps & updates ownerName', async () => {
+    expect(
+      buildLeadSearchQueries(
+        'recruitment agencies',
+        'South African, Zimbabwean, Nigerian, Zambian, Indian',
+      ),
+    ).toEqual([
+      'recruitment agencies South Africa',
+      'recruitment agencies Zimbabwe',
+      'recruitment agencies Nigeria',
+      'recruitment agencies Zambia',
+      'recruitment agencies India',
+    ]);
+
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'Apex Talent Recruiters',
+          websiteUrl: 'https://apextalent.co.za',
+          contactEmail: 'hello@apextalent.co.za',
+          emailVerificationStatus: 'VERIFIED',
+          location: 'Johannesburg, South Africa',
+          source: 'local_directory',
+        },
+      ],
+    });
+
+    const campaign = await businessGrowthService.createCampaignAndBuildKit({
+      userUid: 'biz-multi-country',
+      ownerName: 'Empire Digitals',
+      ownerEmail: 'founder@nexora.test',
+      companyName: 'Nexora AI',
+      targetCustomer: 'recruitment agencies',
+      targetRegion: 'South African, Zimbabwean, Nigerian, Zambian, Indian',
+      representativeTwinEnabled: true,
+      representativeFaceName: 'Emily',
+      companyProfileText:
+        'Nexora AI automates candidate sourcing, CV screening, outreach, and AI interviews for recruitment teams.',
+    });
+
+    const disc = await businessGrowthService.discoverLeadsForCampaign(campaign.id);
+    expect(disc.discovered).toHaveLength(1);
+    const leadDraft = disc.discovered[0]!.draftBody;
+    expect(leadDraft).not.toMatch(/\bDear there\b/i);
+    expect(leadDraft).not.toMatch(/\bHi there\b/i);
+    expect(leadDraft).toContain('Hi Apex Talent Recruiters Team,');
+    expect(leadDraft).not.toContain('South African, Zimbabwean');
+
+    const updated = await businessGrowthService.updateCampaign(campaign.id, {
+      ownerName: 'Lameck Ndhlovu',
+    });
+    expect(updated.ownerName).toBe('Lameck Ndhlovu');
+
+    await businessGrowthService.rebuildOutreachKit(campaign.id);
+    const refreshedLead = businessGrowthStore.getLead(disc.discovered[0]!.id);
+    expect(refreshedLead?.draftBody).toContain('Lameck Ndhlovu');
+    expect(refreshedLead?.draftBody).not.toContain('Empire Digitals');
+  }, 30000);
 });

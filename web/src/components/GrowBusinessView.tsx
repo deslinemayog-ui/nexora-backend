@@ -269,6 +269,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
 
   // Create form state
   const [companyName, setCompanyName] = useState('');
+  const [senderName, setSenderName] = useState(userName || '');
   const [websiteUrl, setWebsiteUrl] = useState('');
   const [targetCustomer, setTargetCustomer] = useState('');
   const [targetRegion, setTargetRegion] = useState('South Africa');
@@ -315,6 +316,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
   const [editTwinMaxMin, setEditTwinMaxMin] = useState(5);
   const [editTargetCustomer, setEditTargetCustomer] = useState('');
   const [editTargetRegion, setEditTargetRegion] = useState('');
+  const [editOwnerName, setEditOwnerName] = useState('');
   const [editOwnerWhatsApp, setEditOwnerWhatsApp] = useState('');
   const [editDailyLimit, setEditDailyLimit] = useState<number>(10);
   const [editOutreachMode, setEditOutreachMode] = useState<'REVIEW_BEFORE_SEND' | 'AUTO_SEND'>(
@@ -533,6 +535,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
       setEditTwinMaxMin(selectedCampaign.representativeMaxMinutesPerCall || 5);
       setEditTargetCustomer(selectedCampaign.targetCustomer || '');
       setEditTargetRegion(selectedCampaign.targetRegion || '');
+      setEditOwnerName(selectedCampaign.ownerName || '');
       setEditOwnerWhatsApp(selectedCampaign.ownerWhatsApp || '');
       setEditDailyLimit(selectedCampaign.dailyLimit || 10);
       setEditOutreachMode(selectedCampaign.outreachMode || 'REVIEW_BEFORE_SEND');
@@ -547,6 +550,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
     selectedCampaign?.representativeFaceId,
     selectedCampaign?.targetCustomer,
     selectedCampaign?.targetRegion,
+    selectedCampaign?.ownerName,
     selectedCampaign?.ownerWhatsApp,
     selectedCampaign?.dailyLimit,
     selectedCampaign?.outreachMode,
@@ -606,7 +610,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           userUid: userUid || 'guest-user',
-          ownerName: userName || companyName.trim(),
+          ownerName: senderName.trim() || companyName.trim(),
           ownerEmail: userEmail || 'owner@company.com',
           ownerWhatsApp: ownerWhatsApp.trim() || undefined,
           companyName: companyName.trim(),
@@ -769,6 +773,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
     setEditModalCampaignId(campaign.id);
     setEditTargetCustomer(campaign.targetCustomer || '');
     setEditTargetRegion(campaign.targetRegion || '');
+    setEditOwnerName(campaign.ownerName || '');
     setEditOwnerWhatsApp(campaign.ownerWhatsApp || '');
     setEditDailyLimit(campaign.dailyLimit || 10);
     setEditOutreachMode(campaign.outreachMode || 'REVIEW_BEFORE_SEND');
@@ -788,6 +793,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
       {
         targetCustomer: editTargetCustomer.trim(),
         targetRegion: editTargetRegion.trim(),
+        ownerName: editOwnerName.trim() || undefined,
         ownerWhatsApp: editOwnerWhatsApp.trim(),
         dailyLimit: Math.max(1, Math.min(50, Math.round(editDailyLimit || 10))),
         outreachMode: editOutreachMode,
@@ -1746,7 +1752,19 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                 <input
                   value={companyName}
                   onChange={(e) => setCompanyName(e.target.value)}
-                  placeholder="e.g. Apex Cloud Accounting"
+                  placeholder="e.g. Nexora AI"
+                  style={inputStyle}
+                  required
+                />
+              </div>
+              <div>
+                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
+                  Sender / Sign-Off Name *
+                </div>
+                <input
+                  value={senderName}
+                  onChange={(e) => setSenderName(e.target.value)}
+                  placeholder="e.g. Lameck Ndhlovu (used in email sign-off)"
                   style={inputStyle}
                   required
                 />
@@ -1855,21 +1873,34 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                   style={inputStyle}
                 />
               </div>
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
                   Company Brochure / Profile <span style={{ color: '#6ee7b7' }}>(Optional)</span>
                 </div>
-                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center', minWidth: 0, width: '100%' }}>
                   <label
+                    title={uploadedFile ? uploadedFile.fileName : 'Upload Brochure (Optional)'}
                     style={{
                       ...secondaryBtnStyle,
                       flex: 1,
+                      minWidth: 0,
+                      maxWidth: '100%',
+                      overflow: 'hidden',
                       boxSizing: 'border-box',
                       justifyContent: 'flex-start',
                     }}
                   >
-                    <UploadCloud className="w-4 h-4 text-sky-400" />
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <UploadCloud className="w-4 h-4 text-sky-400" style={{ flexShrink: 0 }} />
+                    <span
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        display: 'block',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
                       {uploadedFile ? uploadedFile.fileName : 'Upload Brochure (Optional)'}
                     </span>
                     <input
@@ -1883,7 +1914,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setUploadedFile(null)}
-                      style={{ ...secondaryBtnStyle, padding: '8px 10px' }}
+                      style={{ ...secondaryBtnStyle, padding: '8px 10px', flexShrink: 0 }}
                       title="Remove uploaded brochure"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -2858,8 +2889,12 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                             `/api/v1/grow-business/campaigns/${encodeURIComponent(selectedCampaign.id)}/rebuild-kit`,
                             { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
                           );
-                          await loadCampaigns(selectedCampaign.id);
-                          showInfo('Updated emails & 1-Page Brochure with your AI Twin Meeting Link.');
+                          setDraftEdits({});
+                          await Promise.all([
+                            loadCampaigns(selectedCampaign.id),
+                            loadLeads(selectedCampaign.id),
+                          ]);
+                          showInfo('Updated emails, pending lead drafts & 1-Page Brochure with your AI Twin Meeting Link.');
                         } finally {
                           setBusyAction(null);
                         }
@@ -2923,8 +2958,12 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                               `/api/v1/grow-business/campaigns/${encodeURIComponent(selectedCampaign.id)}/rebuild-kit`,
                               { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
                             );
-                            await loadCampaigns(selectedCampaign.id);
-                            showInfo('Rebuilt Outreach Kit & 1-Page Brochure PDF.');
+                            setDraftEdits({});
+                            await Promise.all([
+                              loadCampaigns(selectedCampaign.id),
+                              loadLeads(selectedCampaign.id),
+                            ]);
+                            showInfo('Rebuilt Outreach Kit, refreshed pending lead drafts & 1-Page Brochure PDF.');
                           } finally {
                             setBusyAction(null);
                           }
@@ -3566,7 +3605,18 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                   <input
                     value={editTargetRegion}
                     onChange={(e) => setEditTargetRegion(e.target.value)}
-                    placeholder="e.g. South Africa / United Kingdom / Remote"
+                    placeholder="e.g. South Africa, Zimbabwe, Nigeria, Zambia, India"
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#cbd5e1', marginBottom: '5px' }}>
+                    Sender / Sign-Off Name
+                  </label>
+                  <input
+                    value={editOwnerName}
+                    onChange={(e) => setEditOwnerName(e.target.value)}
+                    placeholder="e.g. Lameck Ndhlovu"
                     style={inputStyle}
                   />
                 </div>
