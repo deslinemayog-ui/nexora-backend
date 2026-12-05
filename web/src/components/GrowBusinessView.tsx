@@ -701,13 +701,42 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ limit: selectedCampaign.dailyLimit }),
+          body: JSON.stringify({ limit: selectedCampaign.dailyLimit, async: true }),
         },
       );
-      const json = await res.json().catch(() => null);
+      let json = await res.json().catch(() => null);
       if (!res.ok) {
         showError(json?.error || `Lead discovery failed (HTTP ${res.status}).`);
         return;
+      }
+
+      if (json?.async && json?.jobId) {
+        const jobId = String(json.jobId);
+        const deadline = Date.now() + 240_000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 2500));
+          const pollRes = await apiFetch(
+            `/api/v1/grow-business/campaigns/${encodeURIComponent(selectedCampaign.id)}/discover/${encodeURIComponent(jobId)}`,
+          );
+          const pollJson = await pollRes.json().catch(() => null);
+          if (!pollRes.ok) {
+            showError(pollJson?.error || `Lead discovery failed (HTTP ${pollRes.status}).`);
+            return;
+          }
+          if (pollJson?.status === 'DONE') {
+            json = pollJson;
+            break;
+          }
+          if (pollJson?.status === 'ERROR') {
+            showError(pollJson?.error || 'Lead discovery failed.');
+            return;
+          }
+        }
+        if (json?.status === 'RUNNING') {
+          await Promise.all([loadCampaigns(selectedCampaign.id), loadLeads(selectedCampaign.id)]);
+          showInfo('Lead discovery is still running in the background — click Refresh Leads in a moment.');
+          return;
+        }
       }
 
       const freshRows: Array<any> = Array.isArray(json?.data?.discovered) ? json.data.discovered : [];

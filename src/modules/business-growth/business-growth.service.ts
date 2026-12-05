@@ -597,7 +597,8 @@ export function stripWebPageCompanyPrefixes(raw: string): string {
 
 function normalizeStandaloneCompanyName(rawTitle: string, websiteUrl: string): string {
   const clean = stripWebPageCompanyPrefixes(rawTitle);
-  const genericPageTitle = /^(?:home|welcome|contact(?:\s+us)?|about(?:\s+us)?|index|main)$/i;
+  const genericPageTitle =
+    /^(?:home|welcome|contact(?:\s+us|\s+details|\s+info(?:rmation)?)?|about(?:\s+us)?|our\s+team|meet\s+the\s+team|the\s+team|team|reach\s+us|get\s+in\s+touch|enquiries|inquiries|leadership|management|staff|index|main)$/i;
   if (
     !clean ||
     clean.length > 55 ||
@@ -1530,7 +1531,7 @@ Return ONLY valid JSON matching:
           prompt,
           campaign.userUid || campaign.id,
           'You are an executive B2B email QA editor and deliverability reviewer. Output ONLY valid JSON. Never include markdown fences.',
-          15000,
+          10000,
         );
         if (rawAi && typeof rawAi === 'object') {
           aiResult = {

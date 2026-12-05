@@ -1156,5 +1156,42 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     expect(updatedLegacy.formProof?.registrationCompleted).toBe(true);
     expect(updatedLegacy.formProof?.fieldsFilledCount).toBe(3);
     expect(businessGrowthStore.getCampaign(campaign.id)?.stats.formsSubmitted).toBe(1);
+
+    // 4. Async discover endpoint prevents HTTP 502 timeouts and resolves generic page titles like "Our team" -> domain name
+    const app = await createNexoraApplication({ useInMemoryStores: true });
+    businessGrowthService.setTestHooks({
+      searchLeads: async () => [
+        {
+          companyName: 'Our team',
+          websiteUrl: 'https://www.roots-of-impact.org/team',
+          contactEmail: 'info@roots-of-impact.org',
+          emailVerificationStatus: 'VERIFIED',
+          location: 'South Africa',
+          source: 'web_search',
+        },
+      ],
+    });
+    const asyncStart = await app.apiServer.inject({
+      method: 'POST',
+      url: `/api/v1/grow-business/campaigns/${campaign.id}/discover`,
+      payload: { limit: 5, async: true },
+    });
+    expect(asyncStart.statusCode).toBe(200);
+    const startJson = asyncStart.json();
+    expect(startJson.async).toBe(true);
+    expect(startJson.jobId).toBeTruthy();
+
+    let pollJson: any = null;
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setTimeout(r, 80));
+      const pollRes = await app.apiServer.inject({
+        method: 'GET',
+        url: `/api/v1/grow-business/campaigns/${campaign.id}/discover/${startJson.jobId}`,
+      });
+      pollJson = pollRes.json();
+      if (pollJson.status === 'DONE') break;
+    }
+    expect(pollJson?.status).toBe('DONE');
+    expect(pollJson?.data?.discovered?.[0]?.companyName).toBe('Roots Of Impact');
   }, 30000);
 });

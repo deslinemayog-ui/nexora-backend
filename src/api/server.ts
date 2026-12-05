@@ -2368,20 +2368,82 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return { ok: true, data: leads };
   });
 
+  const discoverJobs = new Map<
+    string,
+    {
+      jobId: string;
+      campaignId: string;
+      status: 'RUNNING' | 'DONE' | 'ERROR';
+      data?: unknown;
+      error?: string;
+      createdAt: number;
+    }
+  >();
+
   app.post('/api/v1/grow-business/campaigns/:id/discover', async (request, reply) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const body = z
       .object({
-        limit: z.number().int().min(1).max(25).optional(),
+        limit: z.number().int().min(1).max(50).optional(),
         autoDispatch: z.boolean().optional(),
+        async: z.boolean().optional(),
       })
       .parse(request.body ?? {});
+
+    if (body.async) {
+      const jobId = `disc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      discoverJobs.set(jobId, {
+        jobId,
+        campaignId: params.id,
+        status: 'RUNNING',
+        createdAt: Date.now(),
+      });
+      void businessGrowthService
+        .discoverLeadsForCampaign(params.id, {
+          limit: body.limit,
+          autoDispatch: body.autoDispatch,
+        })
+        .then((result) => {
+          const entry = discoverJobs.get(jobId);
+          if (entry) {
+            entry.status = 'DONE';
+            entry.data = result;
+          }
+        })
+        .catch((err: any) => {
+          const entry = discoverJobs.get(jobId);
+          if (entry) {
+            entry.status = 'ERROR';
+            entry.error = err?.message || 'Lead discovery failed';
+          }
+        });
+      return { ok: true, async: true, jobId, status: 'RUNNING' };
+    }
+
     try {
-      const result = await businessGrowthService.discoverLeadsForCampaign(params.id, body);
+      const result = await businessGrowthService.discoverLeadsForCampaign(params.id, {
+        limit: body.limit,
+        autoDispatch: body.autoDispatch,
+      });
       return { ok: true, data: result };
     } catch {
       return reply.status(404).send({ ok: false, error: 'Campaign not found' });
     }
+  });
+
+  app.get('/api/v1/grow-business/campaigns/:id/discover/:jobId', async (request, reply) => {
+    const params = z.object({ id: z.string().min(1), jobId: z.string().min(1) }).parse(request.params);
+    const job = discoverJobs.get(params.jobId);
+    if (!job || job.campaignId !== params.id) {
+      return reply.status(404).send({ ok: false, error: 'Discovery job not found' });
+    }
+    return {
+      ok: true,
+      jobId: job.jobId,
+      status: job.status,
+      data: job.data,
+      error: job.error,
+    };
   });
 
   app.post('/api/v1/grow-business/campaigns/:id/leads/approve', async (request, reply) => {
