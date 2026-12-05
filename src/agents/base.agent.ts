@@ -1213,6 +1213,20 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
             '🔒 **IP-Safe Delivery:** Sent **Pitch Deck only** — your full Business Plan was kept private for follow-up NDA/diligence calls.';
         }
       }
+      const skippedEntries = (workReport.submissionTelemetry?.entries || []).filter(
+        (e) => e.status.startsWith('SKIPPED_') || e.status === 'FAILED_DELIVERY',
+      );
+      const skipBreakdownLines =
+        skippedEntries.length > 0
+          ? [
+              '',
+              `**Skipped / Blocked Targets (${skippedEntries.length}):**`,
+              ...skippedEntries.slice(0, 6).map(
+                (e) => `- **${e.targetName}** (${e.status.replace(/^SKIPPED_/, '')}): ${e.reason}`,
+              ),
+            ]
+          : [];
+
       const lines =
         submitted.length > 0
           ? [
@@ -1223,11 +1237,13 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
                 (s, idx) =>
                   `${idx + 1}. **${s.targetName}** — ${s.deliveredToEmail || s.contactEmail || 'portal'} (\`${s.receiptId}\`)`,
               ),
+              ...skipBreakdownLines,
               '',
               `You can track every submission, read replies, and follow up directly in the **Submissions** drawer.`,
             ]
           : [
               `⚠️ No matching targets with reachable submission endpoints were dispatched yet. Please verify your details and try again.`,
+              ...skipBreakdownLines,
             ];
 
       return {
@@ -1240,6 +1256,7 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         status: 'COMPLETED',
         generatedDocument: workReport.generatedDocument,
         submittedApplications: workReport.submittedApplications,
+        submissionTelemetry: workReport.submissionTelemetry,
       };
     }
 

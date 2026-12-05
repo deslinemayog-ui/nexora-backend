@@ -2523,7 +2523,7 @@ export class DocumentGeneratorService {
   }
 
   /**
-   * Generates a crisp 1-page A4 Executive Company Brochure PDF for B2B outbound sales kits.
+   * Generates a conversational 2-page A4 Company Brochure PDF with inline SVG graphs for B2B outbound sales kits.
    */
   public async generateCompanyBrochurePdf(
     options: CompanyBrochureOptions,
@@ -2537,7 +2537,7 @@ export class DocumentGeneratorService {
 
     const servicesHtml = (options.services || [])
       .filter(Boolean)
-      .slice(0, 6)
+      .slice(0, 5)
       .map(
         (svc, idx) => `
           <div class="brochure-item">
@@ -2560,15 +2560,17 @@ export class DocumentGeneratorService {
       options.websiteUrl,
     ].filter((v): v is string => Boolean(v && v.trim()));
 
+    const shortCompany = this.escapeHtml(options.companyName);
+
     const htmlContent = `
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${this.escapeHtml(options.companyName)} — Company Overview</title>
+  <title>${shortCompany} — Company Overview</title>
   <style>
     ${embeddedFontCss}
-    @page { size: A4 portrait; margin: 11mm 12mm; }
+    @page { size: A4 portrait; margin: 10mm 12mm; }
     * {
       box-sizing: border-box;
       font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -2580,56 +2582,59 @@ export class DocumentGeneratorService {
       padding: 0;
       color: #0f172a;
       background: #ffffff;
-      font-size: 9.8pt;
-      line-height: 1.48;
+      font-size: 9.4pt;
+      line-height: 1.44;
     }
     .sheet {
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      min-height: 266mm;
-      gap: 14px;
+      height: 273mm;
+      gap: 10px;
+    }
+    .page-break {
+      page-break-after: always;
+      break-after: page;
     }
     .hero {
-      background: linear-gradient(135deg, #0b132b 0%, #172554 100%);
+      background: linear-gradient(135deg, #0b132b 0%, #1e3a8a 100%);
       color: #ffffff;
-      padding: 22px 24px;
+      padding: 18px 22px;
       border-radius: 14px;
-      position: relative;
     }
     .hero-kicker {
       display: inline-block;
-      font-size: 8pt;
+      font-size: 7.8pt;
       font-weight: 800;
-      letter-spacing: 1.4px;
+      letter-spacing: 1.2px;
       text-transform: uppercase;
       color: #38bdf8;
-      margin-bottom: 8px;
+      margin-bottom: 6px;
     }
     .hero-company {
-      margin: 0 0 6px 0;
-      font-size: 23pt;
+      margin: 0 0 5px 0;
+      font-size: 21pt;
       font-weight: 900;
       letter-spacing: -0.5px;
       color: #ffffff;
     }
     .hero-headline {
       margin: 0;
-      font-size: 11.5pt;
+      font-size: 10.8pt;
       font-weight: 500;
       color: #e2e8f0;
-      line-height: 1.4;
+      line-height: 1.38;
     }
     .hero-tags {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      margin-top: 12px;
+      margin-top: 10px;
     }
     .hero-tag {
-      font-size: 8.2pt;
+      font-size: 8pt;
       font-weight: 600;
-      padding: 4px 10px;
+      padding: 3px 10px;
       border-radius: 999px;
       background: rgba(56, 189, 248, 0.16);
       border: 1px solid rgba(125, 211, 252, 0.35);
@@ -2639,47 +2644,63 @@ export class DocumentGeneratorService {
       background: #f8fafc;
       border: 1px solid #e2e8f0;
       border-radius: 12px;
-      padding: 14px 18px;
+      padding: 12px 15px;
+    }
+    .card-white {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 12px 15px;
     }
     .card-label {
-      font-size: 8.2pt;
+      font-size: 8pt;
       font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 1px;
+      letter-spacing: 0.9px;
       color: #2563eb;
       margin: 0 0 6px 0;
     }
     .value-prop {
       margin: 0;
-      font-size: 10pt;
+      font-size: 9.5pt;
       color: #1e293b;
-      line-height: 1.55;
+      line-height: 1.5;
     }
     .grid-2 {
       display: grid;
-      grid-template-columns: 1.1fr 0.9fr;
+      grid-template-columns: 1.08fr 0.92fr;
+      gap: 10px;
+    }
+    .grid-equal {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
       gap: 12px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
     }
     .brochure-items {
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      margin-top: 6px;
+      gap: 6px;
+      margin-top: 4px;
     }
     .brochure-item {
       display: flex;
       align-items: flex-start;
-      gap: 10px;
+      gap: 8px;
       background: #ffffff;
       border: 1px solid #e2e8f0;
       border-radius: 8px;
-      padding: 8px 10px;
-      font-size: 9.2pt;
+      padding: 7px 9px;
+      font-size: 8.8pt;
       font-weight: 600;
       color: #0f172a;
     }
     .brochure-num {
-      font-size: 8.2pt;
+      font-size: 7.8pt;
       font-weight: 800;
       color: #2563eb;
       background: #eff6ff;
@@ -2688,60 +2709,97 @@ export class DocumentGeneratorService {
       flex-shrink: 0;
     }
     .proof-list {
-      margin: 6px 0 0 0;
+      margin: 4px 0 0 0;
       padding-left: 16px;
       color: #1e293b;
-      font-size: 9.2pt;
+      font-size: 8.8pt;
     }
     .proof-list li {
-      margin-bottom: 7px;
-      line-height: 1.45;
+      margin-bottom: 6px;
+      line-height: 1.4;
+    }
+    .step-card {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-top: 3px solid #2563eb;
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .step-badge {
+      font-size: 7.6pt;
+      font-weight: 800;
+      color: #2563eb;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      margin-bottom: 4px;
+    }
+    .step-title {
+      font-size: 9.4pt;
+      font-weight: 800;
+      color: #0f172a;
+      margin: 0 0 4px 0;
+    }
+    .step-desc {
+      font-size: 8.4pt;
+      color: #475569;
+      margin: 0;
+      line-height: 1.38;
+    }
+    .page2-banner {
+      background: linear-gradient(135deg, #172554 0%, #0f172a 100%);
+      color: #ffffff;
+      padding: 13px 18px;
+      border-radius: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
     }
     .pricing-strip {
       background: #eff6ff;
       border: 1px solid #bfdbfe;
       border-left: 4px solid #2563eb;
       border-radius: 10px;
-      padding: 12px 16px;
+      padding: 11px 14px;
     }
     .cta-box {
       background: linear-gradient(135deg, #064e3b 0%, #0f172a 100%);
       color: #ffffff;
       border-radius: 12px;
-      padding: 16px 20px;
+      padding: 13px 18px;
       display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 16px;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
     }
     .cta-title {
       margin: 0 0 4px 0;
-      font-size: 11.5pt;
+      font-size: 11pt;
       font-weight: 800;
       color: #6ee7b7;
     }
     .cta-sub {
       margin: 0;
-      font-size: 9pt;
+      font-size: 8.6pt;
       color: #e2e8f0;
     }
     .cta-pill {
+      display: inline-block;
       background: #10b981;
       color: #042f2e;
       font-weight: 800;
-      font-size: 8.8pt;
-      padding: 9px 14px;
+      font-size: 8.2pt;
+      padding: 7px 13px;
       border-radius: 8px;
-      white-space: nowrap;
       text-decoration: none;
+      white-space: nowrap;
     }
     .footer {
       border-top: 1px solid #e2e8f0;
-      padding-top: 8px;
+      padding-top: 7px;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 8pt;
+      font-size: 7.8pt;
       color: #64748b;
     }
     .footer-brand {
@@ -2754,39 +2812,178 @@ export class DocumentGeneratorService {
   </style>
 </head>
 <body>
-  <div class="sheet">
-    <div>
+  <!-- PAGE 1: Friendly Intro, Solutions & Weekly Impact Graph -->
+  <div class="sheet page-break">
+    <div style="display: flex; flex-direction: column; gap: 10px;">
       <header class="hero">
-        <div class="hero-kicker">Executive Capability Brief &amp; One-Pager</div>
-        <h1 class="hero-company">${this.escapeHtml(options.companyName)}</h1>
+        <div class="hero-kicker">Hey there — here's a quick, honest look at ${shortCompany}</div>
+        <h1 class="hero-company">${shortCompany}</h1>
         <p class="hero-headline">${this.escapeHtml(options.headline)}</p>
         <div class="hero-tags">
-          ${options.targetCustomer ? `<span class="hero-tag">Built for: ${this.escapeHtml(options.targetCustomer)}</span>` : ''}
+          ${options.targetCustomer ? `<span class="hero-tag">Made for: ${this.escapeHtml(options.targetCustomer)}</span>` : ''}
           ${options.location ? `<span class="hero-tag">${this.escapeHtml(options.location)}</span>` : ''}
         </div>
       </header>
 
-      <section class="card" style="margin-top: 12px;">
-        <div class="card-label">Why Partner With Us</div>
+      <section class="card">
+        <div class="card-label">The Short Story</div>
         <p class="value-prop">${this.escapeHtml(options.valueProposition)}</p>
       </section>
 
-      <section class="grid-2" style="margin-top: 12px;">
+      <section class="grid-2">
         <div class="card">
-          <div class="card-label">Core Solutions &amp; Services</div>
+          <div class="card-label">What We Actually Take Off Your Plate</div>
           <div class="brochure-items">${servicesHtml}</div>
         </div>
         <div class="card">
-          <div class="card-label">Client Impact &amp; Proof Points</div>
+          <div class="card-label">Why Teams Stick With Us</div>
           <ul class="proof-list">${proofHtml}</ul>
+        </div>
+      </section>
+
+      <section class="card-white">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+          <div class="card-label" style="margin: 0;">Before vs. With ${shortCompany} — Typical Weekly Workflow</div>
+          <span style="font-size: 7.6pt; color: #64748b;">Illustrative team benchmark</span>
+        </div>
+        <svg viewBox="0 0 640 168" width="100%" height="158" xmlns="http://www.w3.org/2000/svg">
+          <rect x="0" y="0" width="640" height="168" fill="#ffffff" rx="8" />
+          <!-- Legend -->
+          <rect x="335" y="8" width="10" height="10" rx="2" fill="#94a3b8" />
+          <text x="350" y="17" font-size="9.5" fill="#475569" font-weight="600">Manual Process</text>
+          <rect x="455" y="8" width="10" height="10" rx="2" fill="#2563eb" />
+          <text x="470" y="17" font-size="9.5" fill="#0f172a" font-weight="700">With ${shortCompany.slice(0, 22)}</text>
+
+          <!-- Metric 1 -->
+          <text x="10" y="44" font-size="10.5" fill="#1e293b" font-weight="700">Weekly Outreach &amp; Follow-Ups</text>
+          <rect x="235" y="31" width="95" height="12" rx="4" fill="#cbd5e1" />
+          <text x="336" y="41" font-size="9.5" fill="#64748b">~25 / wk</text>
+          <rect x="235" y="47" width="310" height="12" rx="4" fill="#2563eb" />
+          <text x="552" y="57" font-size="9.5" fill="#1d4ed8" font-weight="700">120+ / wk</text>
+
+          <!-- Metric 2 -->
+          <text x="10" y="92" font-size="10.5" fill="#1e293b" font-weight="700">Admin &amp; Chasing Time</text>
+          <rect x="235" y="79" width="290" height="12" rx="4" fill="#cbd5e1" />
+          <text x="532" y="89" font-size="9.5" fill="#64748b">14 hrs/wk</text>
+          <rect x="235" y="95" width="75" height="12" rx="4" fill="#10b981" />
+          <text x="317" y="105" font-size="9.5" fill="#047857" font-weight="700">2.5 hrs/wk</text>
+
+          <!-- Metric 3 -->
+          <text x="10" y="140" font-size="10.5" fill="#1e293b" font-weight="700">Lead Response Speed</text>
+          <rect x="235" y="127" width="220" height="12" rx="4" fill="#cbd5e1" />
+          <text x="462" y="137" font-size="9.5" fill="#64748b">18–24 hrs</text>
+          <rect x="235" y="143" width="330" height="12" rx="4" fill="#2563eb" />
+          <text x="572" y="153" font-size="9.5" fill="#1d4ed8" font-weight="700">&lt; 2 mins</text>
+        </svg>
+      </section>
+    </div>
+
+    <footer class="footer">
+      <span>${shortCompany} — Overview (Page 1 of 2)</span>
+      <span class="footer-brand">
+        ${NEXORA_ICON_BASE64 ? `<img src="${NEXORA_ICON_BASE64}" style="width:14px;height:14px;border-radius:3px;" />` : ''}
+        Powered by Nexora AI
+      </span>
+    </footer>
+  </div>
+
+  <!-- PAGE 2: Visual Growth Graphs, Onboarding Flow, Pricing & Friendly CTA -->
+  <div class="sheet">
+    <div style="display: flex; flex-direction: column; gap: 11px;">
+      <div class="page2-banner">
+        <div>
+          <div style="font-size: 7.8pt; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; color: #38bdf8;">How It Scales With You</div>
+          <div style="font-size: 13pt; font-weight: 800; margin-top: 2px;">What the Numbers &amp; First 90 Days Look Like</div>
+        </div>
+        <span style="font-size: 8.2pt; font-weight: 700; color: #bae6fd;">${shortCompany}</span>
+      </div>
+
+      <section class="grid-equal">
+        <!-- Graph 2: 90-Day Momentum Area Curve -->
+        <div class="card-white">
+          <div class="card-label">90-Day Pipeline Momentum (Illustrative)</div>
+          <svg viewBox="0 0 300 175" width="100%" height="165" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#2563eb" stop-opacity="0.32" />
+                <stop offset="100%" stop-color="#2563eb" stop-opacity="0.02" />
+              </linearGradient>
+            </defs>
+            <!-- Grid lines -->
+            <line x1="35" y1="25" x2="285" y2="25" stroke="#e2e8f0" stroke-dasharray="3,3" />
+            <line x1="35" y1="62" x2="285" y2="62" stroke="#e2e8f0" stroke-dasharray="3,3" />
+            <line x1="35" y1="99" x2="285" y2="99" stroke="#e2e8f0" stroke-dasharray="3,3" />
+            <line x1="35" y1="136" x2="285" y2="136" stroke="#cbd5e1" stroke-width="1.2" />
+            <!-- Area & Line -->
+            <path d="M 45 124 C 95 112, 130 88, 175 64 C 215 44, 245 33, 275 26 L 275 136 L 45 136 Z" fill="url(#areaGrad)" />
+            <path d="M 45 124 C 95 112, 130 88, 175 64 C 215 44, 245 33, 275 26" fill="none" stroke="#2563eb" stroke-width="3" stroke-linecap="round" />
+            <!-- Points -->
+            <circle cx="45" cy="124" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="2.5" />
+            <circle cx="120" cy="96" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="2.5" />
+            <circle cx="195" cy="54" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="2.5" />
+            <circle cx="275" cy="26" r="5" fill="#10b981" stroke="#ffffff" stroke-width="2" />
+            <!-- Labels -->
+            <text x="36" y="152" font-size="9" fill="#475569" font-weight="600">Wk 1</text>
+            <text x="110" y="152" font-size="9" fill="#475569" font-weight="600">Wk 4</text>
+            <text x="184" y="152" font-size="9" fill="#475569" font-weight="600">Wk 8</text>
+            <text x="258" y="152" font-size="9" fill="#047857" font-weight="700">Wk 12</text>
+            <text x="42" y="166" font-size="8.2" fill="#64748b">Setup</text>
+            <text x="108" y="166" font-size="8.2" fill="#64748b">Traction</text>
+            <text x="176" y="166" font-size="8.2" fill="#64748b">Steady Flow</text>
+            <text x="242" y="166" font-size="8.2" fill="#047857" font-weight="700">3.4x Output</text>
+          </svg>
+        </div>
+
+        <!-- Graph 3: Time Allocation Donut -->
+        <div class="card-white">
+          <div class="card-label">Where Your Team's Time Goes</div>
+          <div style="display: flex; align-items: center; gap: 14px; margin-top: 8px;">
+            <svg viewBox="0 0 140 140" width="132" height="132" xmlns="http://www.w3.org/2000/svg" style="flex-shrink: 0;">
+              <circle cx="70" cy="70" r="50" fill="none" stroke="#e2e8f0" stroke-width="18" />
+              <!-- 68% Closing & High-Value Calls (circumference ~ 314) -->
+              <circle cx="70" cy="70" r="50" fill="none" stroke="#10b981" stroke-width="18" stroke-dasharray="214 314" transform="rotate(-90 70 70)" />
+              <!-- 22% Quick Review & Strategy -->
+              <circle cx="70" cy="70" r="50" fill="none" stroke="#2563eb" stroke-width="18" stroke-dasharray="69 314" stroke-dashoffset="-214" transform="rotate(-90 70 70)" />
+              <!-- 10% Manual Admin -->
+              <circle cx="70" cy="70" r="50" fill="none" stroke="#94a3b8" stroke-width="18" stroke-dasharray="31 314" stroke-dashoffset="-283" transform="rotate(-90 70 70)" />
+              <text x="70" y="67" text-anchor="middle" font-size="18" font-weight="900" fill="#0f172a">90%</text>
+              <text x="70" y="82" text-anchor="middle" font-size="8.5" font-weight="600" fill="#64748b">High-Value</text>
+            </svg>
+            <div style="display: flex; flex-direction: column; gap: 8px; font-size: 8.5pt;">
+              <div><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#10b981;margin-right:6px;"></span><strong>68%</strong> Real Conversations &amp; Closing</div>
+              <div><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#2563eb;margin-right:6px;"></span><strong>22%</strong> Strategy &amp; Quick Approvals</div>
+              <div><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#94a3b8;margin-right:6px;"></span><strong>10%</strong> Routine Admin</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-label">How Getting Started Actually Feels (Zero Stress)</div>
+        <div class="grid-3" style="margin-top: 6px;">
+          <div class="step-card">
+            <div class="step-badge">Step 01</div>
+            <h4 class="step-title">Quick 15-Min Chat</h4>
+            <p class="step-desc">You tell us who you want to reach and what makes your offer tick. No 40-page forms.</p>
+          </div>
+          <div class="step-card">
+            <div class="step-badge">Step 02</div>
+            <h4 class="step-title">We Build &amp; Tailor</h4>
+            <p class="step-desc">Within 48–72 hours, your outreach flow, messaging, and guardrails are ready to review.</p>
+          </div>
+          <div class="step-card">
+            <div class="step-badge">Step 03</div>
+            <h4 class="step-title">You Stay in Control</h4>
+            <p class="step-desc">Approve drafts one-by-one or switch to autopilot anytime with clear daily updates.</p>
+          </div>
         </div>
       </section>
 
       ${
         options.pricingSummary
-          ? `<section class="pricing-strip" style="margin-top: 12px;">
-               <div class="card-label" style="margin-bottom: 3px;">Engagement &amp; Pricing Overview</div>
-               <div style="font-size: 9.4pt; font-weight: 600; color: #0f172a;">${this.escapeHtml(options.pricingSummary)}</div>
+          ? `<section class="pricing-strip">
+               <div class="card-label" style="margin-bottom: 3px;">How Pricing Works (No Surprises)</div>
+               <div style="font-size: 9.2pt; font-weight: 600; color: #0f172a;">${this.escapeHtml(options.pricingSummary)}</div>
              </section>`
           : ''
       }
@@ -2795,22 +2992,22 @@ export class DocumentGeneratorService {
     <div>
       <section class="cta-box">
         <div>
-          <h3 class="cta-title">Book a 15-Minute Discovery Call</h3>
+          <h3 class="cta-title">Curious how this would look for your team? Let's chat.</h3>
           <p class="cta-sub">${this.escapeHtml(
             contactParts.length > 0
               ? contactParts.join('  •  ')
-              : `Reply directly to this email to schedule a tailored walkthrough with ${options.companyName}.`,
+              : `Reply directly to this email anytime for a relaxed 15-minute walkthrough with ${options.companyName}.`,
           )}</p>
         </div>
         ${
           options.bookingLink
-            ? `<span class="cta-pill">${this.escapeHtml(options.bookingLink)}</span>`
-            : `<span class="cta-pill">Reply to Book Call</span>`
+            ? `<a href="${this.escapeHtml(options.bookingLink)}" class="cta-pill">${this.escapeHtml(options.bookingLink)}</a>`
+            : `<span class="cta-pill">Reply to Say Hi</span>`
         }
       </section>
 
-      <footer class="footer" style="margin-top: 10px;">
-        <span>${this.escapeHtml(options.companyName)} — Capability Brochure</span>
+      <footer class="footer" style="margin-top: 8px;">
+        <span>${shortCompany} — Overview (Page 2 of 2)</span>
         <span class="footer-brand">
           ${NEXORA_ICON_BASE64 ? `<img src="${NEXORA_ICON_BASE64}" style="width:14px;height:14px;border-radius:3px;" />` : ''}
           Powered by Nexora AI
@@ -2843,20 +3040,20 @@ export class DocumentGeneratorService {
 
       const stats = await fs.stat(filePath);
       const pdfBuf = await fs.readFile(filePath).catch(() => null);
-      let estimatedPages = 1;
+      let estimatedPages = 2;
       if (pdfBuf) {
         try {
           const parsed = await pdfParse(pdfBuf);
           if (parsed.numpages >= 1) estimatedPages = parsed.numpages;
         } catch {
-          // keep 1
+          // keep 2
         }
       }
       const firebaseUrl = pdfBuf
         ? await uploadToFirebaseStorage(`documents/${fileName}`, pdfBuf, 'application/pdf')
         : null;
 
-      logger.info({ fileName, estimatedPages, sizeBytes: stats.size }, 'Generated 1-page Company Brochure PDF');
+      logger.info({ fileName, estimatedPages, sizeBytes: stats.size }, 'Generated 2-page Company Brochure PDF');
       return {
         fileName,
         filePath,
@@ -2864,7 +3061,7 @@ export class DocumentGeneratorService {
         estimatedPages,
         downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
         docKind: 'OTHER',
-        docLabel: `${options.companyName} — 1-Page Company Brochure`,
+        docLabel: `${options.companyName} — 2-Page Company Brochure`,
         createdAt: new Date().toISOString(),
       };
     } finally {

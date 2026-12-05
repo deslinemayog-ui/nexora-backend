@@ -63,18 +63,123 @@ export interface FormFillInputData {
   ) => Promise<InteractiveVerificationResponse>;
 }
 
+export type SupportedAtsAdapter =
+  | 'greenhouse'
+  | 'lever'
+  | 'ashby'
+  | 'workable'
+  | 'smartrecruiters';
+
 export interface BrowserFormFillResult {
   targetUrl: string;
   finalUrlAfterNavigation: string;
   pageTitle: string;
   formDetectedOnLiveSite: boolean;
   registrationCompleted: boolean;
+  atsProvider?: SupportedAtsAdapter;
+  blockedReason?: 'CAPTCHA' | 'PASSWORD_GATE' | 'NO_FORM_FOUND' | 'NAVIGATION_ERROR';
   fieldsFilled: Array<{ fieldLabel: string; selector: string; valueFilled: string }>;
   submitTriggered: boolean;
   confirmationText: string;
   screenshotPath: string;
   screenshotFileName: string;
   completedAt: string;
+}
+
+interface AtsAdapterConfig {
+  provider: SupportedAtsAdapter;
+  applyTriggerSelectors: string[];
+  firstNameSelectors: string[];
+  lastNameSelectors: string[];
+  fullNameSelectors: string[];
+  emailSelectors: string[];
+  phoneSelectors: string[];
+  resumeSelectors: string[];
+  coverLetterSelectors: string[];
+  websiteSelectors: string[];
+  submitSelectors: string[];
+}
+
+const ATS_ADAPTER_TABLE: Record<SupportedAtsAdapter, AtsAdapterConfig> = {
+  greenhouse: {
+    provider: 'greenhouse',
+    applyTriggerSelectors: ['a[href*="#app"]', 'button:has-text("Apply")'],
+    firstNameSelectors: ['#first_name', 'input[name="job_application[first_name]"]'],
+    lastNameSelectors: ['#last_name', 'input[name="job_application[last_name]"]'],
+    fullNameSelectors: [],
+    emailSelectors: ['#email', 'input[name="job_application[email]"]'],
+    phoneSelectors: ['#phone', 'input[name="job_application[phone]"]'],
+    resumeSelectors: ['input[type="file"][name*="resume" i]', '#resume', 'input[type="file"]'],
+    coverLetterSelectors: ['#cover_letter_text', 'textarea[name*="cover" i]'],
+    websiteSelectors: ['input[autocomplete="url"]', 'input[name*="linkedin" i]', 'input[name*="website" i]'],
+    submitSelectors: ['#submit_app', 'button[type="submit"]'],
+  },
+  lever: {
+    provider: 'lever',
+    applyTriggerSelectors: ['a.postings-btn[href*="/apply"]', 'a[href*="/apply"]'],
+    firstNameSelectors: [],
+    lastNameSelectors: [],
+    fullNameSelectors: ['input[name="name"]'],
+    emailSelectors: ['input[name="email"]'],
+    phoneSelectors: ['input[name="phone"]'],
+    resumeSelectors: ['input[name="resume"]', 'input[type="file"]'],
+    coverLetterSelectors: ['textarea[name="comments"]'],
+    websiteSelectors: ['input[name="urls[LinkedIn]"]', 'input[name="urls[Portfolio]"]'],
+    submitSelectors: ['button[type="submit"].postings-btn', 'button[type="submit"]'],
+  },
+  ashby: {
+    provider: 'ashby',
+    applyTriggerSelectors: ['button:has-text("Apply for this job")', 'a[href*="/application"]'],
+    firstNameSelectors: [],
+    lastNameSelectors: [],
+    fullNameSelectors: ['input[name="_systemfield_name"]', 'input[placeholder*="name" i]'],
+    emailSelectors: ['input[name="_systemfield_email"]', 'input[type="email"]'],
+    phoneSelectors: ['input[name="_systemfield_phone"]', 'input[type="tel"]'],
+    resumeSelectors: ['input[type="file"]'],
+    coverLetterSelectors: ['textarea'],
+    websiteSelectors: ['input[type="url"]', 'input[placeholder*="linkedin" i]'],
+    submitSelectors: ['button[type="submit"]'],
+  },
+  workable: {
+    provider: 'workable',
+    applyTriggerSelectors: ['[data-ui="apply-button"]', 'button:has-text("Apply for this job")'],
+    firstNameSelectors: ['input[name="firstname"]'],
+    lastNameSelectors: ['input[name="lastname"]'],
+    fullNameSelectors: [],
+    emailSelectors: ['input[name="email"]'],
+    phoneSelectors: ['input[name="phone"]'],
+    resumeSelectors: ['input[type="file"]'],
+    coverLetterSelectors: ['textarea[name="cover_letter"]', 'textarea'],
+    websiteSelectors: ['input[name*="linkedin" i]', 'input[type="url"]'],
+    submitSelectors: ['button[data-ui="submit-application"]', 'button[type="submit"]'],
+  },
+  smartrecruiters: {
+    provider: 'smartrecruiters',
+    applyTriggerSelectors: ['#st-apply', 'a:has-text("I\'m interested")'],
+    firstNameSelectors: ['input[name="firstName"]'],
+    lastNameSelectors: ['input[name="lastName"]'],
+    fullNameSelectors: [],
+    emailSelectors: ['input[name="email"]'],
+    phoneSelectors: ['input[name="phoneNumber"]', 'input[type="tel"]'],
+    resumeSelectors: ['input[type="file"]'],
+    coverLetterSelectors: ['textarea'],
+    websiteSelectors: ['input[name*="linkedin" i]', 'input[type="url"]'],
+    submitSelectors: ['button[type="submit"]'],
+  },
+};
+
+export function detectAtsProviderFromUrl(url: string): SupportedAtsAdapter | null {
+  const lower = String(url || '').toLowerCase();
+  if (/greenhouse\.io/.test(lower)) return 'greenhouse';
+  if (/jobs\.lever\.co/.test(lower)) return 'lever';
+  if (/jobs\.ashbyhq\.com/.test(lower)) return 'ashby';
+  if (/apply\.workable\.com/.test(lower)) return 'workable';
+  if (/jobs\.smartrecruiters\.com/.test(lower)) return 'smartrecruiters';
+  return null;
+}
+
+export function getAtsAdapterConfig(provider: SupportedAtsAdapter): AtsAdapterConfig {
+  return ATS_ADAPTER_TABLE[provider];
 }
 
 const DEFAULT_MAC_CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -135,8 +240,19 @@ export class BrowserFormFillerService {
       });
       await this.dismissCookieBanners(page);
 
-      // 2. First pass: fill any inputs already visible on the landing page (e.g. YC email step)
-      let liveFilled = await this.autoFillDomInputsOnPage(page, input);
+      const atsProvider =
+        detectAtsProviderFromUrl(page.url()) ||
+        detectAtsProviderFromUrl(input.targetApplicationUrl);
+
+      // 2. If a known ATS (Greenhouse, Lever, Ashby, Workable, SmartRecruiters) is detected,
+      //    use its dedicated deterministic adapter first, then fall back to generic DOM filling.
+      let liveFilled: Array<{ fieldLabel: string; selector: string; valueFilled: string }> = [];
+      if (atsProvider) {
+        liveFilled = await this.fillKnownAtsForm(page, atsProvider, input);
+      }
+      if (liveFilled.length === 0) {
+        liveFilled = await this.autoFillDomInputsOnPage(page, input);
+      }
 
       // 3. Click "Continue" / "Start" / "Sign up" (either starts a Typeform wizard OR advances a 2-step signup like YC)
       const clickedWizard = await this.advanceWizardIntroScreens(page);
@@ -343,9 +459,19 @@ export class BrowserFormFillerService {
 
       if (formDetectedOnLiveSite && !hasPasswordField && !hasCaptchaGate) {
         try {
-          const submitBtn = page
-            .locator('button[type="submit"]:visible, input[type="submit"]:visible, button:has-text("Submit"):visible, button:has-text("Apply"):visible')
-            .first();
+          const atsSubmitSel = atsProvider
+            ? ATS_ADAPTER_TABLE[atsProvider].submitSelectors.join(', ')
+            : '';
+          const submitSelector = [
+            atsSubmitSel,
+            'button[type="submit"]:visible',
+            'input[type="submit"]:visible',
+            'button:has-text("Submit"):visible',
+            'button:has-text("Apply"):visible',
+          ]
+            .filter(Boolean)
+            .join(', ');
+          const submitBtn = page.locator(submitSelector).first();
           if (await submitBtn.isVisible({ timeout: 600 })) {
             await submitBtn.click({ timeout: 1500 }).catch(() => undefined);
             await page.waitForTimeout(1200);
@@ -445,12 +571,22 @@ export class BrowserFormFillerService {
           ? `Filled ${fieldsFilled.length} real DOM form field(s) on live site ${finalUrl}${submitTriggered ? ' and triggered submit' : ''} (Ref: ${input.referenceId})`
           : `Navigated to live site ${finalUrl} (${pageTitle}); no inline public HTML form inputs exposed on page — dispatched via direct email outreach (Ref: ${input.referenceId})`;
 
+      const blockedReason: BrowserFormFillResult['blockedReason'] = hasCaptchaGate
+        ? 'CAPTCHA'
+        : hasPasswordField
+          ? 'PASSWORD_GATE'
+          : !formDetectedOnLiveSite
+            ? 'NO_FORM_FOUND'
+            : undefined;
+
       return {
         targetUrl: input.targetApplicationUrl,
         finalUrlAfterNavigation: finalUrl,
         pageTitle,
         formDetectedOnLiveSite,
-        registrationCompleted: formDetectedOnLiveSite,
+        registrationCompleted: formDetectedOnLiveSite && !hasCaptchaGate && !hasPasswordField,
+        ...(atsProvider ? { atsProvider } : {}),
+        ...(blockedReason ? { blockedReason } : {}),
         fieldsFilled,
         submitTriggered,
         confirmationText,
@@ -466,6 +602,7 @@ export class BrowserFormFillerService {
         pageTitle: input.targetPlatformName,
         formDetectedOnLiveSite: false,
         registrationCompleted: false,
+        blockedReason: 'NAVIGATION_ERROR',
         fieldsFilled: [],
         submitTriggered: false,
         confirmationText: `Live site unreachable or timed out (${(err as Error).message}); dispatched via email`,
@@ -478,6 +615,80 @@ export class BrowserFormFillerService {
         await browser.close().catch(() => undefined);
       }
     }
+  }
+
+  /**
+   * Dedicated adapter for Greenhouse, Lever, Ashby, Workable, and SmartRecruiters forms.
+   */
+  private async fillKnownAtsForm(
+    page: Page,
+    provider: SupportedAtsAdapter,
+    input: FormFillInputData,
+  ): Promise<Array<{ fieldLabel: string; selector: string; valueFilled: string }>> {
+    const cfg = ATS_ADAPTER_TABLE[provider];
+    const filled: Array<{ fieldLabel: string; selector: string; valueFilled: string }> = [];
+
+    for (const trigSel of cfg.applyTriggerSelectors) {
+      try {
+        const trig = page.locator(trigSel).first();
+        if (await trig.isVisible({ timeout: 450 })) {
+          await trig.click({ timeout: 1200 }).catch(() => undefined);
+          await page.waitForTimeout(800);
+          break;
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const nameParts = String(input.applicantName || '').trim().split(/\s+/);
+    const firstName = nameParts[0] || input.applicantName;
+    const lastName = nameParts.slice(1).join(' ') || nameParts[0] || 'Applicant';
+
+    const tryFillSelectors = async (selectors: string[], label: string, value: string) => {
+      if (!value || selectors.length === 0) return;
+      for (const sel of selectors) {
+        try {
+          const loc = page.locator(sel).first();
+          if (await loc.isVisible({ timeout: 350 })) {
+            await loc.fill(value, { timeout: 1000 });
+            filled.push({ fieldLabel: label, selector: sel, valueFilled: value });
+            return;
+          }
+        } catch {
+          // try next selector
+        }
+      }
+    };
+
+    await tryFillSelectors(cfg.firstNameSelectors, 'First Name', firstName);
+    await tryFillSelectors(cfg.lastNameSelectors, 'Last Name', lastName);
+    await tryFillSelectors(cfg.fullNameSelectors, 'Full Name', input.applicantName);
+    await tryFillSelectors(cfg.emailSelectors, 'Email', input.email);
+    await tryFillSelectors(cfg.phoneSelectors, 'Phone', input.phone);
+    await tryFillSelectors(cfg.websiteSelectors, 'Website / LinkedIn', input.websiteUrl);
+    await tryFillSelectors(cfg.coverLetterSelectors, 'Cover Letter', input.detailedPitch || input.oneLinePitch);
+
+    if (input.fileUploadPath) {
+      for (const sel of cfg.resumeSelectors) {
+        try {
+          const loc = page.locator(sel).first();
+          if ((await loc.count()) > 0) {
+            await loc.setInputFiles(input.fileUploadPath, { timeout: 2000 });
+            filled.push({
+              fieldLabel: 'Resume / CV File',
+              selector: sel,
+              valueFilled: path.basename(input.fileUploadPath),
+            });
+            break;
+          }
+        } catch {
+          // try next selector
+        }
+      }
+    }
+
+    return filled;
   }
 
   /**

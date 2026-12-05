@@ -132,8 +132,9 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
 
     const pdfBuf = await fs.readFile(brochure!.filePath);
     const parsedPdf = await pdfParse(pdfBuf);
-    expect(parsedPdf.numpages).toBe(1);
+    expect(parsedPdf.numpages).toBe(2);
     expect(parsedPdf.text).toContain('Apex Cloud Advisory');
+    expect(parsedPdf.text.toUpperCase()).toContain('90-DAY PIPELINE MOMENTUM');
     expect(parsedPdf.text).toContain('https://cal.com/apex-advisory/15min');
 
     // 2. Discover leads -> blacklists & duplicate domain filtered out -> 2 leads queued for review
@@ -417,7 +418,7 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     // Verify brochure PDF actually exists and embeds the Sales Room URL CTA
     const pdfBuf = await fs.readFile(created.outreachKit.brochurePdf.filePath);
     const parsedPdf = await pdfParse(pdfBuf);
-    expect(parsedPdf.numpages).toBe(1);
+    expect(parsedPdf.numpages).toBe(2);
     expect(parsedPdf.text).toContain('ZimFleet Telematics');
     expect(parsedPdf.text).toContain(`/sales-room/${created.salesRoomSlug}`);
 

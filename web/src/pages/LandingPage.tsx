@@ -1366,7 +1366,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 icon: Rocket,
                 name: 'Grow My Business (AI Sales & Lead Gen)',
                 price: `${fmtUsd(livePricing.businessAgentPerSubmissionUsd, '$0.50')} / lead`,
-                desc: 'Discovers B2B decision-makers daily (Review or Auto-Send up to 50/day), generates a 1-page Brochure PDF, hosts a Live AI Twin Sales Room, handles FAQ auto-replies & sends WhatsApp Boss Reports.',
+                desc: 'Discovers B2B decision-makers daily (Review or Auto-Send up to 50/day), generates a 2-page Brochure PDF, hosts a Live AI Twin Sales Room, handles FAQ auto-replies & sends WhatsApp Boss Reports.',
                 targetPath: '/app?agent=GROW_BUSINESS',
                 accent: 'cyan' as const,
               },
@@ -1569,7 +1569,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               </h3>
               <p style={{ margin: 0, fontSize: '13.5px', lineHeight: 1.6, color: '#cbd5e1' }}>
                 Target ideal customers by industry and region with a custom{' '}
-                <strong>1-page Brochure PDF</strong>, switch anytime between{' '}
+                <strong>2-page Brochure PDF</strong>, switch anytime between{' '}
                 <strong>Review Before Sending</strong> and full <strong>Auto-Send (1–50 leads/day)</strong>, invite
                 prospects into your interactive <strong>Representative AI Twin Sales Room</strong>, automate FAQ replies
                 &amp; follow-ups, and receive daily summaries via <strong>WhatsApp Boss Reports</strong>.

@@ -523,7 +523,7 @@ const DEFAULT_FIRESTORE_AGENTS: Omit<FirestoreAgentConfig, 'id'>[] = [
     agentType: 'BUSINESS_AGENT',
     taskKey: 'grow-business',
     name: 'Grow My Business',
-    description: 'Discover B2B leads daily, send 1-page brochure & pitch prospects live with your AI Twin',
+    description: 'Discover B2B leads daily, send 2-page brochure & pitch prospects live with your AI Twin',
     costPerSubmissionCents: 50,
     costPerSubmissionDollars: '0.50',
     billingUnit: 'per_submission',

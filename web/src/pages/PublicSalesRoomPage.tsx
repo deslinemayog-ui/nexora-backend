@@ -590,7 +590,7 @@ export const PublicSalesRoomPage: React.FC<PublicSalesRoomPageProps> = ({ slug, 
                 textDecoration: 'none',
               }}
             >
-              <Download size={14} /> Download 1-Page Brochure
+              <Download size={14} /> Download 2-Page Brochure
             </a>
           )}
           {room.bookingLink && (

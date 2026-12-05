@@ -387,7 +387,7 @@ export const buildApplicationEmailHtml = (
         : isBusiness
           ? {
             title: 'Want an Autonomous AI Sales &amp; Marketing Employee?',
-            desc: 'Use <strong>Nexora AI</strong> to discover verified B2B leads daily, send tailored 1-page brochures, auto-reply to inquiries, and pitch prospects live with your AI Twin.',
+            desc: 'Use <strong>Nexora AI</strong> to discover verified B2B leads daily, send tailored 2-page brochures, auto-reply to inquiries, and pitch prospects live with your AI Twin.',
             btn: 'Launch Grow My Business on Nexora AI',
             href: `${publicWebBase}/app?agent=GROW_BUSINESS`,
           }

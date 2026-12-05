@@ -1662,7 +1662,7 @@ STRICT COPYWRITING RULES:
    - Line 1: "Hi {{leadName}},"
    - Hook (1–2 crisp sentences): Name the specific operational pain for {{leadCompany}} (e.g. qualified outreach, screening, and manual follow-up slowing growth).
    - Solution + Outcomes: Introduce {{companyName}} in 1 clear sentence, followed by 3 concise bullet points ("• ...") showing concrete value grounded strictly in the company knowledge above.
-   - Soft CTA: Mention the attached 1-page brochure and invite them cleanly to {{meetingLink}}.
+   - Soft CTA: Mention the attached 2-page brochure and invite them cleanly to {{meetingLink}}.
    - Sign-off: "Best regards,\\n{{senderName}}\\n{{companyName}}"
 
 Return ONLY valid JSON:
@@ -1678,7 +1678,7 @@ Return ONLY valid JSON:
       "delayDays": 0,
       "label": "Initial Personalized Intro",
       "subject": "short B2B subject mentioning {{leadCompany}} (no spammy ALL CAPS, max 8 words)",
-      "body": "110-145 word personalized B2B email following ALL 4 strict rules above, starting with Hi {{leadName}}, mentioning {{leadCompany}} & our attached 1-page brochure, ending with CTA {{meetingLink}} and signing off {{senderName}} / {{companyName}}"
+      "body": "110-145 word personalized B2B email following ALL 4 strict rules above, starting with Hi {{leadName}}, mentioning {{leadCompany}} & our attached 2-page brochure, ending with CTA {{meetingLink}} and signing off {{senderName}} / {{companyName}}"
     },
     {
       "step": 2,
@@ -1835,7 +1835,7 @@ Return ONLY valid JSON:
       });
       parsedKit.brochurePdf = brochurePdf;
     } catch (err) {
-      logger.warn({ err, campaignId: campaign.id }, 'Could not compile 1-page brochure PDF');
+      logger.warn({ err, campaignId: campaign.id }, 'Could not compile 2-page brochure PDF');
     }
 
     return parsedKit;
@@ -1879,7 +1879,7 @@ Return ONLY valid JSON:
       proofPoints: [
         `Built specifically for ${target}${regionLabel}`,
         'Removes repetitive manual outreach & follow-up bottlenecks',
-        'Live interactive demo + 1-page overview ready for your team',
+        'Live interactive demo + 2-page overview ready for your team',
       ],
       pricingSummary: `Transparent pay-as-you-go usage with flexible onboarding—custom plans scoped during discovery.`,
       emailSequence: [
@@ -1888,7 +1888,7 @@ Return ONLY valid JSON:
           delayDays: 0,
           label: 'Initial Personalized Intro',
           subject: `Idea for {{leadCompany}} — faster pipeline without extra headcount`,
-          body: `Hi {{leadName}},\n\nTeams working with ${target}${parsedRegions.length === 1 ? regionLabel : '{{leadLocationPhrase}}'} rarely struggle to find opportunities—the real bottleneck is the manual outreach, screening, and follow-up slowing down closings.\n\nAt ${company}, we built a system to take that repetitive workload off your team's plate so you can:\n• Reach verified decision-makers consistently every week without manual chasing\n• Keep prospects engaged with personalized follow-ups and instant Q&A\n• Review a concise 1-page overview (attached) tailored to how teams like {{leadCompany}} operate\n\n${ctaLine}\n\nBest regards,\n{{senderName}}\n${company}`,
+          body: `Hi {{leadName}},\n\nTeams working with ${target}${parsedRegions.length === 1 ? regionLabel : '{{leadLocationPhrase}}'} rarely struggle to find opportunities—the real bottleneck is the manual outreach, screening, and follow-up slowing down closings.\n\nAt ${company}, we built a system to take that repetitive workload off your team's plate so you can:\n• Reach verified decision-makers consistently every week without manual chasing\n• Keep prospects engaged with personalized follow-ups and instant Q&A\n• Review a concise 2-page overview (attached) tailored to how teams like {{leadCompany}} operate\n\n${ctaLine}\n\nBest regards,\n{{senderName}}\n${company}`,
         },
         {
           step: 2,
@@ -2476,7 +2476,7 @@ Return ONLY valid JSON:
           ? [
               {
                 docType: 'BROCHURE',
-                label: params.brochurePdf.docLabel || '1-Page Company Brochure PDF',
+                label: params.brochurePdf.docLabel || '2-Page Company Brochure PDF',
                 fileName: params.brochurePdf.fileName,
                 url: resolvedBrochureUrl,
               },

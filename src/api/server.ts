@@ -1128,6 +1128,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
             generatedDocument: result.generatedDocument,
             generatedDocuments: result.generatedDocuments,
             submittedApplications: result.submittedApplications,
+            submissionTelemetry: result.submissionTelemetry,
             wallet,
             orchestration: result,
             messages,

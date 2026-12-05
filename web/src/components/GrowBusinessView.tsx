@@ -645,7 +645,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
         await loadCampaigns(json.data.id);
         setViewMode('detail');
         setActiveTab('kit');
-        showInfo(`Created "${json.data.companyName}" Outreach Kit, AI Twin Sales Room, and 1-Page Brochure PDF.`);
+        showInfo(`Created "${json.data.companyName}" Outreach Kit, AI Twin Sales Room, and 2-Page Brochure PDF.`);
       } else {
         showError(json?.error?.message || json?.error || `Could not create campaign (HTTP ${res.status}).`);
       }
@@ -757,7 +757,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
         if (errors.length > 0 && sentCount === 0) {
           showError(`Email dispatch failed: ${errors.join('; ')}`);
         } else {
-          showInfo(`Sent ${sentCount} personalized outreach email(s) with 1-page brochure attached.`);
+          showInfo(`Sent ${sentCount} personalized outreach email(s) with 2-page brochure attached.`);
         }
       } else {
         showError(json?.error || `Failed to send outreach emails (HTTP ${res.status}).`);
@@ -1397,7 +1397,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
               <div style={{ fontSize: '11.5px', color: '#94a3b8' }}>
                 {viewMode === 'detail' && selectedCampaign
                   ? `${selectedCampaign.targetCustomer}${selectedCampaign.targetRegion ? ` · ${selectedCampaign.targetRegion}` : ''}`
-                  : 'Lead Discovery • 1-Page Brochure • AI Twin Sales Room • Inbox Auto-Reply'}
+                  : 'Lead Discovery • 2-Page Brochure • AI Twin Sales Room • Inbox Auto-Reply'}
               </div>
             </div>
           </div>
@@ -1504,7 +1504,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                   No Business Growth Campaigns Yet
                 </div>
                 <p style={{ fontSize: '13px', color: '#94a3b8', maxWidth: '480px', margin: '0 auto 16px' }}>
-                  Launch an autonomous AI Sales &amp; Marketing Agent with its own 1-page Brochure PDF, personalized B2B outreach, and a live Representative AI Twin Sales Room.
+                  Launch an autonomous AI Sales &amp; Marketing Agent with its own 2-page Brochure PDF, personalized B2B outreach, and a live Representative AI Twin Sales Room.
                 </p>
                 <button type="button" onClick={() => setViewMode('create')} style={primaryBtnStyle}>
                   <Plus className="w-4 h-4" />
@@ -1683,7 +1683,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                             type="button"
                             onClick={() => void openBrochureReviewer(c)}
                             style={secondaryBtnStyle}
-                            title="Review generated 1-Page Brochure PDF"
+                            title="Review generated 2-Page Brochure PDF"
                           >
                             <Eye className="w-3.5 h-3.5 text-sky-400" />
                             <span>Brochure</span>
@@ -1947,7 +1947,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
               >
                 <div style={{ fontSize: '12px', color: '#cbd5e1', lineHeight: 1.45 }}>
                   <Sparkles className="w-3.5 h-3.5 text-emerald-400" style={{ display: 'inline', marginRight: '6px' }} />
-                  <strong>Don&apos;t have a brochure or website?</strong> No problem — describe what you sell in 2–3 lines below and Nexora AI will automatically design and build your <strong>1-Page Executive Brochure PDF</strong> for you.
+                  <strong>Don&apos;t have a brochure or website?</strong> No problem — describe what you sell in 2–3 lines below and Nexora AI will automatically design and build your <strong>2-Page Visual Brochure PDF (with graphs)</strong> for you.
                 </div>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <button
@@ -2088,7 +2088,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
                   {busyAction === 'create'
-                    ? 'Building Outreach Kit & 1-Page Brochure...'
+                    ? 'Building Outreach Kit & 2-Page Brochure...'
                     : 'Build Outreach Kit & Launch Agent'}
                 </span>
               </button>
@@ -2353,7 +2353,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                     }}
                   >
                     <div style={{ fontSize: '12.5px', color: '#fde68a', fontWeight: 600 }}>
-                      {selectedLeadIds.size} of {pendingLeads.length} pending lead(s) ready to receive your email + 1-page Brochure PDF
+                      {selectedLeadIds.size} of {pendingLeads.length} pending lead(s) ready to receive your email + 2-page Brochure PDF
                     </div>
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                       {selectedCampaign.outreachKit?.brochurePdf && (
@@ -2894,7 +2894,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                             loadCampaigns(selectedCampaign.id),
                             loadLeads(selectedCampaign.id),
                           ]);
-                          showInfo('Updated emails, pending lead drafts & 1-Page Brochure with your AI Twin Meeting Link.');
+                          showInfo('Updated emails, pending lead drafts & 2-Page Brochure with your AI Twin Meeting Link.');
                         } finally {
                           setBusyAction(null);
                         }
@@ -2923,11 +2923,11 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                       <FileText className="w-6 h-6 text-sky-400" />
                       <div>
                         <div style={{ fontSize: '14px', fontWeight: 700, color: '#ffffff' }}>
-                          {selectedCampaign.outreachKit.brochurePdf.docLabel || '1-Page Company Brochure PDF'}
+                          {selectedCampaign.outreachKit.brochurePdf.docLabel || '2-Page Company Brochure PDF'}
                         </div>
                         <div style={{ fontSize: '12px', color: '#94a3b8' }}>
                           {selectedCampaign.outreachKit.brochurePdf.fileName} ·{' '}
-                          {selectedCampaign.outreachKit.brochurePdf.estimatedPages} page · attached automatically to initial B2B outreach
+                          {selectedCampaign.outreachKit.brochurePdf.estimatedPages} pages · attached automatically to initial B2B outreach
                         </div>
                       </div>
                     </div>
@@ -2963,7 +2963,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                               loadCampaigns(selectedCampaign.id),
                               loadLeads(selectedCampaign.id),
                             ]);
-                            showInfo('Rebuilt Outreach Kit, refreshed pending lead drafts & 1-Page Brochure PDF.');
+                            showInfo('Rebuilt Outreach Kit, refreshed pending lead drafts & 2-Page Brochure PDF.');
                           } finally {
                             setBusyAction(null);
                           }
@@ -3282,7 +3282,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
             >
               <div>
                 <strong style={{ fontSize: '14px', color: '#fff' }}>
-                  {brochureModal.companyName} — {brochureModal.docLabel || '1-Page Executive Brochure PDF'}
+                  {brochureModal.companyName} — {brochureModal.docLabel || '2-Page Company Brochure PDF'}
                 </strong>
                 <div style={{ fontSize: '11.5px', color: '#94a3b8' }}>
                   {brochureModal.fileName}
@@ -3311,7 +3311,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
             <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', position: 'relative' }}>
               {brochureLoading ? (
                 <div style={{ padding: '32px', textAlign: 'center', color: '#94a3b8', fontSize: '13px' }}>
-                  Loading 1-Page Brochure PDF preview...
+                  Loading 2-Page Brochure PDF preview...
                 </div>
               ) : brochureError ? (
                 <div style={{ padding: '32px', textAlign: 'center', color: '#fca5a5', fontSize: '13px' }}>

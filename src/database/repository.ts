@@ -1361,7 +1361,7 @@ export class NexoraRepository {
         taskKey: 'grow-business',
         name: 'Grow My Business',
         description:
-          'Discover B2B leads daily, send 1-page brochure & pitch prospects live with your AI Twin',
+          'Discover B2B leads daily, send 2-page brochure & pitch prospects live with your AI Twin',
         openclawAgentId: 'business-agent',
         allowedTools: ['lead_discovery', 'brochure_pdf', 'email_outreach', 'sales_room_twin'],
         restrictedActions: [],

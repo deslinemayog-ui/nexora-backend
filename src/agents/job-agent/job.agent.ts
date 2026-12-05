@@ -1,4 +1,5 @@
 import { ActionCategory, AgentType } from '../../database/types';
+import { assessVacancyScamRisk as evaluateVacancyScamRisk } from '../../tools/autonomous-worker.service';
 import { BaseSpecialistAgent, PlannedTaskTemplate } from '../base.agent';
 
 export interface VacancyRiskAssessment {
@@ -93,27 +94,6 @@ export class JobSearchAgent extends BaseSpecialistAgent {
    * Evaluates a job listing description for common recruitment scam red flags.
    */
   public assessVacancyScamRisk(listingText: string): VacancyRiskAssessment {
-    const redFlags: string[] = [];
-    const lower = listingText.toLowerCase();
-
-    if (/(?:pay|payment|fee|deposit)\s+(?:for|to)\s+(?:visa|processing|training|background\s+check|equipment)/i.test(lower)) {
-      redFlags.push('Requests upfront fee for visa, processing, or onboarding');
-    }
-    if (/(?:whatsapp|telegram)\s+only|contact\s+hr\s+at\s+[a-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook)\.com/i.test(lower)) {
-      redFlags.push('Uses unverified free webmail or messaging-only recruitment contact');
-    }
-    if (/no\s+experience\s+needed.*(?:\$|£|€)\s*\d{4,}\s*(?:per\s+week|weekly|a\s+day)/i.test(lower)) {
-      redFlags.push('Promises unrealistic compensation with zero experience requirements');
-    }
-    if (/guaranteed\s+(?:visa|job\s+offer|work\s+permit)\s+within\s+\d+\s*(?:days|hours)/i.test(lower)) {
-      redFlags.push('Claims guaranteed visa or work permit issuance within an unrealistic timeframe');
-    }
-
-    const riskScore = Math.min(100, redFlags.length * 35);
-    return {
-      isSuspicious: riskScore >= 35,
-      riskScore,
-      redFlags,
-    };
+    return evaluateVacancyScamRisk(listingText);
   }
 }

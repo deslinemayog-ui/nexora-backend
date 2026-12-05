@@ -146,14 +146,185 @@ export interface SubmittedApplicationReceipt {
   submittedAt: string;
 }
 
+export type SubmissionOutcomeStatus =
+  | 'EMAIL_SENT'
+  | 'FORM_SUBMITTED'
+  | 'FORM_FILLED_AND_EMAILED'
+  | 'PORTAL_RECORDED'
+  | 'SKIPPED_DUPLICATE'
+  | 'SKIPPED_EXPIRED'
+  | 'SKIPPED_SCAM'
+  | 'SKIPPED_CAPTCHA'
+  | 'SKIPPED_PASSWORD_GATE'
+  | 'SKIPPED_NO_CONTACT'
+  | 'SKIPPED_LOW_FIT'
+  | 'SKIPPED_LIMIT_REACHED'
+  | 'FAILED_DELIVERY';
+
+export interface SubmissionTelemetryEntry {
+  targetName: string;
+  company?: string;
+  applicationUrl?: string;
+  contactEmail?: string;
+  status: SubmissionOutcomeStatus;
+  reason: string;
+  atsProvider?: string;
+  receiptId?: string;
+  timestamp: string;
+}
+
+export interface SubmissionTelemetrySummary {
+  discoveredCount: number;
+  attemptedCount: number;
+  deliveredCount: number;
+  skippedCount: number;
+  byStatus: Record<string, number>;
+  entries: SubmissionTelemetryEntry[];
+}
+
 export interface AutonomousWorkExecutionReport {
   agentType: AgentType;
   scrapedCustomerSites: ScrapedWebPage[];
   liveSearchResults: Array<{ title: string; url: string; snippet: string }>;
   discoveredTargets: DiscoveredPlatformTarget[];
   submittedApplications: SubmittedApplicationReceipt[];
+  submissionTelemetry?: SubmissionTelemetrySummary;
   generatedDocument?: GeneratedDocumentResult;
   receiptFilePath: string;
+}
+
+const UNIVERSAL_JOB_SKILLS = [
+  // Healthcare & Nursing
+  'Registered Nurse', 'ICU', 'Emergency Care', 'Wound Care', 'Medication Administration',
+  'SANC', 'NMC', 'OSCE', 'IELTS', 'OET', 'BLS', 'ACLS', 'Triage', 'Midwifery', 'Phlebotomy',
+  'Clinical Care', 'Elderly Care', 'Dementia Care', 'Palliative Care', 'Caregiver', 'Physiotherapy',
+  'Pharmacy', 'Radiography', 'First Aid', 'Safeguarding', 'Manual Handling',
+  // Education & Teaching
+  'Curriculum Development', 'Classroom Management', 'Cambridge IGCSE', 'IB Curriculum', 'STEM',
+  'Mathematics', 'Physics', 'Chemistry', 'Biology', 'English', 'SACE', 'QTS', 'TEFL', 'SEN',
+  'Early Childhood',
+  // Trades, Engineering & Logistics
+  'Electrical Diagnostics', 'Electrical', 'HVAC', 'Welding', 'Plumbing', 'Red Seal',
+  'Diesel Mechanic', 'Automotive', 'Forklift', 'CNC', 'Supply Chain', 'Fleet Management',
+  'Logistics', 'Warehouse', 'OHS', 'ISO 9001',
+  // Finance, Accounting & Operations
+  'IFRS', 'GAAP', 'SARS', 'Tax Compliance', 'Payroll', 'Accounts Payable', 'Accounts Receivable',
+  'Bookkeeping', 'SAP', 'Xero', 'QuickBooks', 'Financial Modeling', 'Audit', 'Procurement',
+  // Hospitality, Retail & Sales
+  'HACCP', 'Food Safety', 'Menu Planning', 'Hospitality', 'Front Desk', 'Housekeeping',
+  'B2B Sales', 'CRM', 'HubSpot', 'Salesforce', 'SEO', 'Google Ads', 'Account Management',
+  // Technology
+  'React Native', 'React', 'TypeScript', 'JavaScript', 'HTML', 'CSS', 'Tailwind', 'Node.js',
+  'Next.js', 'Express', 'Vite', 'Redux', 'Expo', 'iOS', 'Android', 'Mobile', 'Flutter',
+  'Swift', 'Kotlin', 'Vue', 'Angular', 'PHP', 'WordPress', 'Laravel', 'Python', 'Django',
+  'Java', 'Spring', 'C#', '.NET', 'Ruby', 'Rails', 'Golang', 'Rust', 'AWS', 'Firebase',
+  'PostgreSQL', 'MySQL', 'MongoDB', 'Docker', 'Kubernetes', 'GraphQL', 'REST',
+];
+
+export function extractStructuredRoleAndSkills(
+  corpus: string,
+  explicitRole?: string,
+): { role: string; skills: string[] } {
+  const text = String(corpus || '');
+  const formRoleMatch =
+    text.match(/applying for a job\s*\(\s*([^)]+?)\s+in\s+[^)]+\)/i) ||
+    text.match(/(?:^|\n)\s*(?:Target\s+(?:Job\s+)?Role|Target\s+Role\s*\/\s*Profession|Profession|Job\s+Title)\s*:\s*([^\n|]+)/i) ||
+    text.match(/(?:looking for|interested in|work as a|i am a)\s+([a-zA-Z][a-zA-Z\s/&-]{2,45})/i);
+
+  const roleMatch = text.match(
+    /\b(?:registered\s+nurse|icu\s+nurse|theatre\s+nurse|clinical\s+nurse|midwife|nurse|senior\s+care\s+worker|care\s+worker|caregiver|healthcare\s+assistant|support\s+worker|carer|secondary\s+[a-z]+\s+teacher|primary\s+teacher|math(?:s|ematics)?\s+teacher|science\s+teacher|english\s+teacher|stem\s+teacher|sen\s+teacher|teacher|lecturer|educator|tutor|pharmacist|physiotherapist|doctor|dentist|paramedic|radiographer|chartered\s+accountant|financial\s+accountant|payroll\s+specialist|bookkeeper|accountant|auditor|supply\s+chain\s+manager|logistics\s+coordinator|warehouse\s+supervisor|senior\s+software\s+developer|senior\s+software\s+engineer|software\s+developer|software\s+engineer|react\s+developer|full[- ]stack\s+developer|mobile\s+developer|automotive\s+mechanic|diesel\s+mechanic|mechanic|welder|carpenter|head\s+chef|sous\s+chef|chef|cook|hospitality\s+manager|housekeeper|cleaner|construction\s+supervisor|truck\s+driver|driver|electrician|plumber|security\s+guard|social\s+worker|office\s+administrator|administrative\s+assistant|sales\s+executive|marketing\s+specialist|customer\s+support\s+specialist)\b/i,
+  );
+
+  let resolvedRole = (explicitRole || formRoleMatch?.[1] || roleMatch?.[0] || '').trim();
+  if (!resolvedRole || /^(?:skilled\s+professional|professional|candidate)$/i.test(resolvedRole)) {
+    const headlineLine = text
+      .split('\n')
+      .map((l) => l.trim())
+      .find(
+        (l) =>
+          l.length >= 4 &&
+          l.length <= 55 &&
+          !/^(?:curriculum\s+vitae|resume|email|phone|location|summary|experience|education|skills)/i.test(l) &&
+          /\b(?:nurse|teacher|engineer|developer|accountant|chef|mechanic|driver|electrician|plumber|manager|analyst|coordinator|specialist|technician|officer|assistant)\b/i.test(
+            l,
+          ),
+      );
+    resolvedRole = headlineLine || resolvedRole || 'Skilled Professional';
+  }
+
+  const skills = UNIVERSAL_JOB_SKILLS.filter((s) => {
+    const escaped = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(text);
+  });
+
+  return { role: resolvedRole, skills };
+}
+
+export function isExpiredVacancyText(text: string): boolean {
+  return /\b(?:no\s+longer\s+accepting\s+applications|this\s+(?:job|position|role|vacancy)\s+(?:has\s+been\s+filled|is\s+(?:closed|expired|no\s+longer\s+available))|job\s+(?:expired|closed)|vacancy\s+closed|applications?\s+(?:are\s+)?closed|posting\s+expired|404\s+not\s+found)\b/i.test(
+    String(text || ''),
+  );
+}
+
+export function assessVacancyScamRisk(listingText: string): {
+  isSuspicious: boolean;
+  riskScore: number;
+  redFlags: string[];
+} {
+  const redFlags: string[] = [];
+  const lower = String(listingText || '').toLowerCase();
+
+  if (
+    /(?:pay|payment|fee|deposit)\s+(?:for|to)\s+(?:visa|processing|training|background\s+check|equipment)/i.test(
+      lower,
+    )
+  ) {
+    redFlags.push('Requests upfront fee for visa, processing, or onboarding');
+  }
+  if (
+    /(?:whatsapp|telegram)\s+only|contact\s+hr\s+at\s+[a-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook)\.com/i.test(
+      lower,
+    )
+  ) {
+    redFlags.push('Uses unverified free webmail or messaging-only recruitment contact');
+  }
+  if (
+    /no\s+experience\s+needed.*(?:\$|£|€)\s*\d{4,}\s*(?:per\s+week|weekly|a\s+day)/i.test(lower)
+  ) {
+    redFlags.push('Promises unrealistic compensation with zero experience requirements');
+  }
+  if (
+    /guaranteed\s+(?:visa|job\s+offer|work\s+permit)\s+within\s+\d+\s*(?:days|hours)/i.test(lower)
+  ) {
+    redFlags.push('Claims guaranteed visa or work permit issuance within an unrealistic timeframe');
+  }
+
+  const riskScore = Math.min(100, redFlags.length * 35);
+  return {
+    isSuspicious: riskScore >= 35,
+    riskScore,
+    redFlags,
+  };
+}
+
+export function normalizeApplicationUrlKey(url?: string): string {
+  const raw = String(url || '').trim().toLowerCase();
+  if (!raw || !/^https?:\/\//i.test(raw)) return '';
+  return raw.split('#')[0]!.split('?')[0]!.replace(/\/+$/, '');
+}
+
+export function normalizeJobDedupeKey(companyOrTarget: string, roleTitle?: string): string {
+  const cleanCompany = String(companyOrTarget || '')
+    .toLowerCase()
+    .replace(/\b(?:pty|ltd|inc|llc|corp|limited|plc|group)\b/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const cleanRole = String(roleTitle || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!cleanCompany) return '';
+  return cleanRole ? `${cleanCompany}::${cleanRole}` : cleanCompany;
 }
 
 /**
@@ -640,64 +811,22 @@ export class AutonomousWorkerService {
         /(?:Additional\s+Notes(?:\s*\/\s*Context)?|Cover\s+Letter|Applicant\s+Notes)\s*:\s*([^\n]+(?:\n(?!\[|[A-Z][a-zA-Z\s/]{2,30}:)[^\n]+)*)/i,
       )?.[1]?.trim();
 
-      // Extract skills strictly from the CV + explicit notes/role (NEVER from assistant chat noise!)
+      // Extract role & skills universally across healthcare, trades, education, finance, hospitality & tech
       const skillCorpus = cvBlockForSearch
         ? [cvBlockForSearch, additionalNotesForSearch || '', extractedRole].join('\n')
         : joined;
-      const skills = [
-        'React Native',
-        'React',
-        'TypeScript',
-        'JavaScript',
-        'HTML',
-        'CSS',
-        'Tailwind',
-        'Node.js',
-        'Next.js',
-        'Express',
-        'Vite',
-        'Redux',
-        'Expo',
-        'iOS',
-        'Android',
-        'Mobile',
-        'Flutter',
-        'Swift',
-        'Kotlin',
-        'Vue',
-        'Angular',
-        'PHP',
-        'WordPress',
-        'Laravel',
-        'Python',
-        'Django',
-        'Java',
-        'Spring',
-        'C#',
-        '.NET',
-        'Ruby',
-        'Rails',
-        'Golang',
-        'Rust',
-        'AWS',
-        'Firebase',
-        'PostgreSQL',
-        'MySQL',
-        'MongoDB',
-        'Docker',
-        'Kubernetes',
-        'GraphQL',
-        'REST',
-      ].filter((s) => {
-        const escaped = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(skillCorpus);
-      });
+      const structuredRoleAndSkills = extractStructuredRoleAndSkills(
+        skillCorpus,
+        formRoleMatch?.[1] || roleMatch?.[0],
+      );
+      const skills = structuredRoleAndSkills.skills;
+      const resolvedExtractedRole = structuredRoleAndSkills.role;
 
       const cvYearsMatch = skillCorpus.match(/\b(\d{1,2})\+?\s+years?(?:\s+of)?\s+experience\b/i);
       let candidateYearsExperience = cvYearsMatch?.[1] ? Number(cvYearsMatch[1]) : undefined;
 
       // Feed the candidate's CV + Target Role + Additional Notes to OpenClaw to generate 3+ exact matching job titles!
-      let effectiveSearchRole = extractedRole;
+      let effectiveSearchRole = resolvedExtractedRole;
       let effectiveSearchTitles: string[] | undefined;
       let effectiveSkills = skills;
       let effectiveIsTechRole: boolean | undefined;
@@ -753,7 +882,7 @@ export class AutonomousWorkerService {
         // Request exact target + small 20% buffer (min +2) so we hit 100% of requestedSubmissions without overscraping
         const searchBufferLimit = Math.min(115, requestedSubmissions + Math.max(2, Math.ceil(requestedSubmissions * 0.2)));
         const submissionMode = this.sessionSubmissionModes.get(params.customerId) || 'EMAIL_ONLY';
-        const sessionExcl = this.sessionExclusions.get(params.customerId);
+        const persistentExcl = await this.loadPersistentJobExclusions(params.customerId);
         const apiRes = await jobSearchApiService.searchJobs({
           role: effectiveSearchRole,
           searchTitles: effectiveSearchTitles,
@@ -767,8 +896,8 @@ export class AutonomousWorkerService {
           requireVerifiedEmail: submissionMode !== 'FORM_ONLY',
           purpose: 'JOB',
           customerId: params.customerId,
-          excludeEmails: sessionExcl?.emails,
-          excludeCompanies: sessionExcl?.companies,
+          excludeEmails: persistentExcl.emails,
+          excludeCompanies: persistentExcl.companies,
           onProgress: (phase) => {
             this.emitProgress(params.customerId, {
               phase,
@@ -1512,18 +1641,19 @@ export class AutonomousWorkerService {
         receiptFilePath: '',
       };
     }
-    const submittedApplications = await this.submitApplicationsOnBehalfOfUser({
-      customerId: params.customerId,
-      agentType: params.agentType,
-      allContextText: joinedAllText,
-      scrapedCustomerSites,
-      discoveredTargets,
-      generatedDocument,
-      customerName: params.customerName || 'Applicant',
-      customerEmail: resolvedCustomerEmail,
-      customerPhone: resolvedCustomerPhone,
-      maxSubmissions: submissionLimit,
-    });
+    const { receipts: submittedApplications, telemetry: submissionTelemetry } =
+      await this.submitApplicationsOnBehalfOfUser({
+        customerId: params.customerId,
+        agentType: params.agentType,
+        allContextText: joinedAllText,
+        scrapedCustomerSites,
+        discoveredTargets,
+        generatedDocument,
+        customerName: params.customerName || 'Applicant',
+        customerEmail: resolvedCustomerEmail,
+        customerPhone: resolvedCustomerPhone,
+        maxSubmissions: submissionLimit,
+      });
 
     // 5. Persist verifiable submission receipt log to disk
     await fs.mkdir(this.submissionsDir, { recursive: true });
@@ -1536,6 +1666,7 @@ export class AutonomousWorkerService {
       liveSearchResults,
       discoveredTargets,
       submittedApplications,
+      submissionTelemetry,
       generatedDocument,
       receiptFilePath,
     };
@@ -1712,21 +1843,21 @@ export class AutonomousWorkerService {
       const country = targetCountry || (lower.includes('canada') ? 'Canada' : 'the UK');
       return [
         {
-          name: `LinkedIn Jobs – Verified ${country} Tech & Sponsored Roles`,
-          category: 'Direct Employer Portal',
-          portalUrl: 'https://www.linkedin.com/jobs',
-          applicationUrl: 'https://www.linkedin.com/jobs',
-          focusSummary: `Verified ${country} employers offering visa sponsorship & relocation packages.`,
-          checkSizeOrBenefit: 'Full Visa Sponsorship + Competitive Base Salary',
+          name: `Remotive – Direct Remote & International ${country} Employers`,
+          category: 'Open Direct Employer Board',
+          portalUrl: 'https://remotive.com',
+          applicationUrl: 'https://remotive.com/remote-jobs',
+          focusSummary: `Open-access direct employer listings and public ATS application pages without login walls for ${country} / remote roles.`,
+          checkSizeOrBenefit: 'Direct ATS & Company Careers',
           liveReachable: true,
         },
         {
-          name: 'Wellfound (formerly AngelList Talent)',
-          category: 'Startup & FinTech Hiring Portal',
-          portalUrl: 'https://wellfound.com/jobs',
-          applicationUrl: 'https://wellfound.com/jobs',
-          focusSummary: `Direct founder/CTO hiring for Full-Stack, Backend, and Product roles in ${country}.`,
-          checkSizeOrBenefit: 'Direct Interview Fast-Track + Equity',
+          name: `Arbeitnow – Direct Company & Visa-Sponsored Roles (${country})`,
+          category: 'Public ATS & Employer Board',
+          portalUrl: 'https://www.arbeitnow.com',
+          applicationUrl: 'https://www.arbeitnow.com/jobs',
+          focusSummary: `Verified direct-apply company vacancies and visa-sponsored opportunities across ${country} and Europe.`,
+          checkSizeOrBenefit: 'No Login Gate + Direct Apply',
           liveReachable: true,
         },
         {
@@ -1796,6 +1927,90 @@ export class AutonomousWorkerService {
     ];
   }
 
+  private getHistoryFilePath(customerId: string): string {
+    const safe = String(customerId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+    return path.join(this.submissionsDir, `job-history-${safe}.json`);
+  }
+
+  public async loadPersistentJobExclusions(customerId: string): Promise<{
+    emails: Set<string>;
+    urls: Set<string>;
+    jobKeys: Set<string>;
+    companies: Set<string>;
+  }> {
+    const emails = new Set<string>();
+    const urls = new Set<string>();
+    const jobKeys = new Set<string>();
+    const companies = new Set<string>();
+
+    const sessionExcl = this.sessionExclusions.get(customerId);
+    if (sessionExcl) {
+      for (const e of sessionExcl.emails) emails.add(e.toLowerCase());
+      for (const c of sessionExcl.companies) companies.add(c.toLowerCase());
+    }
+
+    try {
+      const raw = await fs.readFile(this.getHistoryFilePath(customerId), 'utf8');
+      const parsed = JSON.parse(raw) as {
+        emails?: string[];
+        urls?: string[];
+        jobKeys?: string[];
+        companies?: string[];
+      };
+      for (const e of parsed.emails || []) emails.add(String(e).toLowerCase());
+      for (const u of parsed.urls || []) urls.add(String(u).toLowerCase());
+      for (const k of parsed.jobKeys || []) jobKeys.add(String(k).toLowerCase());
+      for (const c of parsed.companies || []) companies.add(String(c).toLowerCase());
+    } catch {
+      // No persisted history yet
+    }
+
+    const pState = platformStore.getState();
+    for (const app of pState.applications) {
+      if (app.customerId === customerId || app.userUid === customerId) {
+        const key = normalizeJobDedupeKey(app.organisationName, app.vacancyTitle);
+        if (key) jobKeys.add(key);
+        if (app.organisationName) companies.add(app.organisationName.toLowerCase());
+      }
+    }
+
+    return { emails, urls, jobKeys, companies };
+  }
+
+  public async recordPersistentJobExclusions(
+    customerId: string,
+    items: Array<{ email?: string; url?: string; company?: string; title?: string }>,
+  ): Promise<void> {
+    if (items.length === 0) return;
+    const current = await this.loadPersistentJobExclusions(customerId);
+    for (const item of items) {
+      if (item.email) current.emails.add(item.email.trim().toLowerCase());
+      const normUrl = normalizeApplicationUrlKey(item.url);
+      if (normUrl) current.urls.add(normUrl);
+      const key = normalizeJobDedupeKey(item.company || '', item.title);
+      if (key) current.jobKeys.add(key);
+      if (item.company) current.companies.add(item.company.trim().toLowerCase());
+    }
+    await fs.mkdir(this.submissionsDir, { recursive: true }).catch(() => undefined);
+    await fs
+      .writeFile(
+        this.getHistoryFilePath(customerId),
+        JSON.stringify(
+          {
+            emails: Array.from(current.emails).slice(-500),
+            urls: Array.from(current.urls).slice(-500),
+            jobKeys: Array.from(current.jobKeys).slice(-500),
+            companies: Array.from(current.companies).slice(-500),
+            updatedAt: new Date().toISOString(),
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      )
+      .catch(() => undefined);
+  }
+
   private async submitApplicationsOnBehalfOfUser(params: {
     customerId: string;
     agentType: AgentType;
@@ -1807,10 +2022,33 @@ export class AutonomousWorkerService {
     customerEmail: string;
     customerPhone: string;
     maxSubmissions?: number;
-  }): Promise<SubmittedApplicationReceipt[]> {
+  }): Promise<{
+    receipts: SubmittedApplicationReceipt[];
+    telemetry: SubmissionTelemetrySummary;
+  }> {
+    const telemetryEntries: SubmissionTelemetryEntry[] = [];
+    const buildTelemetrySummary = (deliveredCount: number): SubmissionTelemetrySummary => {
+      const byStatus: Record<string, number> = {};
+      let skippedCount = 0;
+      for (const entry of telemetryEntries) {
+        byStatus[entry.status] = (byStatus[entry.status] || 0) + 1;
+        if (entry.status.startsWith('SKIPPED_') || entry.status === 'FAILED_DELIVERY') {
+          skippedCount += 1;
+        }
+      }
+      return {
+        discoveredCount: params.discoveredTargets.length,
+        attemptedCount: telemetryEntries.length,
+        deliveredCount,
+        skippedCount,
+        byStatus,
+        entries: telemetryEntries,
+      };
+    };
+
     if (params.agentType === AgentType.RESEARCH_AGENT) {
       // Research specialist conducts investigations and intelligence gathering without submitting external applications
-      return [];
+      return { receipts: [], telemetry: buildTelemetrySummary(0) };
     }
 
     if (params.agentType === AgentType.JOB_AGENT) {
@@ -1825,7 +2063,7 @@ export class AutonomousWorkerService {
         Boolean(params.generatedDocument);
 
       if (!hasUploadedOrCompiledCv) {
-        return [];
+        return { receipts: [], telemetry: buildTelemetrySummary(0) };
       }
     }
 
@@ -2297,12 +2535,12 @@ export class AutonomousWorkerService {
       });
       const reviewResp = await reviewCb(reviewItems);
       if (reviewResp.cancelled || !reviewResp.approvedIds || reviewResp.approvedIds.length === 0) {
-        return [];
+        return { receipts: [], telemetry: buildTelemetrySummary(0) };
       }
       const approvedSet = new Set(reviewResp.approvedIds);
       activeTargetsForLoop = reviewPool.filter((_, idx) => approvedSet.has(`rev-${idx}`));
       if (activeTargetsForLoop.length === 0) {
-        return [];
+        return { receipts: [], telemetry: buildTelemetrySummary(0) };
       }
     }
 
@@ -2340,12 +2578,86 @@ export class AutonomousWorkerService {
       });
     }
 
+    const persistentExclusions =
+      params.agentType === AgentType.JOB_AGENT
+        ? await this.loadPersistentJobExclusions(params.customerId)
+        : null;
+    const newlyPersistedExclusions: Array<{
+      email?: string;
+      url?: string;
+      company?: string;
+      title?: string;
+    }> = [];
+
     for (let targetIdx = 0; targetIdx < activeTargetsForLoop.length; targetIdx++) {
       const target = activeTargetsForLoop[targetIdx]!;
       const tailored = tailoredPitches.get(`t-${targetIdx}`);
       if (emailsSentCount >= maxSmtpEmailsPerRun || receipts.length >= maxSmtpEmailsPerRun) {
-        break;
+        telemetryEntries.push({
+          targetName: target.name,
+          company: target.company,
+          applicationUrl: target.applicationUrl,
+          contactEmail: target.contactEmail,
+          status: 'SKIPPED_LIMIT_REACHED',
+          reason: `Reached max submissions limit (${maxSmtpEmailsPerRun}) for this run`,
+          timestamp: new Date().toISOString(),
+        });
+        continue;
       }
+
+      if (params.agentType === AgentType.JOB_AGENT) {
+        const normUrl = normalizeApplicationUrlKey(target.applicationUrl);
+        const targetEmailLower = String(target.contactEmail || '').trim().toLowerCase();
+        const companyLabel = target.company || target.name;
+        const jobDedupeKey = normalizeJobDedupeKey(companyLabel, target.name);
+
+        if (
+          persistentExclusions &&
+          ((targetEmailLower && persistentExclusions.emails.has(targetEmailLower)) ||
+            (normUrl && persistentExclusions.urls.has(normUrl)) ||
+            (jobDedupeKey && persistentExclusions.jobKeys.has(jobDedupeKey)))
+        ) {
+          telemetryEntries.push({
+            targetName: target.name,
+            company: target.company,
+            applicationUrl: target.applicationUrl,
+            contactEmail: target.contactEmail,
+            status: 'SKIPPED_DUPLICATE',
+            reason: 'Already applied to this role or employer in a previous session',
+            timestamp: new Date().toISOString(),
+          });
+          continue;
+        }
+
+        const listingText = `${target.name}\n${target.focusSummary || ''}`;
+        if (isExpiredVacancyText(listingText)) {
+          telemetryEntries.push({
+            targetName: target.name,
+            company: target.company,
+            applicationUrl: target.applicationUrl,
+            contactEmail: target.contactEmail,
+            status: 'SKIPPED_EXPIRED',
+            reason: 'Listing appears closed or no longer accepting applications',
+            timestamp: new Date().toISOString(),
+          });
+          continue;
+        }
+
+        const scamEval = assessVacancyScamRisk(listingText);
+        if (scamEval.isSuspicious) {
+          telemetryEntries.push({
+            targetName: target.name,
+            company: target.company,
+            applicationUrl: target.applicationUrl,
+            contactEmail: target.contactEmail,
+            status: 'SKIPPED_SCAM',
+            reason: scamEval.redFlags[0] || 'Flagged by recruitment scam safety filter',
+            timestamp: new Date().toISOString(),
+          });
+          continue;
+        }
+      }
+
       const receiptId = `SUB-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
       // If this is a Nexora-hosted company vacancy, record the application directly on the Company Dashboard
@@ -2533,6 +2845,17 @@ export class AutonomousWorkerService {
 
       // Skip targets that can neither be emailed nor form-filled under the user's chosen submission mode
       if (!target.nexoraVacancyId && !shouldSendSmtpForTarget && !shouldFillFormForTarget) {
+        telemetryEntries.push({
+          targetName: target.name,
+          company: target.company,
+          applicationUrl: target.applicationUrl,
+          contactEmail: target.contactEmail,
+          status: 'SKIPPED_NO_CONTACT',
+          reason: allowEmail
+            ? 'No verified hiring email address or fillable application form found'
+            : 'No fillable web application form URL available',
+          timestamp: new Date().toISOString(),
+        });
         continue;
       }
 
@@ -2650,7 +2973,79 @@ export class AutonomousWorkerService {
         Boolean(browserProof?.registrationCompleted) ||
         Boolean(target.nexoraVacancyId);
       if (!wasActuallyDelivered && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+        const skipStatus: SubmissionOutcomeStatus =
+          browserProof?.blockedReason === 'CAPTCHA'
+            ? 'SKIPPED_CAPTCHA'
+            : browserProof?.blockedReason === 'PASSWORD_GATE'
+              ? 'SKIPPED_PASSWORD_GATE'
+              : 'FAILED_DELIVERY';
+        telemetryEntries.push({
+          targetName: target.name,
+          company: target.company,
+          applicationUrl: target.applicationUrl,
+          contactEmail: target.contactEmail,
+          status: skipStatus,
+          reason:
+            browserProof?.blockedReason === 'CAPTCHA'
+              ? 'Blocked by anti-bot CAPTCHA gate on portal'
+              : browserProof?.blockedReason === 'PASSWORD_GATE'
+                ? 'Portal requires account login/password'
+                : smtpDispatch?.smtpResponse || 'Email delivery and portal form fill did not complete',
+          atsProvider: browserProof?.atsProvider,
+          timestamp: new Date().toISOString(),
+        });
         continue;
+      }
+
+      const finalStatus: SubmittedApplicationReceipt['status'] =
+        browserProof?.registrationCompleted && smtpDispatch?.status === 'SENT'
+          ? 'FORM_FILLED_AND_EMAILED'
+          : smtpDispatch?.status === 'SENT'
+            ? 'EMAIL_SENT'
+            : 'SUBMITTED';
+
+      const telemetryOutcome: SubmissionOutcomeStatus =
+        finalStatus === 'FORM_FILLED_AND_EMAILED'
+          ? 'FORM_FILLED_AND_EMAILED'
+          : finalStatus === 'EMAIL_SENT'
+            ? 'EMAIL_SENT'
+            : target.nexoraVacancyId
+              ? 'PORTAL_RECORDED'
+              : 'FORM_SUBMITTED';
+
+      telemetryEntries.push({
+        targetName: target.name,
+        company: target.company,
+        applicationUrl: target.applicationUrl,
+        contactEmail: target.contactEmail,
+        status: telemetryOutcome,
+        reason:
+          finalStatus === 'FORM_FILLED_AND_EMAILED'
+            ? `Form filled${browserProof?.atsProvider ? ` (${browserProof.atsProvider})` : ''} and email delivered`
+            : finalStatus === 'EMAIL_SENT'
+              ? `Delivered to ${smtpDispatch?.deliveredTo || target.contactEmail}`
+              : browserProof?.atsProvider
+                ? `Submitted via ${browserProof.atsProvider} ATS form`
+                : 'Application recorded successfully',
+        atsProvider: browserProof?.atsProvider,
+        receiptId,
+        timestamp: new Date().toISOString(),
+      });
+
+      if (params.agentType === AgentType.JOB_AGENT) {
+        newlyPersistedExclusions.push({
+          email: target.contactEmail,
+          url: target.applicationUrl,
+          company: target.company || target.name,
+          title: target.name,
+        });
+        if (persistentExclusions) {
+          if (target.contactEmail) persistentExclusions.emails.add(target.contactEmail.toLowerCase());
+          const nu = normalizeApplicationUrlKey(target.applicationUrl);
+          if (nu) persistentExclusions.urls.add(nu);
+          const jk = normalizeJobDedupeKey(target.company || target.name, target.name);
+          if (jk) persistentExclusions.jobKeys.add(jk);
+        }
       }
 
       receipts.push({
@@ -2673,12 +3068,7 @@ export class AutonomousWorkerService {
             : smtpDispatch?.status === 'SENT'
               ? 'EMAIL_OUTREACH'
               : 'WEB_PORTAL_SUBMISSION',
-        status:
-          browserProof?.registrationCompleted && smtpDispatch?.status === 'SENT'
-            ? 'FORM_FILLED_AND_EMAILED'
-            : smtpDispatch?.status === 'SENT'
-              ? 'EMAIL_SENT'
-              : 'SUBMITTED',
+        status: finalStatus,
         submittedFields,
         emailSubject,
         emailBody,
@@ -2686,7 +3076,14 @@ export class AutonomousWorkerService {
       });
     }
 
-    return receipts;
+    if (params.agentType === AgentType.JOB_AGENT && newlyPersistedExclusions.length > 0) {
+      await this.recordPersistentJobExclusions(params.customerId, newlyPersistedExclusions);
+    }
+
+    return {
+      receipts,
+      telemetry: buildTelemetrySummary(receipts.length),
+    };
   }
 
   private async dispatchEmailAndWebhook(params: {

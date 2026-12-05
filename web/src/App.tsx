@@ -312,6 +312,20 @@ export const App: React.FC = () => {
     submittedAt?: string;
     followUpSentAt?: string;
   }>>([]);
+  const [latestSubmissionTelemetry, setLatestSubmissionTelemetry] = useState<{
+    discoveredCount: number;
+    attemptedCount: number;
+    deliveredCount: number;
+    skippedCount: number;
+    byStatus: Record<string, number>;
+    entries: Array<{
+      targetName: string;
+      status: string;
+      reason: string;
+      atsProvider?: string;
+      receiptId?: string;
+    }>;
+  } | null>(null);
   const [activeAutopilotTab, setActiveAutopilotTab] = useState<
     'JOB_AGENT' | 'VISA_AGENT' | 'INVESTOR_AGENT' | 'EDUCATION_AGENT'
   >('JOB_AGENT');
@@ -3192,6 +3206,12 @@ export const App: React.FC = () => {
           json.data?.submittedApplications ||
           json.data?.orchestration?.submittedApplications ||
           [];
+        const telemetryData =
+          json.data?.submissionTelemetry ||
+          json.data?.orchestration?.submissionTelemetry;
+        if (telemetryData && Array.isArray(telemetryData.entries)) {
+          setLatestSubmissionTelemetry(telemetryData);
+        }
         const isSubmissionCompleted =
           (Array.isArray(realSubmissions) && realSubmissions.length > 0) ||
           assistantText.includes('Done! I have submitted your reviewed CV') ||
@@ -6231,6 +6251,67 @@ export const App: React.FC = () => {
                   <Download className="w-3.5 h-3.5" />
                   <span>Download PDF</span>
                 </a>
+              </div>
+            )}
+
+            {/* Latest Run Telemetry & Skip Breakdown */}
+            {latestSubmissionTelemetry && latestSubmissionTelemetry.entries.length > 0 && (
+              <div
+                style={{
+                  background: 'rgba(15, 23, 42, 0.72)',
+                  border: '1px solid rgba(148, 163, 184, 0.25)',
+                  borderRadius: '10px',
+                  padding: '10px 12px',
+                  marginBottom: '12px',
+                }}
+              >
+                <div className="flex items-center justify-between text-xs font-bold text-slate-200" style={{ marginBottom: '6px' }}>
+                  <span>Latest Run Telemetry</span>
+                  <span className="text-slate-400 font-normal">
+                    {latestSubmissionTelemetry.deliveredCount} delivered • {latestSubmissionTelemetry.skippedCount} skipped
+                  </span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', maxHeight: '180px', overflowY: 'auto' }}>
+                  {latestSubmissionTelemetry.entries.slice(0, 10).map((entry, idx) => {
+                    const isDelivered = !entry.status.startsWith('SKIPPED_') && entry.status !== 'FAILED_DELIVERY';
+                    return (
+                      <div
+                        key={`${entry.targetName}-${idx}`}
+                        style={{
+                          fontSize: '11px',
+                          lineHeight: 1.35,
+                          padding: '5px 8px',
+                          borderRadius: '6px',
+                          background: isDelivered ? 'rgba(16, 185, 129, 0.1)' : 'rgba(245, 158, 11, 0.1)',
+                          border: isDelivered
+                            ? '1px solid rgba(16, 185, 129, 0.25)'
+                            : '1px solid rgba(245, 158, 11, 0.25)',
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-200 truncate">{entry.targetName}</span>
+                          <span
+                            style={{
+                              fontSize: '9px',
+                              fontWeight: 700,
+                              padding: '1px 5px',
+                              borderRadius: '4px',
+                              background: isDelivered ? '#065f46' : '#78350f',
+                              color: isDelivered ? '#a7f3d0' : '#fde68a',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {entry.status.replace(/^SKIPPED_/, '')}
+                          </span>
+                        </div>
+                        <div className="text-slate-400" style={{ marginTop: '2px' }}>
+                          {entry.reason}
+                          {entry.atsProvider ? ` (${entry.atsProvider})` : ''}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 

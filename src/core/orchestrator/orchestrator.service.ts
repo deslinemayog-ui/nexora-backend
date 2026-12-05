@@ -82,6 +82,24 @@ export interface OrchestrationResult {
     submittedAt: string;
     browserFormProof?: unknown;
   }>;
+  submissionTelemetry?: {
+    discoveredCount: number;
+    attemptedCount: number;
+    deliveredCount: number;
+    skippedCount: number;
+    byStatus: Record<string, number>;
+    entries: Array<{
+      targetName: string;
+      company?: string;
+      applicationUrl?: string;
+      contactEmail?: string;
+      status: string;
+      reason: string;
+      atsProvider?: string;
+      receiptId?: string;
+      timestamp: string;
+    }>;
+  };
 }
 
 /**
@@ -990,6 +1008,7 @@ export class OrchestratorService {
         generatedDocument: executionOutput.generatedDocument,
         generatedDocuments: executionOutput.generatedDocuments,
         submittedApplications: executionOutput.submittedApplications,
+        submissionTelemetry: executionOutput.submissionTelemetry,
       };
     } finally {
       if (typingHeartbeat) {
