@@ -221,6 +221,7 @@ export interface BehalfEmailPayload {
   pitchRoomWatermark?: string;
   salesRoomUrl?: string;
   salesRoomRepName?: string;
+  optOutNotice?: string;
 }
 
 /**
@@ -452,6 +453,13 @@ export const buildApplicationEmailHtml = (
         <span style="display: inline-block; margin-top: 4px; line-height: 1.5;">${ctaContent.desc}</span><br/>
         <a href="${escapeHtml(ctaContent.href)}" style="display: inline-block; margin-top: 10px; padding: 9px 18px; border-radius: 8px; background-color: #4f46e5; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 12px;">${ctaContent.btn}</a>
       </div>
+      ${
+        payload.optOutNotice || isBusiness
+          ? `<p style="margin: 14px 0 0 0; font-size: 11px; color: #94a3b8;">${escapeHtml(
+              payload.optOutNotice || `Reply STOP to opt out · Ref: ${payload.referenceId}`,
+            )}</p>`
+          : ''
+      }
     </div>
   </div>
 </body>

@@ -22,7 +22,8 @@ const RootRouter: React.FC = () => {
   }, []);
 
   const navigate = (to: string) => {
-    if (to !== window.location.pathname) {
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (to !== currentFull) {
       window.history.pushState({}, '', to);
       setPathname(to);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -68,6 +69,8 @@ const RootRouter: React.FC = () => {
     normalized.startsWith('/app/') ||
     normalized === '/hire-agent' ||
     normalized.startsWith('/hire-agent/') ||
+    normalized === '/grow-business' ||
+    normalized.startsWith('/grow-business/') ||
     hasPaystackRef
   ) {
     return <App />;

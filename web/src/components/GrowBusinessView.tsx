@@ -314,7 +314,24 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
   const [editTwinMaxMin, setEditTwinMaxMin] = useState(5);
   const [editTargetCustomer, setEditTargetCustomer] = useState('');
   const [editTargetRegion, setEditTargetRegion] = useState('');
+  const [editOwnerWhatsApp, setEditOwnerWhatsApp] = useState('');
+  const [editDailyLimit, setEditDailyLimit] = useState<number>(10);
+  const [editOutreachMode, setEditOutreachMode] = useState<'REVIEW_BEFORE_SEND' | 'AUTO_SEND'>(
+    'REVIEW_BEFORE_SEND',
+  );
+  const [editAutoReplyMode, setEditAutoReplyMode] = useState<'DRAFT_FOR_APPROVAL' | 'AUTO_REPLY'>(
+    'DRAFT_FOR_APPROVAL',
+  );
   const [showTargetingEditor, setShowTargetingEditor] = useState(false);
+
+  // In-app Boss Report Preview Modal
+  const [bossReportModal, setBossReportModal] = useState<{
+    companyName: string;
+    reportText: string;
+    sent: boolean;
+    ownerWhatsApp?: string;
+  } | null>(null);
+  const [copiedBossReport, setCopiedBossReport] = useState(false);
 
   // Leads selection, newly discovered IDs, expand/collapse & draft overrides
   const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set());
@@ -508,6 +525,10 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
       setEditTwinMaxMin(selectedCampaign.representativeMaxMinutesPerCall || 5);
       setEditTargetCustomer(selectedCampaign.targetCustomer || '');
       setEditTargetRegion(selectedCampaign.targetRegion || '');
+      setEditOwnerWhatsApp(selectedCampaign.ownerWhatsApp || '');
+      setEditDailyLimit(selectedCampaign.dailyLimit || 10);
+      setEditOutreachMode(selectedCampaign.outreachMode || 'REVIEW_BEFORE_SEND');
+      setEditAutoReplyMode(selectedCampaign.autoReplyMode || 'DRAFT_FOR_APPROVAL');
       setShowTargetingEditor(false);
     } else {
       setLeads([]);
@@ -518,6 +539,10 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
     selectedCampaign?.representativeFaceId,
     selectedCampaign?.targetCustomer,
     selectedCampaign?.targetRegion,
+    selectedCampaign?.ownerWhatsApp,
+    selectedCampaign?.dailyLimit,
+    selectedCampaign?.outreachMode,
+    selectedCampaign?.autoReplyMode,
   ]);
 
   // Automatically check IMAP once when opening a campaign with sent emails or switching to Inbox
@@ -742,6 +767,10 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
     await handleSaveKitAndModes({
       targetCustomer: editTargetCustomer.trim(),
       targetRegion: editTargetRegion.trim(),
+      ownerWhatsApp: editOwnerWhatsApp.trim(),
+      dailyLimit: Math.max(1, Math.min(25, Math.round(editDailyLimit || 10))),
+      outreachMode: editOutreachMode,
+      autoReplyMode: editAutoReplyMode,
     });
     setShowTargetingEditor(false);
   };
@@ -804,19 +833,32 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
   const handleSendWhatsAppReport = async () => {
     if (!selectedCampaign) return;
     setBusyAction('report');
+    setCopiedBossReport(false);
     try {
       const res = await apiFetch(
         `/api/v1/grow-business/campaigns/${encodeURIComponent(selectedCampaign.id)}/whatsapp-report`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
       );
       const json = await res.json().catch(() => null);
-      if (res.ok) {
+      if (res.ok && json?.data) {
+        const sent = Boolean(json.data.sent);
+        const reportText = String(json.data.reportText || '');
+        setBossReportModal({
+          companyName: selectedCampaign.companyName,
+          reportText,
+          sent,
+          ownerWhatsApp: selectedCampaign.ownerWhatsApp,
+        });
         showInfo(
-          json?.data?.sent
-            ? `Daily Boss Report sent to WhatsApp (${selectedCampaign.ownerWhatsApp}).`
-            : 'Generated Daily Boss Report (add your WhatsApp number in campaign settings to auto-deliver).',
+          sent
+            ? `Daily Boss Report generated & sent to WhatsApp (${selectedCampaign.ownerWhatsApp}).`
+            : 'Generated Daily Boss Report (add your WhatsApp number in Campaign Settings to auto-deliver).',
         );
+      } else {
+        showError(json?.error || `Could not generate Boss Report (HTTP ${res.status}).`);
       }
+    } catch (err: any) {
+      showError(err?.message || 'Failed to generate Boss Report.');
     } finally {
       setBusyAction(null);
     }
@@ -2070,7 +2112,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                     }}
                   >
                     <Pencil className="w-3.5 h-3.5 text-sky-400" />
-                    <span>Edit Targeting</span>
+                    <span>Campaign Settings</span>
                   </button>
                   <button
                     type="button"
@@ -2140,6 +2182,67 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                         style={inputStyle}
                       />
                     </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
+                        Boss Report WhatsApp Number
+                      </label>
+                      <input
+                        type="tel"
+                        value={editOwnerWhatsApp}
+                        onChange={(e) => setEditOwnerWhatsApp(e.target.value)}
+                        placeholder="+27 82 000 1122"
+                        style={inputStyle}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
+                        Daily Lead Limit (1–25/day)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={25}
+                        value={editDailyLimit}
+                        onChange={(e) =>
+                          setEditDailyLimit(Math.max(1, Math.min(25, Number(e.target.value) || 1)))
+                        }
+                        style={inputStyle}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
+                        Outreach Automation Mode
+                      </label>
+                      <select
+                        value={editOutreachMode}
+                        onChange={(e) =>
+                          setEditOutreachMode(e.target.value as 'REVIEW_BEFORE_SEND' | 'AUTO_SEND')
+                        }
+                        style={inputStyle}
+                      >
+                        <option value="REVIEW_BEFORE_SEND">
+                          Review Before Sending (Drafts daily for your approval)
+                        </option>
+                        <option value="AUTO_SEND">
+                          Auto-Send (Fully autonomous discovery, emails &amp; follow-ups)
+                        </option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
+                        Inbox Reply Mode
+                      </label>
+                      <select
+                        value={editAutoReplyMode}
+                        onChange={(e) =>
+                          setEditAutoReplyMode(e.target.value as 'DRAFT_FOR_APPROVAL' | 'AUTO_REPLY')
+                        }
+                        style={inputStyle}
+                      >
+                        <option value="DRAFT_FOR_APPROVAL">Draft Replies for Approval</option>
+                        <option value="AUTO_REPLY">Auto-Reply using Approved FAQs</option>
+                      </select>
+                    </div>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' }}>
                     <button
@@ -2147,6 +2250,10 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                       onClick={() => {
                         setEditTargetCustomer(selectedCampaign.targetCustomer || '');
                         setEditTargetRegion(selectedCampaign.targetRegion || '');
+                        setEditOwnerWhatsApp(selectedCampaign.ownerWhatsApp || '');
+                        setEditDailyLimit(selectedCampaign.dailyLimit || 10);
+                        setEditOutreachMode(selectedCampaign.outreachMode || 'REVIEW_BEFORE_SEND');
+                        setEditAutoReplyMode(selectedCampaign.autoReplyMode || 'DRAFT_FOR_APPROVAL');
                         setShowTargetingEditor(false);
                       }}
                       style={secondaryBtnStyle}
@@ -2159,7 +2266,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                       style={primaryBtnStyle}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{busyAction === 'save-kit' ? 'Saving...' : 'Save Targeting'}</span>
+                      <span>{busyAction === 'save-kit' ? 'Saving...' : 'Save Campaign Settings'}</span>
                     </button>
                   </div>
                 </form>
@@ -2642,7 +2749,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <Globe className="w-4 h-4 text-sky-400" />
                       <h4 style={{ fontSize: '14px', fontWeight: 700, color: '#ffffff', margin: 0 }}>
-                        Campaign Targeting (Ideal Target Customer &amp; Country)
+                        Campaign Settings, Targeting &amp; Automation
                       </h4>
                     </div>
                     <button
@@ -2651,7 +2758,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                       style={primaryBtnStyle}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{busyAction === 'save-kit' ? 'Saving...' : 'Save Targeting'}</span>
+                      <span>{busyAction === 'save-kit' ? 'Saving...' : 'Save Campaign Settings'}</span>
                     </button>
                   </div>
                   <div
@@ -2683,6 +2790,67 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                         placeholder="e.g. South Africa / United Kingdom / Remote"
                         style={inputStyle}
                       />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
+                        Boss Report WhatsApp Number
+                      </label>
+                      <input
+                        type="tel"
+                        value={editOwnerWhatsApp}
+                        onChange={(e) => setEditOwnerWhatsApp(e.target.value)}
+                        placeholder="+27 82 000 1122"
+                        style={inputStyle}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
+                        Daily Lead Limit (1–25/day)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={25}
+                        value={editDailyLimit}
+                        onChange={(e) =>
+                          setEditDailyLimit(Math.max(1, Math.min(25, Number(e.target.value) || 1)))
+                        }
+                        style={inputStyle}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
+                        Outreach Automation Mode
+                      </label>
+                      <select
+                        value={editOutreachMode}
+                        onChange={(e) =>
+                          setEditOutreachMode(e.target.value as 'REVIEW_BEFORE_SEND' | 'AUTO_SEND')
+                        }
+                        style={inputStyle}
+                      >
+                        <option value="REVIEW_BEFORE_SEND">
+                          Review Before Sending (Drafts daily for your approval)
+                        </option>
+                        <option value="AUTO_SEND">
+                          Auto-Send (Fully autonomous discovery, emails &amp; follow-ups)
+                        </option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#cbd5e1', marginBottom: '4px' }}>
+                        Inbox Reply Mode
+                      </label>
+                      <select
+                        value={editAutoReplyMode}
+                        onChange={(e) =>
+                          setEditAutoReplyMode(e.target.value as 'DRAFT_FOR_APPROVAL' | 'AUTO_REPLY')
+                        }
+                        style={inputStyle}
+                      >
+                        <option value="DRAFT_FOR_APPROVAL">Draft Replies for Approval</option>
+                        <option value="AUTO_REPLY">Auto-Reply using Approved FAQs</option>
+                      </select>
                     </div>
                   </div>
                 </form>
@@ -3228,6 +3396,143 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
               playsInline
               style={{ width: '100%', maxHeight: '340px', background: '#020617', display: 'block', objectFit: 'cover' }}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Boss Report Preview Modal */}
+      {bossReportModal && (
+        <div
+          onClick={() => setBossReportModal(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 95,
+            background: 'rgba(2, 6, 23, 0.8)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '580px',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              borderRadius: '16px',
+              background: '#0f172a',
+              border: '1px solid rgba(52, 211, 153, 0.4)',
+              padding: '20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <MessageCircle className="w-5 h-5 text-emerald-400" />
+                <strong style={{ fontSize: '15px', color: '#ffffff' }}>
+                  Daily Boss Report — {bossReportModal.companyName}
+                </strong>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBossReportModal(null)}
+                style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {bossReportModal.sent ? (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  background: 'rgba(16, 185, 129, 0.14)',
+                  border: '1px solid rgba(16, 185, 129, 0.38)',
+                  color: '#a7f3d0',
+                  fontSize: '12px',
+                  lineHeight: 1.45,
+                }}
+              >
+                <strong>Sent to WhatsApp ({bossReportModal.ownerWhatsApp})</strong> — Note: WhatsApp Cloud API delivers outbound messages immediately when you have messaged the Nexora WhatsApp bot within the last 24 hours.
+              </div>
+            ) : (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  background: 'rgba(245, 158, 11, 0.14)',
+                  border: '1px solid rgba(245, 158, 11, 0.4)',
+                  color: '#fde68a',
+                  fontSize: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span>
+                  Preview Only — add your WhatsApp number in Campaign Settings to auto-deliver daily reports.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBossReportModal(null);
+                    setShowTargetingEditor(true);
+                  }}
+                  style={{ ...secondaryBtnStyle, padding: '5px 10px', fontSize: '11.5px', borderColor: 'rgba(251, 191, 36, 0.5)', color: '#fde68a' }}
+                >
+                  Add WhatsApp Number
+                </button>
+              </div>
+            )}
+
+            <pre
+              style={{
+                margin: 0,
+                padding: '14px',
+                borderRadius: '12px',
+                background: 'rgba(2, 6, 23, 0.72)',
+                border: '1px solid rgba(148, 163, 184, 0.2)',
+                color: '#e2e8f0',
+                fontSize: '12.5px',
+                lineHeight: 1.55,
+                whiteSpace: 'pre-wrap',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                overflowX: 'auto',
+              }}
+            >
+              {bossReportModal.reportText}
+            </pre>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(bossReportModal.reportText);
+                  setCopiedBossReport(true);
+                  window.setTimeout(() => setCopiedBossReport(false), 2000);
+                }}
+                style={secondaryBtnStyle}
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{copiedBossReport ? 'Copied ✓' : 'Copy Report'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBossReportModal(null)}
+                style={primaryBtnStyle}
+              >
+                <span>Close</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

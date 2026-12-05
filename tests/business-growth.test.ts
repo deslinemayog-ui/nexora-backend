@@ -12,6 +12,7 @@ import {
 } from '../src/modules/business-growth/business-growth.service';
 import { businessGrowthStore } from '../src/modules/business-growth/business-growth.store';
 import {
+  buildApplicationEmailHtml,
   resetEmailDeliveryConfigForTests,
   setEmailDeliveryConfig,
 } from '../src/tools/email.service';
@@ -152,6 +153,34 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     expect(sentEmails[0]!.to).toBe('hello@capetax.co.za');
     expect(sentEmails[0]!.attachmentName).toBe(brochure!.fileName);
     expect(sentEmails[0]!.html).toContain(capeLead.receiptId);
+    const emailHtml = sentEmails[0]!.html;
+    const optOutIdx = emailHtml.indexOf(`Reply STOP to opt out · Ref: ${capeLead.receiptId}`);
+    expect(optOutIdx).toBeGreaterThan(-1);
+    expect(emailHtml.indexOf('Attached Company Documents')).toBeGreaterThan(-1);
+    expect(emailHtml.indexOf('Attached Company Documents')).toBeLessThan(optOutIdx);
+    expect(emailHtml.indexOf('Company Overview')).toBeGreaterThan(-1);
+    expect(emailHtml.indexOf('Company Overview')).toBeLessThan(optOutIdx);
+
+    const salesRoomEmailHtml = buildApplicationEmailHtml({
+      applicantName: 'Lameck · Nexora AI',
+      intendedRecipientEmail: 'ceo@example.co.za',
+      platformName: 'Nexora AI',
+      platformCategory: 'BUSINESS_AGENT',
+      agentType: 'BUSINESS_AGENT',
+      applicationUrl: 'https://nexora.empirelabs.digital',
+      referenceId: 'BIZ-FOOTER1',
+      subject: 'Partnering with Nexora AI',
+      plainTextBody: 'Hi there,\n\nWe help automate B2B sales.',
+      salesRoomUrl: 'https://nexora.empirelabs.digital/sales-room/nexora-ai-test',
+      salesRoomRepName: 'Shane',
+      optOutNotice: 'Reply STOP to opt out · Ref: BIZ-FOOTER1',
+      documentLinks: [{ docType: 'BROCHURE', label: '1-Page Brochure', fileName: 'brochure.pdf' }],
+      submittedFields: { Company: 'Nexora AI' },
+    });
+    const footerOptOutIdx = salesRoomEmailHtml.indexOf('Reply STOP to opt out · Ref: BIZ-FOOTER1');
+    expect(salesRoomEmailHtml.indexOf('Join Live AI Sales Meeting')).toBeLessThan(footerOptOutIdx);
+    expect(salesRoomEmailHtml.indexOf('Attached Company Documents')).toBeLessThan(footerOptOutIdx);
+    expect(salesRoomEmailHtml.indexOf('Company Overview')).toBeLessThan(footerOptOutIdx);
 
     // 4. Approve TableBay too so we can test OPT_OUT vs INTERESTED in IMAP poll
     await businessGrowthService.approveAndSendLeads(campaign.id, {

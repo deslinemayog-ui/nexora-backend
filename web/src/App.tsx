@@ -208,6 +208,74 @@ const TASK_CHOICES = [
   }
 ];
 
+type AppMainView = 'chat' | 'assignments' | 'interviews' | 'autopilot' | 'meeting-agent' | 'grow-business';
+
+const getUrlForMainView = (view: AppMainView): string => {
+  switch (view) {
+    case 'assignments':
+      return '/app?view=assignments';
+    case 'interviews':
+      return '/app?view=interviews';
+    case 'autopilot':
+      return '/app?view=autopilot';
+    case 'meeting-agent':
+      return '/app?agent=MEETING_AGENT';
+    case 'grow-business':
+      return '/app?agent=GROW_BUSINESS';
+    default:
+      return '/app';
+  }
+};
+
+const getUrlForAgentType = (agentType?: string): string => {
+  switch (String(agentType || '').toUpperCase()) {
+    case 'JOB_AGENT':
+      return '/app?agent=JOB_AGENT';
+    case 'VISA_AGENT':
+      return '/app?agent=VISA_AGENT';
+    case 'INVESTOR_AGENT':
+      return '/app?agent=INVESTOR_AGENT';
+    case 'EDUCATION_AGENT':
+      return '/app?agent=EDUCATION_AGENT';
+    case 'MEETING_AGENT':
+      return '/app?agent=MEETING_AGENT';
+    case 'BUSINESS_AGENT':
+    case 'GROW_BUSINESS':
+      return '/app?agent=GROW_BUSINESS';
+    default:
+      return '/app';
+  }
+};
+
+const syncAppUrl = (url: string, replace = false): void => {
+  if (typeof window === 'undefined') return;
+  const current = `${window.location.pathname}${window.location.search}`;
+  if (current === url) return;
+  if (replace) {
+    window.history.replaceState({}, '', url);
+  } else {
+    window.history.pushState({}, '', url);
+  }
+};
+
+const parseInitialMainView = (): AppMainView => {
+  if (typeof window === 'undefined') return 'chat';
+  const p = window.location.pathname || '';
+  const params = new URLSearchParams(window.location.search);
+  const qAgent = (params.get('agent') || '').toUpperCase();
+  const qView = (params.get('view') || '').toLowerCase();
+  if (p.startsWith('/hire-agent') || qAgent === 'MEETING_AGENT') {
+    return 'meeting-agent';
+  }
+  if (p.startsWith('/grow-business') || qAgent === 'GROW_BUSINESS' || qAgent === 'BUSINESS_AGENT') {
+    return 'grow-business';
+  }
+  if (qView === 'assignments') return 'assignments';
+  if (qView === 'interviews') return 'interviews';
+  if (qView === 'autopilot') return 'autopilot';
+  return 'chat';
+};
+
 export const App: React.FC = () => {
   // Auth State
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -225,21 +293,12 @@ export const App: React.FC = () => {
   );
   const [showTasksDrawer, setShowTasksDrawer] = useState(false);
   const [showPlusMenu, setShowPlusMenu] = useState(false);
-  const [activeMainView, setActiveMainView] = useState<'chat' | 'assignments' | 'interviews' | 'autopilot' | 'meeting-agent' | 'grow-business'>(() => {
-    if (typeof window !== 'undefined') {
-      const p = window.location.pathname || '';
-      const q = new URLSearchParams(window.location.search).get('agent');
-      if (p.startsWith('/hire-agent') || q === 'MEETING_AGENT') {
-        return 'meeting-agent';
-      }
-      if (p.startsWith('/grow-business') || q === 'GROW_BUSINESS') {
-        return 'grow-business';
-      }
-    }
-    return 'chat';
-  });
+  const [activeMainView, setActiveMainView] = useState<AppMainView>(parseInitialMainView);
   const [previousTasksExpanded, setPreviousTasksExpanded] = useState(true);
-  const [businessNavExpanded, setBusinessNavExpanded] = useState(false);
+  const [businessNavExpanded, setBusinessNavExpanded] = useState(() => {
+    const initial = parseInitialMainView();
+    return initial === 'meeting-agent' || initial === 'grow-business';
+  });
   const [autopilotSubmissions, setAutopilotSubmissions] = useState<Array<{
     id: string;
     receiptId: string;
@@ -729,6 +788,7 @@ export const App: React.FC = () => {
       }
 
       // If arriving from /vacancies AI Submit, hydrate the selected vacancy & JOB_AGENT prerequisites
+      let openedFromManualSubmit = false;
       try {
         const rawPendingSubmit = sessionStorage.getItem('nexora_manual_job_submit');
         if (rawPendingSubmit) {
@@ -781,10 +841,15 @@ export const App: React.FC = () => {
           if (combinedNotes) {
             setPrereqFields((prev) => ({ ...prev, draftingNotes: combinedNotes }));
           }
+          openedFromManualSubmit = true;
           setActivePrereqTask('employment');
         }
       } catch {
         // Ignore malformed nexora_manual_job_submit payload
+      }
+
+      if (!openedFromManualSubmit) {
+        applyUrlRouteFromLocation({ authUser, loadedConversations: cachedConvs });
       }
 
       if (!authUser?.uid) {
@@ -854,6 +919,7 @@ export const App: React.FC = () => {
       }
 
       if (remoteConvs.length > 0) {
+        let mergedRemoteConvs: ConversationItem[] = [];
         setConversations((prev) => {
           const byId = new Map<string, ConversationItem>();
           for (const r of remoteConvs) {
@@ -875,8 +941,25 @@ export const App: React.FC = () => {
               byId.set(local.id, local);
             }
           }
-          return Array.from(byId.values());
+          mergedRemoteConvs = Array.from(byId.values());
+          return mergedRemoteConvs;
         });
+        if (typeof window !== 'undefined') {
+          const qTask = new URLSearchParams(window.location.search).get('task');
+          if (qTask) {
+            const foundTask =
+              remoteConvs.find((c) => c.id === qTask) ||
+              mergedRemoteConvs.find((c) => c.id === qTask);
+            if (foundTask) {
+              setActiveMainView('chat');
+              setActiveConvId(foundTask.id);
+              if (foundTask.messages && foundTask.messages.length > 0) {
+                skipNextStateFetchRef.current = true;
+                setMessages(foundTask.messages);
+              }
+            }
+          }
+        }
       }
     };
 
@@ -907,6 +990,114 @@ export const App: React.FC = () => {
     });
     return () => unsubscribe();
   }, []);
+
+  // Keep view / agent modal synced when navigating Back / Forward in the browser
+  const applyUrlRouteFromLocation = (opts?: {
+    authUser?: User | null;
+    loadedConversations?: ConversationItem[];
+  }) => {
+    if (typeof window === 'undefined') return;
+    const p = window.location.pathname || '';
+    const params = new URLSearchParams(window.location.search);
+    const qAgent = (params.get('agent') || '').toUpperCase();
+    const qView = (params.get('view') || '').toLowerCase();
+    const qTask = params.get('task');
+
+    setShowSupportingDocsModal(false);
+    setShowWhatsAppLinkModal(false);
+
+    if (p.startsWith('/hire-agent') || qAgent === 'MEETING_AGENT') {
+      setActiveMainView('meeting-agent');
+      setBusinessNavExpanded(true);
+      setActivePrereqTask(null);
+      return;
+    }
+    if (p.startsWith('/grow-business') || qAgent === 'GROW_BUSINESS' || qAgent === 'BUSINESS_AGENT') {
+      setActiveMainView('grow-business');
+      setBusinessNavExpanded(true);
+      setActivePrereqTask(null);
+      return;
+    }
+    if (qAgent === 'JOB_AGENT') {
+      setActiveMainView('chat');
+      setActivePrereqTask('employment');
+      return;
+    }
+    if (qAgent === 'VISA_AGENT') {
+      setActiveMainView('chat');
+      setActivePrereqTask('relocate');
+      return;
+    }
+    if (qAgent === 'INVESTOR_AGENT') {
+      setActiveMainView('chat');
+      setActivePrereqTask('investors');
+      return;
+    }
+    if (qAgent === 'EDUCATION_AGENT') {
+      setActiveMainView('chat');
+      setActivePrereqTask('scholarships');
+      return;
+    }
+    if (qView === 'assignments') {
+      setActiveMainView('assignments');
+      setActivePrereqTask(null);
+      return;
+    }
+    if (qView === 'interviews') {
+      setActiveMainView('interviews');
+      setActivePrereqTask(null);
+      return;
+    }
+    if (qView === 'autopilot') {
+      setActiveMainView('autopilot');
+      setActivePrereqTask(null);
+      return;
+    }
+    if (qView === 'supporting-docs') {
+      setShowSupportingDocsModal(true);
+      return;
+    }
+    if (qView === 'whatsapp-sync') {
+      const signedIn = opts && 'authUser' in opts ? opts.authUser : currentUser;
+      if (!signedIn) {
+        setShowAuthModal(true);
+      } else {
+        setShowWhatsAppLinkModal(true);
+      }
+      return;
+    }
+    if (qTask) {
+      const pool = opts?.loadedConversations || conversations;
+      const targetConv = pool.find((c) => c.id === qTask);
+      setActiveMainView('chat');
+      setActivePrereqTask(null);
+      if (targetConv) {
+        setActiveConvId(targetConv.id);
+        if (targetConv.messages && targetConv.messages.length > 0) {
+          skipNextStateFetchRef.current = true;
+          setMessages(targetConv.messages);
+        } else {
+          void loadConversationMessages(targetConv.id);
+        }
+      }
+      return;
+    }
+    if (p === '/app' || p === '/app/') {
+      setActiveMainView('chat');
+      setActivePrereqTask(null);
+    }
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      applyUrlRouteFromLocation();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  });
+
+  const shouldHandleSpaNav = (e: React.MouseEvent<HTMLAnchorElement>) =>
+    !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0;
 
   // Persist conversations strictly under the active user's storage key
   useEffect(() => {
@@ -1401,7 +1592,9 @@ export const App: React.FC = () => {
 
   const handleSelectConversation = (conv: ConversationItem) => {
     setActiveMainView('chat');
+    setActivePrereqTask(null);
     setActiveConvId(conv.id);
+    syncAppUrl(`/app?task=${encodeURIComponent(conv.id)}`);
     if (conv.messages && conv.messages.length > 0) {
       skipNextStateFetchRef.current = true;
       setMessages(conv.messages);
@@ -1543,7 +1736,9 @@ export const App: React.FC = () => {
   // Start new clean conversation
   const handleNewConversation = () => {
     setActiveConvId(null);
+    setActivePrereqTask(null);
     setMessages([]);
+    syncAppUrl('/app');
     if (typeof window !== 'undefined' && window.innerWidth <= 900) {
       setSidebarCollapsed(true);
     }
@@ -1562,6 +1757,7 @@ export const App: React.FC = () => {
 
     const taskId = taskChoice.id as 'employment' | 'relocate' | 'investors' | 'scholarships';
     setActivePrereqTask(taskId);
+    syncAppUrl(getUrlForAgentType(taskChoice.agent));
   };
 
   const handlePrereqDocUpload = (docKey: string, file: File) => {
@@ -3793,42 +3989,55 @@ export const App: React.FC = () => {
         {/* Scrollable Sidebar Body (Nav items + Previous tasks scroll smoothly together) */}
         <div className="sidebar-scroll-body">
           {/* New Task Button */}
-          <button
-            onClick={() => {
+          <a
+            href="/app"
+            onClick={(e) => {
+              if (!shouldHandleSpaNav(e)) return;
+              e.preventDefault();
               setActiveMainView('chat');
               handleNewConversation();
             }}
             className="sidebar-action-btn mt-2 font-bold"
+            style={{ textDecoration: 'none' }}
           >
             <Plus className="w-4 h-4 text-slate-300" />
             <span>New task</span>
-          </button>
+          </a>
 
         {/* Assignments, Interviews & Company Dashboard */}
         <div className="flex flex-col mt-1 gap-0.5">
-          <button
-            type="button"
-            onClick={() => {
+          <a
+            href="/app?view=assignments"
+            onClick={(e) => {
+              if (!shouldHandleSpaNav(e)) return;
+              e.preventDefault();
               setActiveMainView('assignments');
+              setActivePrereqTask(null);
+              syncAppUrl('/app?view=assignments');
               if (typeof window !== 'undefined' && window.innerWidth <= 900) {
                 setSidebarCollapsed(true);
               }
             }}
             className={`sidebar-action-btn ${activeMainView === 'assignments' ? 'bg-white/10 text-white' : ''}`}
+            style={{ textDecoration: 'none' }}
           >
             <ClipboardCheck className="w-4 h-4 text-indigo-400" />
             <span>Assignments</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
+          </a>
+          <a
+            href="/app?view=interviews"
+            onClick={(e) => {
+              if (!shouldHandleSpaNav(e)) return;
+              e.preventDefault();
               setActiveMainView('interviews');
+              setActivePrereqTask(null);
+              syncAppUrl('/app?view=interviews');
               if (typeof window !== 'undefined' && window.innerWidth <= 900) {
                 setSidebarCollapsed(true);
               }
             }}
             className={`sidebar-action-btn ${activeMainView === 'interviews' ? 'bg-white/10 text-white' : ''}`}
-            style={{ justifyContent: 'space-between' }}
+            style={{ justifyContent: 'space-between', textDecoration: 'none' }}
           >
             <span className="flex items-center" style={{ gap: '10px' }}>
               <CalendarDays className="w-4 h-4 text-emerald-400" />
@@ -3848,11 +4057,15 @@ export const App: React.FC = () => {
                 {totalInterviewBadgeCount}
               </span>
             )}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
+          </a>
+          <a
+            href="/app?view=autopilot"
+            onClick={(e) => {
+              if (!shouldHandleSpaNav(e)) return;
+              e.preventDefault();
               setActiveMainView('autopilot');
+              setActivePrereqTask(null);
+              syncAppUrl('/app?view=autopilot');
               if (currentUser?.uid) {
                 setLoadingAutopilotSubs(true);
                 apiFetch(`/api/v1/autopilot/submissions?userUid=${encodeURIComponent(currentUser.uid)}`)
@@ -3867,7 +4080,7 @@ export const App: React.FC = () => {
               }
             }}
             className={`sidebar-action-btn ${activeMainView === 'autopilot' ? 'bg-white/10 text-white' : ''}`}
-            style={{ justifyContent: 'space-between' }}
+            style={{ justifyContent: 'space-between', textDecoration: 'none' }}
           >
             <span className="flex items-center" style={{ gap: '10px' }}>
               <Sparkles className="w-4 h-4 text-emerald-400" />
@@ -3895,7 +4108,7 @@ export const App: React.FC = () => {
                   ? 'ON'
                   : 'OFF'}
             </span>
-          </button>
+          </a>
           <button
             type="button"
             onClick={() => setBusinessNavExpanded((prev) => !prev)}
@@ -3930,11 +4143,15 @@ export const App: React.FC = () => {
                 borderLeft: '1px solid rgba(148, 163, 184, 0.18)',
               }}
             >
-              <button
-                type="button"
+              <a
+                href="/app?agent=MEETING_AGENT"
                 title="Get an AI Agent"
-                onClick={() => {
+                onClick={(e) => {
+                  if (!shouldHandleSpaNav(e)) return;
+                  e.preventDefault();
                   setActiveMainView('meeting-agent');
+                  setActivePrereqTask(null);
+                  syncAppUrl('/app?agent=MEETING_AGENT');
                   if (typeof window !== 'undefined' && window.innerWidth <= 900) {
                     setSidebarCollapsed(true);
                   }
@@ -3948,6 +4165,7 @@ export const App: React.FC = () => {
                   fontSize: '12.5px',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
+                  textDecoration: 'none',
                 }}
               >
                 <span
@@ -3986,12 +4204,16 @@ export const App: React.FC = () => {
                       : 'Live Rate';
                   })()}
                 </span>
-              </button>
-              <button
-                type="button"
+              </a>
+              <a
+                href="/app?agent=GROW_BUSINESS"
                 title="Grow My Business"
-                onClick={() => {
+                onClick={(e) => {
+                  if (!shouldHandleSpaNav(e)) return;
+                  e.preventDefault();
                   setActiveMainView('grow-business');
+                  setActivePrereqTask(null);
+                  syncAppUrl('/app?agent=GROW_BUSINESS');
                   if (typeof window !== 'undefined' && window.innerWidth <= 900) {
                     setSidebarCollapsed(true);
                   }
@@ -4005,6 +4227,7 @@ export const App: React.FC = () => {
                   fontSize: '12.5px',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
+                  textDecoration: 'none',
                 }}
               >
                 <span
@@ -4043,15 +4266,12 @@ export const App: React.FC = () => {
                       : 'B2B';
                   })()}
                 </span>
-              </button>
-              <button
-                type="button"
+              </a>
+              <a
+                href="/projects"
+                target="_blank"
+                rel="noopener noreferrer"
                 title="Projects & Backing Portal"
-                onClick={() => {
-                  if (typeof window !== 'undefined') {
-                    window.open('/projects', '_blank', 'noopener,noreferrer');
-                  }
-                }}
                 className="sidebar-action-btn"
                 style={{
                   margin: '1px 4px',
@@ -4060,6 +4280,7 @@ export const App: React.FC = () => {
                   fontSize: '12.5px',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
+                  textDecoration: 'none',
                 }}
               >
                 <span
@@ -4076,42 +4297,47 @@ export const App: React.FC = () => {
                     Projects &amp; Backing
                   </span>
                 </span>
-              </button>
+              </a>
             </div>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              if (typeof window !== 'undefined') {
-                window.open('/vacancies', '_blank', 'noopener,noreferrer');
-              }
-            }}
+          <a
+            href="/vacancies"
+            target="_blank"
+            rel="noopener noreferrer"
             className="sidebar-action-btn"
+            style={{ textDecoration: 'none' }}
           >
             <Briefcase className="w-4 h-4 text-sky-400" />
             <span>Vacancies Portal</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
+          </a>
+          <a
+            href="/app?view=supporting-docs"
+            onClick={(e) => {
+              if (!shouldHandleSpaNav(e)) return;
+              e.preventDefault();
               setShowSupportingDocsModal(true);
+              syncAppUrl('/app?view=supporting-docs');
               if (typeof window !== 'undefined' && window.innerWidth <= 900) {
                 setSidebarCollapsed(true);
               }
             }}
             className="sidebar-action-btn"
+            style={{ textDecoration: 'none' }}
           >
             <UploadCloud className="w-4 h-4 text-cyan-400" />
             <span>Supporting Docs</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
+          </a>
+          <a
+            href="/app?view=whatsapp-sync"
+            onClick={(e) => {
+              if (!shouldHandleSpaNav(e)) return;
+              e.preventDefault();
               if (!currentUser) {
                 setShowAuthModal(true);
                 return;
               }
               setShowWhatsAppLinkModal(true);
+              syncAppUrl('/app?view=whatsapp-sync');
               void refreshWhatsAppLinkStatus(currentUser.uid);
               if (!waLinkCode) {
                 void generateWhatsAppLinkCode();
@@ -4121,7 +4347,7 @@ export const App: React.FC = () => {
               }
             }}
             className="sidebar-action-btn"
-            style={{ justifyContent: 'space-between' }}
+            style={{ justifyContent: 'space-between', textDecoration: 'none' }}
           >
             <span className="flex items-center" style={{ gap: '10px' }}>
               <MessageCircle className="w-4 h-4 text-emerald-400" />
@@ -4144,7 +4370,7 @@ export const App: React.FC = () => {
             >
               {waLinkStatus?.linked ? 'Synced' : 'Link'}
             </span>
-          </button>
+          </a>
           <button
             type="button"
             onClick={() => setPreviousTasksExpanded((prev) => !prev)}
@@ -4226,12 +4452,17 @@ export const App: React.FC = () => {
                 </div>
               ) : (
                 conversations.map((conv) => (
-                  <div
+                  <a
                     key={conv.id}
-                    onClick={() => handleSelectConversation(conv)}
+                    href={`/app?task=${encodeURIComponent(conv.id)}`}
+                    onClick={(e) => {
+                      if (!shouldHandleSpaNav(e)) return;
+                      e.preventDefault();
+                      handleSelectConversation(conv);
+                    }}
                     className={`recent-chat-item ${conv.id === activeConvId ? 'active' : ''}`}
                     title={conv.title}
-                    style={{ cursor: 'pointer' }}
+                    style={{ cursor: 'pointer', textDecoration: 'none' }}
                   >
                     <span className="recent-chat-title">{conv.title}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
@@ -4240,6 +4471,7 @@ export const App: React.FC = () => {
                       )}
                       <button
                         onClick={(e) => {
+                          e.preventDefault();
                           e.stopPropagation();
                           setConfirmModal({
                             title: 'Delete this task?',
@@ -4279,7 +4511,7 @@ export const App: React.FC = () => {
                         <Trash2 className="w-3.5 h-3.5 text-slate-400 hover:text-rose-400" />
                       </button>
                     </div>
-                  </div>
+                  </a>
                 ))
               )}
             </div>
@@ -4979,7 +5211,10 @@ export const App: React.FC = () => {
                     : 'employment',
               );
             }}
-            onClose={() => setActiveMainView('chat')}
+            onClose={() => {
+              setActiveMainView('chat');
+              syncAppUrl('/app');
+            }}
           />
         ) : activeMainView === 'meeting-agent' ? (
           <MeetingAgentChatView
@@ -4991,7 +5226,10 @@ export const App: React.FC = () => {
             onBalanceChanged={(nextDollars) => setWalletBalanceDollars(nextDollars)}
             onOpenTopUp={() => setShowTopUpModal(true)}
             onRequireAuth={() => setShowAuthModal(true)}
-            onClose={() => setActiveMainView('chat')}
+            onClose={() => {
+              setActiveMainView('chat');
+              syncAppUrl('/app');
+            }}
           />
         ) : activeMainView === 'grow-business' ? (
           <GrowBusinessView
@@ -5000,7 +5238,10 @@ export const App: React.FC = () => {
             userName={candidateName || currentUser?.displayName || ''}
             apiFetch={apiFetch}
             resolveApiUrl={resolveApiUrl}
-            onClose={() => setActiveMainView('chat')}
+            onClose={() => {
+              setActiveMainView('chat');
+              syncAppUrl('/app');
+            }}
           />
         ) : activeMainView === 'interviews' ? (
           <InterviewsView
@@ -5025,7 +5266,10 @@ export const App: React.FC = () => {
                 },
               );
             }}
-            onClose={() => setActiveMainView('chat')}
+            onClose={() => {
+              setActiveMainView('chat');
+              syncAppUrl('/app');
+            }}
           />
         ) : (
           <>
@@ -5062,14 +5306,22 @@ export const App: React.FC = () => {
                     const isMeeting = choice.agent === 'MEETING_AGENT';
                     const isGrowBusiness = choice.agent === 'BUSINESS_AGENT';
                     const isHourly = choice.billingUnit === 'per_hour';
+                    const agentHref = getUrlForAgentType(choice.agent);
                     return (
-                      <button
+                      <a
                         key={choice.id}
-                        onClick={() => {
+                        href={agentHref}
+                        onClick={(e) => {
+                          if (!shouldHandleSpaNav(e)) return;
+                          e.preventDefault();
                           if (isMeeting) {
                             setActiveMainView('meeting-agent');
+                            setBusinessNavExpanded(true);
+                            syncAppUrl(agentHref);
                           } else if (isGrowBusiness) {
                             setActiveMainView('grow-business');
+                            setBusinessNavExpanded(true);
+                            syncAppUrl(agentHref);
                           } else {
                             handleSelectTaskCard(choice);
                           }
@@ -5078,15 +5330,17 @@ export const App: React.FC = () => {
                         style={
                           isMeeting
                             ? {
+                                textDecoration: 'none',
                                 borderColor: 'rgba(139, 92, 246, 0.38)',
                                 background: 'linear-gradient(145deg, rgba(139, 92, 246, 0.1) 0%, rgba(15, 23, 42, 0.72) 100%)',
                               }
                             : isGrowBusiness
                               ? {
+                                  textDecoration: 'none',
                                   borderColor: 'rgba(16, 185, 129, 0.38)',
                                   background: 'linear-gradient(145deg, rgba(16, 185, 129, 0.1) 0%, rgba(15, 23, 42, 0.72) 100%)',
                                 }
-                              : undefined
+                              : { textDecoration: 'none' }
                         }
                       >
                         <IconComponent
@@ -5137,7 +5391,7 @@ export const App: React.FC = () => {
                               ? '/ lead'
                               : '/ submission'}
                         </span>
-                      </button>
+                      </a>
                     );
                   })}
                 </div>
@@ -6142,7 +6396,7 @@ export const App: React.FC = () => {
         const anyDraftSelected = metaMap.docs.some((d) => prereqDocs[d.key]?.draftRequested);
 
         return (
-          <div className="dossier-modal-overlay" onClick={() => { setPendingAssignmentPrereqId(null); setActivePrereqTask(null); }}>
+          <div className="dossier-modal-overlay" onClick={() => { setPendingAssignmentPrereqId(null); setActivePrereqTask(null); syncAppUrl(getUrlForMainView(activeMainView)); }}>
             <div
               className="dossier-modal-card"
               onClick={(e) => e.stopPropagation()}
@@ -6153,7 +6407,7 @@ export const App: React.FC = () => {
                   <Sparkles className="w-5 h-5 text-cyan-400" />
                   <h3 className="font-bold text-base text-white">{metaMap.title}</h3>
                 </div>
-                <button onClick={() => { setPendingAssignmentPrereqId(null); setActivePrereqTask(null); }} className="sidebar-icon-btn">
+                <button onClick={() => { setPendingAssignmentPrereqId(null); setActivePrereqTask(null); syncAppUrl(getUrlForMainView(activeMainView)); }} className="sidebar-icon-btn">
                   <X className="w-4 h-4" />
                 </button>
               </div>
@@ -7461,7 +7715,10 @@ export const App: React.FC = () => {
         }}
         apiFetch={apiFetch}
         resolveApiUrl={resolveApiUrl}
-        onClose={() => setShowSupportingDocsModal(false)}
+        onClose={() => {
+          setShowSupportingDocsModal(false);
+          syncAppUrl(getUrlForMainView(activeMainView));
+        }}
         onUpdated={(docs) => setSupportingDocs(docs)}
         onCvChange={(cv) => {
           setUploadedCvFile(cv ? { name: cv.fileName, size: cv.fileSize } : null);
@@ -9349,7 +9606,10 @@ export const App: React.FC = () => {
       {showWhatsAppLinkModal && (
         <div
           className="auth-modal-overlay"
-          onClick={() => setShowWhatsAppLinkModal(false)}
+          onClick={() => {
+            setShowWhatsAppLinkModal(false);
+            syncAppUrl(getUrlForMainView(activeMainView));
+          }}
           style={{ zIndex: 1130, padding: '16px' }}
         >
           <div
@@ -9409,7 +9669,10 @@ export const App: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setShowWhatsAppLinkModal(false)}
+                onClick={() => {
+                  setShowWhatsAppLinkModal(false);
+                  syncAppUrl(getUrlForMainView(activeMainView));
+                }}
                 className="sidebar-icon-btn"
                 style={{ flexShrink: 0 }}
                 aria-label="Close WhatsApp Sync modal"

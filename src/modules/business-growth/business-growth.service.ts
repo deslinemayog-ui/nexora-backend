@@ -1517,6 +1517,7 @@ Return ONLY valid JSON:
         plainTextBody: params.bodyText,
         salesRoomUrl,
         salesRoomRepName,
+        optOutNotice: `Reply STOP to opt out · Ref: ${lead.receiptId}`,
         documentLinks: hasBrochureFile && params.brochurePdf
           ? [
               {
@@ -1619,12 +1620,12 @@ Return ONLY valid JSON:
         lead.draftBody = lead.draftBody.replace(STALE_PUBLIC_WEB_REGEX, baseUrl);
       }
 
-      const bodyWithRef = `${lead.draftBody.trim()}\n\n---\nReply STOP to opt out · Ref: ${lead.receiptId}`;
+      const cleanBody = lead.draftBody.trim();
       try {
         const sent = await this.dispatchEmail({
           to: lead.contactEmail,
           subject: lead.draftSubject,
-          bodyText: bodyWithRef,
+          bodyText: cleanBody,
           brochurePdf: campaign.outreachKit?.brochurePdf,
           campaign,
           lead,
@@ -1641,7 +1642,7 @@ Return ONLY valid JSON:
           from: process.env.SMTP_FROM || campaign.ownerEmail,
           to: lead.contactEmail,
           subject: lead.draftSubject,
-          body: bodyWithRef,
+          body: cleanBody,
           createdAt: nowIso,
           externalMessageId: sent.messageId,
         });
@@ -1652,7 +1653,7 @@ Return ONLY valid JSON:
           from: process.env.SMTP_FROM || campaign.ownerEmail,
           to: lead.contactEmail,
           subject: lead.draftSubject,
-          body: bodyWithRef,
+          body: cleanBody,
           companyName: lead.companyName,
           messageId: sent.messageId,
           receivedAt: nowIso,
@@ -1732,7 +1733,7 @@ Return ONLY valid JSON:
         meetingLink: effectiveLink,
       };
       const subject = renderTemplate(tpl.subject, vars);
-      const bodyText = `${renderTemplate(tpl.body, vars).trim()}\n\n---\nReply STOP to opt out · Ref: ${lead.receiptId}`;
+      const bodyText = renderTemplate(tpl.body, vars).trim();
 
       try {
         const sent = await this.dispatchEmail({
