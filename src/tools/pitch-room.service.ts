@@ -950,55 +950,71 @@ Return STRICT JSON ONLY:
         };
       }
 
-      // Resolve real donor wallet balance from Firestore (or fallback to client-reported cents in test env)
+      // Resolve authoritative donor wallet balance from Firestore users/<uid>.creditBalanceCents first.
       let currentCents = typeof params.currentWalletCents === 'number' ? Math.max(0, Math.round(params.currentWalletCents)) : 0;
       if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
         const projectId = process.env.FIREBASE_PROJECT_ID || 'nexora-d7346';
         const apiKey = process.env.FIREBASE_API_KEY || 'AIzaSyBjRi92-GpP71HcBUUXknw3vPhX3lSh7dk';
         const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
+        let fsUserStatus: 'FOUND' | 'NOT_FOUND' | 'ERROR' = 'NOT_FOUND';
         let fsUserCents: number | null = null;
-        let fsUserTs = 0;
-        let fsWalletCents: number | null = null;
-        let fsWalletTs = 0;
 
         try {
           const r1 = await fetch(`${base}/users/${encodeURIComponent(uid)}?key=${apiKey}`, {
             signal: AbortSignal.timeout(4500),
           });
-          if (r1.ok) {
+          if (r1.status === 404) {
+            fsUserStatus = 'NOT_FOUND';
+          } else if (!r1.ok) {
+            fsUserStatus = 'ERROR';
+          } else {
             const j1 = (await r1.json()) as { fields?: Record<string, any> };
             const raw = j1.fields?.creditBalanceCents?.integerValue ?? j1.fields?.creditBalanceCents?.doubleValue;
             if (raw !== undefined && raw !== null && Number.isFinite(Number(raw))) {
               fsUserCents = Math.max(0, Math.round(Number(raw)));
-              fsUserTs = Date.parse(j1.fields?.updatedAt?.stringValue || '') || 0;
+              fsUserStatus = 'FOUND';
+            } else {
+              fsUserStatus = 'NOT_FOUND';
             }
           }
         } catch {
-          // ignore
+          fsUserStatus = 'ERROR';
         }
 
-        try {
-          const r2 = await fetch(`${base}/nexora_wallets/${encodeURIComponent(`uid_${uid}`)}?key=${apiKey}`, {
-            signal: AbortSignal.timeout(4500),
-          });
-          if (r2.ok) {
-            const j2 = (await r2.json()) as { fields?: Record<string, any> };
-            const raw = j2.fields?.balanceCents?.integerValue ?? j2.fields?.balanceCents?.doubleValue;
-            if (raw !== undefined && raw !== null && Number.isFinite(Number(raw))) {
-              fsWalletCents = Math.max(0, Math.round(Number(raw)));
-              fsWalletTs = Date.parse(j2.fields?.updatedAt?.stringValue || '') || 0;
-            }
-          }
-        } catch {
-          // ignore
+        if (fsUserStatus === 'ERROR') {
+          return {
+            status: 503,
+            error: 'Unable to verify your live wallet balance right now. Please try again in a moment.',
+          };
         }
 
-        if (fsWalletCents !== null && fsUserCents !== null) {
-          currentCents = fsWalletTs >= fsUserTs ? fsWalletCents : fsUserCents;
-        } else if (fsWalletCents !== null) {
-          currentCents = fsWalletCents;
-        } else if (fsUserCents !== null) {
+        if (fsUserStatus === 'FOUND' && fsUserCents !== null) {
           currentCents = fsUserCents;
+        } else {
+          // Only fall back to nexora_wallets when users/<uid> has no creditBalanceCents field
+          try {
+            const r2 = await fetch(`${base}/nexora_wallets/${encodeURIComponent(`uid_${uid}`)}?key=${apiKey}`, {
+              signal: AbortSignal.timeout(4500),
+            });
+            if (r2.status !== 404 && !r2.ok) {
+              return {
+                status: 503,
+                error: 'Unable to verify your live wallet balance right now. Please try again in a moment.',
+              };
+            }
+            if (r2.ok) {
+              const j2 = (await r2.json()) as { fields?: Record<string, any> };
+              const raw = j2.fields?.balanceCents?.integerValue ?? j2.fields?.balanceCents?.doubleValue;
+              if (raw !== undefined && raw !== null && Number.isFinite(Number(raw))) {
+                currentCents = Math.max(0, Math.round(Number(raw)));
+              }
+            }
+          } catch {
+            return {
+              status: 503,
+              error: 'Unable to verify your live wallet balance right now. Please try again in a moment.',
+            };
+          }
         }
       }
 

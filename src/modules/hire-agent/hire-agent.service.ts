@@ -225,11 +225,17 @@ export class HireAgentService {
     email?: string;
     displayName?: string;
     photoUrl?: string;
+    requireAuthoritative?: boolean;
   }): Promise<HireWalletRecord> {
     const wallet = this.getOrCreateWallet(params);
-    const unifiedCents = await hireAgentStore.readUnifiedUserCreditCents(params.userUid);
-    if (unifiedCents !== null && unifiedCents !== wallet.balanceCentsUsd) {
-      wallet.balanceCentsUsd = unifiedCents;
+    const creditStatus = await hireAgentStore.readUnifiedUserCreditStatus(params.userUid);
+    if (creditStatus.status === 'ERROR' && params.requireAuthoritative) {
+      throw new Error(
+        `Unable to verify live wallet balance (${creditStatus.error}); transaction aborted to protect your credits.`,
+      );
+    }
+    if (creditStatus.status === 'FOUND' && creditStatus.cents !== wallet.balanceCentsUsd) {
+      wallet.balanceCentsUsd = creditStatus.cents;
       wallet.updatedAt = new Date().toISOString();
       hireAgentStore.save();
     }
@@ -609,7 +615,11 @@ export class HireAgentService {
     }
 
     await hireAgentStore.ensureFresh(8000);
-    const wallet = await this.syncUnifiedWallet({ userUid: params.userUid, email: params.email });
+    const wallet = await this.syncUnifiedWallet({
+      userUid: params.userUid,
+      email: params.email,
+      requireAuthoritative: true,
+    });
     if (wallet.balanceCentsUsd < HIRE_AGENT_CUSTOM_AVATAR_FEE_CENTS) {
       throw new Error(
         `Insufficient credits. Custom avatar training costs $${(HIRE_AGENT_CUSTOM_AVATAR_FEE_CENTS / 100).toFixed(2)}, and your balance is $${(wallet.balanceCentsUsd / 100).toFixed(2)}.`,
@@ -927,7 +937,11 @@ export class HireAgentService {
     disclosureEnabled?: boolean;
   }): Promise<HireMeetingRecord> {
     await hireAgentStore.ensureFresh(8000);
-    const wallet = await this.syncUnifiedWallet({ userUid: params.userUid, email: params.userEmail });
+    const wallet = await this.syncUnifiedWallet({
+      userUid: params.userUid,
+      email: params.userEmail,
+      requireAuthoritative: true,
+    });
 
     const maxDurationMinutes = Math.max(5, Math.min(240, Math.round(params.maxDurationMinutes)));
     const reservedCentsUsd = computeMeetingCostCents(maxDurationMinutes);
@@ -1418,7 +1432,11 @@ export class HireAgentService {
     }
 
     const targetUid = result.customerId || params.userUid;
-    const targetWallet = await this.syncUnifiedWallet({ userUid: targetUid, email: params.email });
+    const targetWallet = await this.syncUnifiedWallet({
+      userUid: targetUid,
+      email: params.email,
+      requireAuthoritative: true,
+    });
     targetWallet.balanceCentsUsd += result.creditCents;
     targetWallet.totalPurchasedCentsUsd += result.creditCents;
     targetWallet.updatedAt = new Date().toISOString();

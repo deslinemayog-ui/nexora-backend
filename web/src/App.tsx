@@ -3176,14 +3176,16 @@ export const App: React.FC = () => {
           (generatedDoc ? [generatedDoc] : []);
         if (json.data?.wallet?.remainingBalanceDollars) {
           setWalletBalanceDollars(json.data.wallet.remainingBalanceDollars);
-          if (currentUser?.uid && typeof json.data.wallet.remainingBalanceCents === 'number') {
+          if (
+            currentUser?.uid &&
+            typeof json.data.wallet.remainingBalanceCents === 'number' &&
+            typeof json.data.wallet.chargedCents === 'number' &&
+            json.data.wallet.chargedCents > 0
+          ) {
             void saveUserCreditBalanceCents(currentUser.uid, json.data.wallet.remainingBalanceCents);
           }
         } else if (json.data?.wallet?.balanceDollars) {
           setWalletBalanceDollars(json.data.wallet.balanceDollars);
-          if (currentUser?.uid && typeof json.data.wallet.balanceCents === 'number') {
-            void saveUserCreditBalanceCents(currentUser.uid, json.data.wallet.balanceCents);
-          }
         }
 
         const realSubmissions =
@@ -4964,7 +4966,12 @@ export const App: React.FC = () => {
                         if (j.data.config) setAutopilotConfig(j.data.config);
                         if (typeof j.data.remainingBalanceCents === 'number') {
                           setWalletBalanceDollars((j.data.remainingBalanceCents / 100).toFixed(2));
-                          if (currentUser?.uid) {
+                          if (
+                            currentUser?.uid &&
+                            j.data.ran &&
+                            typeof j.data.chargedCents === 'number' &&
+                            j.data.chargedCents > 0
+                          ) {
                             void saveUserCreditBalanceCents(currentUser.uid, j.data.remainingBalanceCents);
                           }
                         }

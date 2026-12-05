@@ -436,27 +436,42 @@ class HireAgentStore {
     void this.flushToFirebase();
   }
 
-  public async readUnifiedUserCreditCents(userUid: string): Promise<number | null> {
-    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return null;
-    if (!userUid || userUid === 'guest-user') return null;
+  public async readUnifiedUserCreditStatus(
+    userUid: string,
+  ): Promise<
+    | { status: 'FOUND'; cents: number }
+    | { status: 'NOT_FOUND' }
+    | { status: 'SKIPPED' }
+    | { status: 'ERROR'; error: string }
+  > {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return { status: 'SKIPPED' };
+    if (!userUid || userUid === 'guest-user') return { status: 'NOT_FOUND' };
     try {
       const res = await fetch(
         `${FIRESTORE_BASE}/users/${encodeURIComponent(userUid)}?key=${FIREBASE_API_KEY}`,
         { signal: AbortSignal.timeout(5000) },
       );
-      if (!res.ok) return null;
+      if (res.status === 404) return { status: 'NOT_FOUND' };
+      if (!res.ok) return { status: 'ERROR', error: `HTTP ${res.status}` };
       const json = (await res.json()) as { fields?: Record<string, any> };
       const raw =
         json.fields?.creditBalanceCents?.integerValue ??
         json.fields?.creditBalanceCents?.doubleValue;
       if (raw !== undefined && raw !== null) {
         const num = Number(raw);
-        if (Number.isFinite(num)) return Math.max(0, Math.round(num));
+        if (Number.isFinite(num)) {
+          return { status: 'FOUND', cents: Math.max(0, Math.round(num)) };
+        }
       }
-      return null;
-    } catch {
-      return null;
+      return { status: 'NOT_FOUND' };
+    } catch (err: any) {
+      return { status: 'ERROR', error: err?.message || 'Firestore read failed' };
     }
+  }
+
+  public async readUnifiedUserCreditCents(userUid: string): Promise<number | null> {
+    const result = await this.readUnifiedUserCreditStatus(userUid);
+    return result.status === 'FOUND' ? result.cents : null;
   }
 
   public async writeUnifiedUserCreditCents(userUid: string, balanceCents: number): Promise<void> {

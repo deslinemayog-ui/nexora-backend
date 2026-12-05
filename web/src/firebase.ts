@@ -20,6 +20,7 @@ import {
   query,
   where,
   getDocs,
+  runTransaction,
   serverTimestamp,
 } from 'firebase/firestore';
 
@@ -90,22 +91,44 @@ export async function syncFirebaseUserProfile(
 ): Promise<void> {
   try {
     const userRef = doc(db, 'users', user.uid);
-    const snap = await getDoc(userRef).catch(() => null);
-    const isFirstTimeUser = !snap?.exists();
-    const shouldGrantStarterCredit = isNewRegistration || isFirstTimeUser;
-    const hasExistingBalance = snap?.exists() && typeof snap.data()?.creditBalanceCents === 'number';
-    await setDoc(
-      userRef,
-      stripUndefinedDeep({
+    const nowIso = new Date().toISOString();
+    await runTransaction(db, async (tx) => {
+      // Never swallow read failures: if tx.get fails, abort rather than treating an existing user as new.
+      const snap = await tx.get(userRef);
+      const profilePayload = stripUndefinedDeep({
         uid: user.uid,
         email: user.email || null,
         displayName: user.displayName || user.email?.split('@')[0] || 'Nexora User',
         photoURL: user.photoURL || null,
-        ...(shouldGrantStarterCredit && !hasExistingBalance ? { creditBalanceCents: 500 } : {}),
-        lastLoginAt: new Date().toISOString(),
-      }),
-      { merge: true },
-    );
+        lastLoginAt: nowIso,
+      });
+
+      if (snap.exists()) {
+        // Existing customer: NEVER overwrite or reinstate creditBalanceCents.
+        tx.set(userRef, profilePayload, { merge: true });
+        return;
+      }
+
+      // Grant the $5.00 (500 cents) starter credit strictly once at initial new-user registration.
+      const createdMs = user.metadata?.creationTime ? Date.parse(user.metadata.creationTime) : NaN;
+      const lastSignInMs = user.metadata?.lastSignInTime ? Date.parse(user.metadata.lastSignInTime) : NaN;
+      const isBrandNewAuthAccount =
+        isNewRegistration ||
+        (Number.isFinite(createdMs) &&
+          Number.isFinite(lastSignInMs) &&
+          Math.abs(lastSignInMs - createdMs) < 10 * 60 * 1000);
+
+      tx.set(
+        userRef,
+        stripUndefinedDeep({
+          ...profilePayload,
+          creditBalanceCents: isBrandNewAuthAccount ? 500 : 0,
+          ...(isBrandNewAuthAccount ? { starterCreditGranted: true } : {}),
+          createdAt: nowIso,
+        }),
+        { merge: true },
+      );
+    });
   } catch (err) {
     console.error('Firestore users sync failed (check Firestore Rules):', err);
   }
@@ -188,29 +211,20 @@ export async function saveCandidateDossier(userId: string, dossier: CandidateDos
       }),
     ];
 
-    const existingSnap = await getDoc(userDocRef).catch(() => null);
-    const existingData = existingSnap?.exists() ? existingSnap.data() : {};
-    const creditBalanceCents =
-      typeof existingData?.creditBalanceCents === 'number' ? existingData.creditBalanceCents : 500;
-
-    // Write clean document without base64 blobs or duplicate profile/prereqFields keys
+    // Never read, default, or write creditBalanceCents when saving profile/prerequisites.
+    // Merge preserves creditBalanceCents, starterCreditGranted, createdAt, photoURL, and lastLoginAt.
     await setDoc(
       userDocRef,
       stripUndefinedDeep({
         uid: userId,
-        email: dossier.email || existingData?.email || null,
-        displayName: dossier.fullName || existingData?.displayName || 'Nexora User',
+        ...(dossier.email ? { email: dossier.email } : {}),
+        ...(dossier.fullName ? { displayName: dossier.fullName } : {}),
         phone: dossier.phone || '',
         location: dossier.location || '',
-        photoURL: existingData?.photoURL ?? null,
-        creditBalanceCents,
         prerequisites,
-        lastLoginAt:
-          typeof existingData?.lastLoginAt === 'string'
-            ? existingData.lastLoginAt
-            : new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       }),
+      { merge: true },
     );
   } catch (err) {
     console.error('Could not save user profile & prerequisites to Firestore users:', err);
