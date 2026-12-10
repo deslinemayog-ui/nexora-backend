@@ -426,6 +426,7 @@ body {
 
 .gpt-header {
   height: 52px;
+  flex-shrink: 0;
   padding: 0 16px;
   display: flex;
   flex-direction: row;
@@ -513,7 +514,10 @@ body {
 
 /* CENTER EMPTY / HERO STATE (CHATGPT REPLICA) */
 .hero-center {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -599,8 +603,11 @@ body {
 
 /* ==================== ACTIVE CHAT STREAM ==================== */
 .chat-scroll-stream {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   padding: 20px 0;
   display: flex;
   flex-direction: column;
@@ -692,11 +699,16 @@ body {
 
 /* ==================== FLOATING CHAT INPUT BAR ==================== */
 .gpt-input-container {
-  padding: 10px 20px 20px 20px;
+  flex-shrink: 0;
+  position: sticky;
+  bottom: 0;
+  z-index: 25;
+  padding: 10px 20px calc(16px + env(safe-area-inset-bottom, 0px)) 20px;
   max-width: 800px;
   margin: 0 auto;
   width: 100%;
   box-sizing: border-box;
+  background: linear-gradient(180deg, rgba(11, 20, 26, 0) 0%, rgba(11, 20, 26, 0.92) 22%, #0b141a 100%);
 }
 
 .floating-input-pill {
@@ -1571,10 +1583,14 @@ body {
     padding: 5px 9px;
     font-size: 11px;
   }
-  .empty-state-hero {
-    padding: 20px 14px 140px 14px;
+  .empty-state-hero,
+  .hero-center {
+    padding: 16px 14px 20px 14px;
     justify-content: flex-start;
     overflow-y: auto;
+  }
+  .gpt-input-container {
+    padding: 8px 10px calc(12px + env(safe-area-inset-bottom, 0px)) 10px;
   }
   .hero-heading {
     font-size: 21px;
