@@ -1361,4 +1361,77 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     expect(businessGrowthStore.getLead(p1.id)!.status).toBe('PENDING_REVIEW');
     expect(businessGrowthStore.getLead(p2.id)!.status).toBe('PENDING_REVIEW');
   }, 30000);
+
+  it('automatically refunds user wallet credits for bounced Grow Business emails (idempotently)', async () => {
+    await setEmailDeliveryConfig('LIVE', 'info@empiredigitals.org', true);
+    const app = await createNexoraApplication({ useInMemoryStores: true });
+    const uid = 'biz-refund-user-1';
+
+    await app.repository.addWalletCredits(uid, 500, 'seed-test-wallet', uid);
+    const beforeWallet = await app.repository.getCustomerWallet(uid, uid);
+
+    const campaign = await businessGrowthService.createCampaignAndBuildKit({
+      userUid: uid,
+      ownerName: 'Lameck Ndhlovu',
+      ownerEmail: 'lameck@nexora.test',
+      companyName: 'Nexora AI',
+      targetCustomer: 'youth employment funds',
+      targetRegion: 'South Africa',
+      companyProfileText: 'Nexora AI helps youth apply for jobs at scale.',
+    });
+
+    const lead = businessGrowthStore.saveLead({
+      id: 'lead-refund-bounce-1',
+      campaignId: campaign.id,
+      userUid: uid,
+      receiptId: 'BIZ-REFUND1',
+      companyName: 'Bounced Fund',
+      websiteUrl: 'https://bouncedfund.org.za',
+      contactEmail: 'dead@bouncedfund.org.za',
+      status: 'SENT',
+      sequenceStepSent: 1,
+      fitScore: 80,
+      fitReason: 'Matched',
+      draftSubject: 'Hello',
+      draftBody: 'Hello',
+      thread: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    businessGrowthService.setTestHooks({
+      pollImap: async () => [
+        {
+          id: 'imap-bounce-refund-1',
+          direction: 'INBOUND',
+          from: 'MAILER-DAEMON@zoho.com',
+          to: 'mrdocs@empiredigitals.org',
+          subject: 'Undelivered Mail Returned to Sender',
+          body: '550 5.1.1 <dead@bouncedfund.org.za> User unknown',
+          receivedAt: new Date().toISOString(),
+          isInterview: false,
+          messageId: '<dsn-refund-1@zoho.com>',
+        },
+      ],
+    });
+
+    const poll1 = await businessGrowthService.pollInboxAndAutoReply(campaign.id);
+    expect(poll1.bouncedCount).toBe(1);
+    expect(poll1.refundedCount).toBe(1);
+    expect(poll1.refundedCents).toBeGreaterThan(0);
+
+    const afterWallet = await app.repository.getCustomerWallet(uid, uid);
+    expect(afterWallet.balanceCents).toBe(beforeWallet.balanceCents + poll1.refundedCents);
+
+    const refundedLead = businessGrowthStore.getLead(lead.id)!;
+    expect(refundedLead.status).toBe('BOUNCED');
+    expect(refundedLead.bounceRefundedAt).toBeTruthy();
+    expect(refundedLead.bounceRefundedCents).toBe(poll1.refundedCents);
+
+    // Second poll MUST NOT double-refund
+    const poll2 = await businessGrowthService.pollInboxAndAutoReply(campaign.id);
+    expect(poll2.refundedCount).toBe(0);
+    const walletAfterSecondPoll = await app.repository.getCustomerWallet(uid, uid);
+    expect(walletAfterSecondPoll.balanceCents).toBe(afterWallet.balanceCents);
+  }, 30000);
 });

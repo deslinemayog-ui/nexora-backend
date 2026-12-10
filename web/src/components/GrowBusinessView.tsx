@@ -157,6 +157,8 @@ export interface GrowBusinessLeadItem {
   };
   lastSentAt?: string;
   nextFollowUpAt?: string;
+  bounceRefundedAt?: string;
+  bounceRefundedCents?: number;
   pendingReplyDraft?: {
     subject: string;
     body: string;
@@ -864,9 +866,13 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
         const d = json?.data || {};
         if (d.imapError) {
           showError(`IMAP check failed: ${d.imapError}`);
-        } else if (!opts?.silent || (d.repliesProcessed || 0) > 0) {
+        } else if (!opts?.silent || (d.repliesProcessed || 0) > 0 || (d.refundedCount || 0) > 0) {
+          const refundPart =
+            (d.refundedCount || 0) > 0
+              ? ` · Refunded $${((d.refundedCents || 0) / 100).toFixed(2)} for ${d.refundedCount} bounced email(s).`
+              : '';
           showInfo(
-            `Inbox checked: ${d.repliesProcessed || 0} new reply(ies), ${d.autoRepliedCount || 0} auto-sent, ${d.draftedReplyCount || 0} queued for approval.`,
+            `Inbox checked: ${d.repliesProcessed || 0} new reply(ies), ${d.autoRepliedCount || 0} auto-sent, ${d.draftedReplyCount || 0} queued for approval${refundPart}`,
           );
         }
       } else if (!opts?.silent) {
@@ -2708,6 +2714,21 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                               >
                                 Web Form Filled ({lead.formProof.fieldsFilledCount ?? 0} fields)
                               </a>
+                            )}
+                            {lead.status === 'BOUNCED' && lead.bounceRefundedAt && (
+                              <span
+                                style={{
+                                  fontSize: '10.5px',
+                                  fontWeight: 700,
+                                  padding: '3px 9px',
+                                  borderRadius: '999px',
+                                  background: 'rgba(16, 185, 129, 0.16)',
+                                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                                  color: '#6ee7b7',
+                                }}
+                              >
+                                Refunded{typeof lead.bounceRefundedCents === 'number' ? ` ($${(lead.bounceRefundedCents / 100).toFixed(2)})` : ''}
+                              </span>
                             )}
                             <span
                               style={{

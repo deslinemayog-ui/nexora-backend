@@ -19,7 +19,10 @@ import {
   isSmtpRateLimitError,
   sendMail,
 } from '../../tools/email.service';
-import { hasValidMailDomain, isNoiseOrAggregatorHost } from '../../tools/email-verifier.service';
+import {
+  isNoiseOrAggregatorHost,
+  verifyEmailMailboxReachable,
+} from '../../tools/email-verifier.service';
 import {
   imapMonitorService,
   type SubmissionLookupTarget,
@@ -2030,8 +2033,11 @@ Return ONLY valid JSON:
         continue;
       }
 
-      const mxCheck = await hasValidMailDomain(email);
-      if (!mxCheck.valid) continue;
+      const reachability = await verifyEmailMailboxReachable(email);
+      if (!reachability.reachable) {
+        verifiedContactsStore.blacklistEmail(email, reachability.reason);
+        continue;
+      }
 
       existingEmails.add(email);
       if (dedupeHost) existingDomains.add(dedupeHost);
@@ -2861,6 +2867,9 @@ Return ONLY valid JSON:
     autoRepliedCount: number;
     draftedReplyCount: number;
     optedOutCount: number;
+    bouncedCount: number;
+    refundedCount: number;
+    refundedCents: number;
     imapConnected: boolean;
     imapError?: string;
   }> {
@@ -2910,6 +2919,50 @@ Return ONLY valid JSON:
     let autoRepliedCount = 0;
     let draftedReplyCount = 0;
     let optedOutCount = 0;
+    let bouncedCount = 0;
+    let refundedCount = 0;
+    let refundedCents = 0;
+
+    const refundBouncedLead = async (leadToRefund: BusinessGrowthLead): Promise<void> => {
+      if (
+        leadToRefund.bounceRefundedAt ||
+        !this.repository ||
+        !campaign.userUid ||
+        campaign.userUid === 'guest-user'
+      ) {
+        return;
+      }
+      try {
+        const unitCost = await this.repository.getAgentCostPerSubmissionCents(
+          AgentType.BUSINESS_AGENT,
+        );
+        const creditRes = await this.repository.addWalletCredits(
+          campaign.userUid,
+          unitCost,
+          `bounce-refund:${leadToRefund.receiptId.toUpperCase()}`,
+          campaign.userUid,
+        );
+        leadToRefund.bounceRefundedAt = new Date().toISOString();
+        if (creditRes.credited) {
+          leadToRefund.bounceRefundedCents = unitCost;
+          refundedCount += 1;
+          refundedCents += unitCost;
+        }
+      } catch (err) {
+        logger.warn(
+          { err, campaignId: campaign.id, leadId: leadToRefund.id },
+          'Failed to refund bounced Grow Business lead credits',
+        );
+      }
+    };
+
+    // Retroactively refund any already-bounced leads that were not yet refunded
+    for (const existingLead of leads) {
+      if (existingLead.status === 'BOUNCED' && !existingLead.bounceRefundedAt) {
+        await refundBouncedLead(existingLead);
+        businessGrowthStore.saveLead(existingLead);
+      }
+    }
 
     for (const msg of inboundMessages) {
       if (msg.direction !== 'INBOUND') continue;
@@ -2964,12 +3017,14 @@ Return ONLY valid JSON:
       if (intent === 'BOUNCED') {
         matchedLead.status = 'BOUNCED';
         matchedLead.pendingReplyDraft = undefined;
+        bouncedCount += 1;
         if (matchedLead.contactEmail) {
           verifiedContactsStore.blacklistEmail(
             matchedLead.contactEmail,
             msg.bounceReason || msg.subject || 'Bounced / undeliverable',
           );
         }
+        await refundBouncedLead(matchedLead);
         businessGrowthStore.saveLead(matchedLead);
         continue;
       }
@@ -3053,6 +3108,9 @@ Return ONLY valid JSON:
       autoRepliedCount,
       draftedReplyCount,
       optedOutCount,
+      bouncedCount,
+      refundedCount,
+      refundedCents,
       imapConnected,
       ...(imapError ? { imapError } : {}),
     };

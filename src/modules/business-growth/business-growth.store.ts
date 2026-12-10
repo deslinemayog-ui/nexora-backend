@@ -141,6 +141,8 @@ export interface BusinessGrowthLead {
   };
   lastSentAt?: string;
   nextFollowUpAt?: string;
+  bounceRefundedAt?: string;
+  bounceRefundedCents?: number;
   pendingReplyDraft?: {
     subject: string;
     body: string;

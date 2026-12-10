@@ -6,6 +6,8 @@ import {
   hasValidMailDomain,
   isPreFilterValidEmail,
   mergeEmailCandidates,
+  resetMailboxProbeCacheForTests,
+  verifyEmailMailboxReachable,
   verifyRecipientEmailsWithAI,
   type EmailVerificationTarget,
   type MxResolverFn,
@@ -621,5 +623,45 @@ describe('AI Email Verification Pipeline (Context Extractor, MX Check & AI Gatek
     });
     const matched = verifiedContactsStore.findByOrganizationName('Entelect', 'JOB');
     expect(matched?.email).toBe('careers@entelect.co.za');
+  });
+
+  it('verifies mailbox reachability via MX + SMTP RCPT TO probe and rejects hard 550 user-unknown responses', async () => {
+    clearMxCacheForTest();
+    resetMailboxProbeCacheForTests();
+
+    const okRes = await verifyEmailMailboxReachable('grants@realorg.co.za', {
+      skipCache: true,
+      resolver: async () => [{ exchange: 'mx1.realorg.co.za', priority: 10 }],
+      smtpProbeFn: async () => ({ accepted: true, definitive: true, reason: 'smtp_rcpt_250' }),
+    });
+    expect(okRes.reachable).toBe(true);
+    expect(okRes.definitive).toBe(true);
+    expect(okRes.mxHost).toBe('mx1.realorg.co.za');
+
+    const deadRes = await verifyEmailMailboxReachable('nouser@realorg.co.za', {
+      skipCache: true,
+      resolver: async () => [{ exchange: 'mx1.realorg.co.za', priority: 10 }],
+      smtpProbeFn: async () => ({
+        accepted: false,
+        definitive: true,
+        reason: 'smtp_rcpt_550:550 5.1.1 User unknown',
+      }),
+    });
+    expect(deadRes.reachable).toBe(false);
+    expect(deadRes.definitive).toBe(true);
+    expect(deadRes.reason).toContain('550');
+
+    // Port 25 timeout / firewall fails open when MX is valid
+    const blockedPortRes = await verifyEmailMailboxReachable('team@firewalled.co.za', {
+      skipCache: true,
+      resolver: async () => [{ exchange: 'mx.firewalled.co.za', priority: 10 }],
+      smtpProbeFn: async () => ({
+        accepted: true,
+        definitive: false,
+        reason: 'smtp_probe_timeout',
+      }),
+    });
+    expect(blockedPortRes.reachable).toBe(true);
+    expect(blockedPortRes.definitive).toBe(false);
   });
 });

@@ -1,4 +1,5 @@
 import dns from 'dns/promises';
+import net from 'net';
 import { AgentType } from '../database/types';
 import { logger } from '../utils/logger';
 import { callOpenClawJson } from './cv-ai-matcher.service';
@@ -530,6 +531,201 @@ export async function hasValidMailDomain(
     // Transient timeout / resolver hiccup -> fail-open so temporary DNS slowness doesn't drop all targets
     return { valid: true, reason: `dns_transient_skip:${code || 'unknown'}` };
   }
+}
+
+export interface MailboxReachabilityResult {
+  reachable: boolean;
+  definitive: boolean;
+  reason: string;
+  mxHost?: string;
+}
+
+export type SmtpProbeFn = (
+  mxHost: string,
+  targetEmail: string,
+  timeoutMs: number,
+) => Promise<{ accepted: boolean; definitive: boolean; reason: string }>;
+
+const mailboxProbeCache = new Map<string, MailboxReachabilityResult & { checkedAt: number }>();
+const MAILBOX_PROBE_TTL_MS = 30 * 60 * 1000;
+
+export function resetMailboxProbeCacheForTests(): void {
+  mailboxProbeCache.clear();
+}
+
+async function defaultSmtpRcptProbe(
+  mxHost: string,
+  targetEmail: string,
+  timeoutMs: number,
+): Promise<{ accepted: boolean; definitive: boolean; reason: string }> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: mxHost, port: 25 });
+    let settled = false;
+    let buffer = '';
+    let step: 'GREETING' | 'EHLO' | 'MAIL_FROM' | 'RCPT_TO' | 'DONE' = 'GREETING';
+
+    const finish = (res: { accepted: boolean; definitive: boolean; reason: string }) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.write('QUIT\r\n');
+      } catch {
+        // ignore
+      }
+      socket.destroy();
+      resolve(res);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ accepted: true, definitive: false, reason: 'smtp_probe_timeout' });
+    }, timeoutMs);
+
+    socket.on('error', (err: any) => {
+      clearTimeout(timer);
+      finish({
+        accepted: true,
+        definitive: false,
+        reason: `smtp_probe_unreachable:${String(err?.code || err?.message || 'err')}`,
+      });
+    });
+
+    const handleReply = (code: number, line: string) => {
+      if (step === 'GREETING') {
+        if (code >= 200 && code < 400) {
+          step = 'EHLO';
+          socket.write('EHLO empiredigitals.org\r\n');
+        } else {
+          clearTimeout(timer);
+          finish({ accepted: true, definitive: false, reason: `smtp_greeting_${code}` });
+        }
+      } else if (step === 'EHLO') {
+        if (code >= 200 && code < 400) {
+          step = 'MAIL_FROM';
+          const sender = process.env.SMTP_FROM || 'mrdocs@empiredigitals.org';
+          socket.write(`MAIL FROM:<${sender}>\r\n`);
+        } else {
+          clearTimeout(timer);
+          finish({ accepted: true, definitive: false, reason: `smtp_ehlo_${code}` });
+        }
+      } else if (step === 'MAIL_FROM') {
+        if (code >= 200 && code < 400) {
+          step = 'RCPT_TO';
+          socket.write(`RCPT TO:<${targetEmail}>\r\n`);
+        } else {
+          clearTimeout(timer);
+          finish({ accepted: true, definitive: false, reason: `smtp_mail_from_${code}` });
+        }
+      } else if (step === 'RCPT_TO') {
+        step = 'DONE';
+        clearTimeout(timer);
+        if (code === 250 || code === 251) {
+          finish({ accepted: true, definitive: true, reason: 'smtp_rcpt_250' });
+        } else if (code >= 550 && code <= 559) {
+          finish({
+            accepted: false,
+            definitive: true,
+            reason: `smtp_rcpt_${code}:${line.slice(0, 80)}`,
+          });
+        } else {
+          finish({ accepted: true, definitive: false, reason: `smtp_rcpt_soft_${code}` });
+        }
+      }
+    };
+
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        const m = /^(\d{3})([\s-])(.*)$/.exec(line);
+        if (!m) continue;
+        // Wait for final line of multi-line SMTP response (space separator, not '-')
+        if (m[2] === ' ') {
+          handleReply(Number(m[1]), line);
+        }
+      }
+    });
+  });
+}
+
+/**
+ * Verifies that an email address has valid MX records and (when reachable over port 25)
+ * performs a read-only SMTP RCPT TO probe without sending any message.
+ * Hard-rejects on missing/invalid MX or explicit 550-559 user-unknown SMTP rejections.
+ */
+export async function verifyEmailMailboxReachable(
+  email: string,
+  options?: {
+    resolver?: MxResolverFn;
+    smtpProbeFn?: SmtpProbeFn;
+    timeoutMs?: number;
+    skipCache?: boolean;
+  },
+): Promise<MailboxReachabilityResult> {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean || !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(clean)) {
+    return { reachable: false, definitive: true, reason: 'invalid_email_syntax' };
+  }
+
+  const now = Date.now();
+  if (!options?.skipCache) {
+    const cached = mailboxProbeCache.get(clean);
+    if (cached && now - cached.checkedAt < MAILBOX_PROBE_TTL_MS) {
+      return {
+        reachable: cached.reachable,
+        definitive: cached.definitive,
+        reason: cached.reason,
+        mxHost: cached.mxHost,
+      };
+    }
+  }
+
+  const mxCheck = await hasValidMailDomain(clean, {
+    resolver: options?.resolver,
+    timeoutMs: options?.timeoutMs,
+    skipCache: options?.skipCache,
+  });
+  if (!mxCheck.valid) {
+    const res: MailboxReachabilityResult = {
+      reachable: false,
+      definitive: true,
+      reason: mxCheck.reason,
+    };
+    if (!options?.skipCache) mailboxProbeCache.set(clean, { ...res, checkedAt: now });
+    return res;
+  }
+
+  if (
+    !options?.smtpProbeFn &&
+    (process.env.NODE_ENV === 'test' || process.env.VITEST)
+  ) {
+    return { reachable: true, definitive: false, reason: 'test_mode_skip' };
+  }
+
+  const mxHost = mxCheck.reason.startsWith('mx_ok:')
+    ? mxCheck.reason.slice('mx_ok:'.length).trim()
+    : '';
+  if (!mxHost) {
+    return { reachable: true, definitive: false, reason: mxCheck.reason };
+  }
+
+  const probe = options?.smtpProbeFn ?? defaultSmtpRcptProbe;
+  const probeRes = await probe(mxHost, clean, options?.timeoutMs ?? 3500).catch(() => ({
+    accepted: true,
+    definitive: false,
+    reason: 'smtp_probe_error',
+  }));
+
+  const finalRes: MailboxReachabilityResult = {
+    reachable: probeRes.accepted,
+    definitive: probeRes.definitive,
+    reason: probeRes.reason,
+    mxHost,
+  };
+  if (!options?.skipCache && probeRes.definitive) {
+    mailboxProbeCache.set(clean, { ...finalRes, checkedAt: now });
+  }
+  return finalRes;
 }
 
 function extractRootDomain(hostOrUrlOrEmail: string): string {
