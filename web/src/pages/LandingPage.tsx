@@ -188,9 +188,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               flexWrap: 'wrap',
             }}
           >
-            <a href="#ai-interviews" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
-              AI Interviews
-            </a>
             <a href="#platform" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
               Platform
             </a>
@@ -205,7 +202,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               onClick={(e) => linkClick(e, '/projects')}
               style={{ color: '#6ee7b7', textDecoration: 'none', fontWeight: 700 }}
             >
-              Projects &amp; AI Pitch
+              Projects
             </a>
             <a
               href="/vacancies"
@@ -214,48 +211,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             >
               Vacancies
             </a>
-            <a href="#how-it-works" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
-              How It Works
-            </a>
             <a href="#faq" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
               FAQ
-            </a>
-            <a
-              href="/app?agent=GROW_BUSINESS"
-              onClick={(e) => linkClick(e, '/app?agent=GROW_BUSINESS')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                color: '#6ee7b7',
-                textDecoration: 'none',
-                padding: '7px 14px',
-                borderRadius: '999px',
-                background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(14, 165, 233, 0.14))',
-                border: '1px solid rgba(52, 211, 153, 0.42)',
-                fontWeight: 700,
-              }}
-            >
-              <Rocket className="w-3.5 h-3.5 text-emerald-300" />
-              <span>Grow Business</span>
-            </a>
-            <a
-              href="/app?agent=MEETING_AGENT"
-              onClick={(e) => linkClick(e, '/app?agent=MEETING_AGENT')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                color: '#c4b5fd',
-                textDecoration: 'none',
-                padding: '7px 14px',
-                borderRadius: '999px',
-                background: 'rgba(139, 92, 246, 0.14)',
-                border: '1px solid rgba(139, 92, 246, 0.36)',
-              }}
-            >
-              <Video className="w-3.5 h-3.5" />
-              <span>Get an AI Agent</span>
             </a>
             <a
               href="/company/dashboard"
@@ -368,7 +325,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               <strong style={{ color: '#e2e8f0' }}>Live AI Video Interviews</strong>.
             </p>
 
-            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: '28px' }}>
+            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: '20px' }}>
               <a
                 href="/app"
                 onClick={(e) => linkClick(e, '/app')}
@@ -387,68 +344,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 }}
               >
                 <Sparkles className="w-4 h-4" />
-                <span>Candidate App ($5.00 Free Credit)</span>
+                <span>Start Free ($5.00 Credit)</span>
                 <ArrowRight className="w-4 h-4" />
-              </a>
-              <a
-                href="/company/register"
-                onClick={(e) => linkClick(e, '/company/register')}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '13px 22px',
-                  borderRadius: '12px',
-                  background: 'rgba(255, 255, 255, 0.05)',
-                  border: '1px solid rgba(255, 255, 255, 0.14)',
-                  color: '#e2e8f0',
-                  textDecoration: 'none',
-                  fontWeight: 700,
-                  fontSize: '14px',
-                }}
-              >
-                <Building2 className="w-4 h-4 text-emerald-400" />
-                <span>Register Company / Agency</span>
-              </a>
-              <a
-                href="/app?agent=GROW_BUSINESS"
-                onClick={(e) => linkClick(e, '/app?agent=GROW_BUSINESS')}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '13px 22px',
-                  borderRadius: '12px',
-                  background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.22) 0%, rgba(14, 165, 233, 0.22) 100%)',
-                  border: '1px solid rgba(56, 189, 248, 0.45)',
-                  color: '#e0f2fe',
-                  textDecoration: 'none',
-                  fontWeight: 700,
-                  fontSize: '14px',
-                }}
-              >
-                <Rocket className="w-4 h-4 text-sky-300" />
-                <span>Grow My Business (AI Leads)</span>
-              </a>
-              <a
-                href="/app?agent=MEETING_AGENT"
-                onClick={(e) => linkClick(e, '/app?agent=MEETING_AGENT')}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '13px 22px',
-                  borderRadius: '12px',
-                  background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.22) 0%, rgba(99, 102, 241, 0.22) 100%)',
-                  border: '1px solid rgba(167, 139, 250, 0.42)',
-                  color: '#ede9fe',
-                  textDecoration: 'none',
-                  fontWeight: 700,
-                  fontSize: '14px',
-                }}
-              >
-                <Video className="w-4 h-4 text-violet-300" />
-                <span>Get an AI Agent ({fmtHourly(livePricing.hireAgentHourlyRateUsd)})</span>
               </a>
               <a
                 href={NEXORA_WHATSAPP_WA_ME}
@@ -471,6 +368,140 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 <MessageCircle className="w-4 h-4" />
                 <span>Chat on WhatsApp</span>
               </a>
+            </div>
+
+            {/* Organized Quick Action Cards */}
+            <div style={{ marginBottom: '24px' }}>
+              <div
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.9px',
+                  color: '#64748b',
+                  marginBottom: '10px',
+                }}
+              >
+                Quick Actions — Choose Your Workspace
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                  gap: '10px',
+                }}
+              >
+                {[
+                  {
+                    href: '/app',
+                    title: 'Candidate App',
+                    desc: 'Auto-apply to jobs, scholarships & visas',
+                    badge: '$5.00 Free',
+                    icon: Sparkles,
+                    accent: '#10b981',
+                    bg: 'rgba(16, 185, 129, 0.1)',
+                    border: 'rgba(16, 185, 129, 0.3)',
+                  },
+                  {
+                    href: '/app?agent=GROW_BUSINESS',
+                    title: 'Grow My Business',
+                    desc: 'AI B2B leads, emails & contact forms',
+                    badge: 'AI Sales',
+                    icon: Rocket,
+                    accent: '#38bdf8',
+                    bg: 'rgba(14, 165, 233, 0.1)',
+                    border: 'rgba(56, 189, 248, 0.32)',
+                  },
+                  {
+                    href: '/app?agent=MEETING_AGENT',
+                    title: 'Get an AI Agent',
+                    desc: 'Live AI Twin for Meet, Zoom & Teams',
+                    badge: fmtHourly(livePricing.hireAgentHourlyRateUsd),
+                    icon: Video,
+                    accent: '#a78bfa',
+                    bg: 'rgba(139, 92, 246, 0.1)',
+                    border: 'rgba(167, 139, 250, 0.32)',
+                  },
+                  {
+                    href: '/company/register',
+                    title: 'Company / Agency',
+                    desc: 'Post jobs & run AI video interviews',
+                    badge: 'Employers',
+                    icon: Building2,
+                    accent: '#34d399',
+                    bg: 'rgba(255, 255, 255, 0.04)',
+                    border: 'rgba(255, 255, 255, 0.12)',
+                  },
+                  {
+                    href: '/vacancies',
+                    title: 'Public Vacancies',
+                    desc: 'Browse open roles & 1-click apply',
+                    badge: 'Live Jobs',
+                    icon: Briefcase,
+                    accent: '#7dd3fc',
+                    bg: 'rgba(255, 255, 255, 0.04)',
+                    border: 'rgba(255, 255, 255, 0.12)',
+                  },
+                  {
+                    href: '/projects',
+                    title: 'Projects & AI Pitch',
+                    desc: 'Explore ventures & live AI pitch rooms',
+                    badge: 'Founders',
+                    icon: TrendingUp,
+                    accent: '#fbbf24',
+                    bg: 'rgba(255, 255, 255, 0.04)',
+                    border: 'rgba(255, 255, 255, 0.12)',
+                  },
+                ].map((card) => {
+                  const Icon = card.icon;
+                  return (
+                    <a
+                      key={card.href}
+                      href={card.href}
+                      onClick={(e) => linkClick(e, card.href)}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        padding: '12px 13px',
+                        borderRadius: '12px',
+                        background: card.bg,
+                        border: `1px solid ${card.border}`,
+                        textDecoration: 'none',
+                        transition: 'transform 0.15s ease, border-color 0.15s ease',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                        <Icon className="w-4 h-4" style={{ color: card.accent, flexShrink: 0 }} />
+                        <span
+                          style={{
+                            fontSize: '10px',
+                            fontWeight: 700,
+                            color: card.accent,
+                            background: 'rgba(15, 23, 42, 0.65)',
+                            padding: '2px 7px',
+                            borderRadius: '999px',
+                            border: `1px solid ${card.border}`,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {card.badge}
+                        </span>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                          <span>{card.title}</span>
+                          <ArrowRight className="w-3.5 h-3.5" style={{ color: card.accent, opacity: 0.85 }} />
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '3px', lineHeight: 1.4 }}>
+                          {card.desc}
+                        </div>
+                      </div>
+                    </a>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Key Metrics Strip */}
