@@ -97,12 +97,16 @@ export function parseCandidateContextFromMessages(
 ): CandidateCvContextInput {
   const clean = messagesText || '';
 
+  const myNameIsMatch = [...clean.matchAll(/\bmy\s+name\s+is\s+([A-Z][a-zA-Z'-]+(?:\s+(?!and\b|a\b|from\b|in\b)[A-Za-z'-]+){0,2})/gi)].pop();
   const nameMatch =
+    myNameIsMatch ||
     clean.match(/^([A-Z][A-Za-z\s.'-]{2,45})\s+wants\s+help\s+applying\s+for\s+a\s+job/im) ||
     clean.match(/(?:Candidate|Full|Applicant)\s*Name\s*[:=-]\s*([^\n|]+)/i);
   const jobParenMatch = clean.match(/applying\s+for\s+a\s+job\s*\(\s*([^)]+?)\s+in\s+([^)]+)\)/i);
+  const rolePhraseMatch = [...clean.matchAll(/\blooking\s+for\s+(?:a\s+|an\s+)?(?:(?:senior|junior|mid-level|lead|principal)\s+)?(?:role|position)\s+as\s+(?:a\s+|an\s+)?([A-Za-z0-9/+\s-]{3,65}?)(?:\s+(?:using|with|in|at|earning|and\s+I)\b|[.,\n]|$)/gi)].pop();
   const roleMatch =
     jobParenMatch?.[1] ||
+    rolePhraseMatch?.[1] ||
     clean.match(/(?:Target\s+(?:Job\s+)?Role|Profession|Job\s+Title)\s*[:=-]\s*([^\n|]+)/i)?.[1];
   const locMatch =
     jobParenMatch?.[2] ||
@@ -113,7 +117,9 @@ export function parseCandidateContextFromMessages(
   const phoneMatch =
     clean.match(/Phone\s*[:=]?\s*(\+?[\d\s\-()]{7,18}\d)/i) ||
     clean.match(/(\+\d{1,3}[\s-]?\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4})/);
-  const portfolioMatch = clean.match(/(?:Portfolio|LinkedIn|GitHub)[^:\n]*:\s*(https?:\/\/[^\s)\]]+)/i);
+  const portfolioMatch =
+    clean.match(/(?:Portfolio|LinkedIn|GitHub)[^:\n]*:\s*((?:https?:\/\/|www\.)[^\s)\],]+)/i) ||
+    clean.match(/\b((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+\.(?:digital|dev|io|tech|ai|co\.za|com)\b(?:\/[^\s)\],]*)?)/i);
 
   const notesMatch = clean.match(
     /(?:Candidate\s+Background[^:\n]*|Additional\s+Notes[^:\n]*|Work\s+Experience[^:\n]*)\s*:\s*([\s\S]+)/i,
@@ -386,7 +392,11 @@ CANDIDATE PROFILE:
 - Phone: ${ctx.phone || ''}
 - Portfolio / LinkedIn: ${ctx.portfolioUrl || ''}
 ${ctx.uploadedCvText ? `\nEXISTING CV CONTENT:\n${ctx.uploadedCvText.slice(0, 5000)}` : ''}
-\nBACKGROUND & NOTES:\n${ctx.notes || 'Not provided'}
+\nBACKGROUND, PROJECTS & USER EDIT INSTRUCTIONS (MUST INCLUDE ALL REQUESTED PROJECTS, NAME, AND DEPTH):\n${ctx.notes || 'Not provided'}
+
+CRITICAL RULES:
+- Include EVERY project, technology, and edit the user explicitly asked to add or include in BACKGROUND & NOTES (even if it wasn't in the older CV).
+- If the user asked for a 2-page or comprehensive CV, provide rich 4-5 bullet highlights per role and up to 4 detailed project entries so the CV spans a full, well-paced 2 pages.
 
 Return STRICT JSON ONLY:
 {

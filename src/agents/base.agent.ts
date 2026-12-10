@@ -770,20 +770,41 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
       }
 
       // ==================================================================================
-      // JOB_AGENT Dedicated Autonomous Executive CV Synthesis Workflow
+      // JOB_AGENT Dedicated Autonomous Executive CV Synthesis & Regeneration Workflow
       // ==================================================================================
+      const cvEditOrRegenIntentRe =
+        /\b(?:regenerate|re-generate|recreate|rebuild|redesign|revamp|overhaul|rewrite|update|edit|change|modify|fix|polish|improve|expand|lengthen|redo|re-do|didn'?t\s+add|forgot\s+to\s+add|missed|missing|include|should\s+include|add\s+(?:the|my|this|that|it|more|projects?)|my\s+name\s+is|2\s*-?\s*page|two\s*-?\s*page|montserrat|font\s+is|looks\s+weak)\b/i;
+      const recentUserTurns = (context.conversationContext || [])
+        .filter((m) => m.role === 'user')
+        .slice(-4);
+      const recentUserRequestedCvEdit = recentUserTurns.some(
+        (m) =>
+          /\[(?:REDESIGN_WITH_AI|DRAFT_CV)\]/i.test(m.content) ||
+          cvEditOrRegenIntentRe.test(m.content),
+      );
+
       if (this.agentType === AgentType.JOB_AGENT && env.NODE_ENV !== 'test') {
         const msgLower = context.userMessage.toLowerCase();
         const wantsInterviewFirst = /\[interview_first\]|interview me\b/i.test(msgLower);
         const wantsCvDraft =
           msgLower.includes('[draft_cv]') ||
-          /\b(?:draft|create|generate|write|build|compile)\b[^\n]{0,40}\b(?:my\s+)?(?:cv|resume)\b/i.test(
+          msgLower.includes('[redesign_with_ai]') ||
+          /\b(?:draft|create|generate|write|build|compile|redesign|regenerate)\b[^\n]{0,40}\b(?:my\s+)?(?:cv|resume)\b/i.test(
             msgLower,
           );
+        const isExplicitEditOrRegen =
+          cvEditOrRegenIntentRe.test(context.userMessage || '') ||
+          (recentUserRequestedCvEdit && !/^(?:yes|ok|okay|approve|submit|apply|cancel|menu)\b/i.test(msgLower.trim()));
         const doNotDraft = msgLower.includes('[do_not_draft_new_document]');
         const hasSubstantialBackground = (context.userMessage || '').trim().length >= 160;
 
-        if (!wantsInterviewFirst && !doNotDraft && wantsCvDraft && hasSubstantialBackground) {
+        if (
+          !wantsInterviewFirst &&
+          !doNotDraft &&
+          (isExplicitEditOrRegen ||
+            msgLower.includes('[redesign_with_ai]') ||
+            (wantsCvDraft && hasSubstantialBackground))
+        ) {
           try {
             const resolvedUidJob =
               autonomousWorkerService.getSessionUserUid(context.customerId) || context.customerId;
@@ -796,6 +817,36 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
               email: context.profile.email || undefined,
               location: context.profile.targetCountries[0] || undefined,
             });
+            const existingCvForJob = platformStore
+              .getState()
+              .supportingDocuments.find(
+                (d) =>
+                  (d.userUid === resolvedUidJob || d.userUid === context.customerId) &&
+                  d.docType === 'CV',
+              );
+            if (existingCvForJob?.storedFileName) {
+              try {
+                const cvPath = path.resolve(
+                  process.cwd(),
+                  'node_modules',
+                  '.cache',
+                  'nexora-documents',
+                  existingCvForJob.storedFileName,
+                );
+                const buf = await fs.readFile(cvPath);
+                if (existingCvForJob.mimeType.includes('pdf') || existingCvForJob.fileName.toLowerCase().endsWith('.pdf')) {
+                  const parsed = await pdfParse(buf);
+                  if (parsed?.text?.trim()) {
+                    candCtx.uploadedCvText = parsed.text.trim().slice(0, 6000);
+                  }
+                } else {
+                  const txt = buf.toString('utf8').trim();
+                  if (txt) candCtx.uploadedCvText = txt.slice(0, 6000);
+                }
+              } catch {
+                // non-fatal if cached file is missing
+              }
+            }
             const cvPdf = await buildRecruitmentCvPackage({
               customerId: context.customerId,
               userUid: resolvedUidJob,
@@ -806,9 +857,9 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
               runId: `job-cv-${Date.now()}`,
               sessionKey: context.sessionKey,
               responseText: [
-                `I have created your ATS-optimized **Executive CV PDF** (**${cvPdf.fileName}**) for **${candCtx.candidateName}** (${candCtx.targetRole}).`,
+                `I have created your updated ATS-optimized **Executive CV PDF** (**${cvPdf.fileName}**) for **${candCtx.candidateName}** (${candCtx.targetRole}).`,
                 '',
-                `It is saved to your **Supporting Documents (Employment)** vault. Open and review the PDF below — let me know if you want any changes, or click **Approve & Submit Applications** to autonomously match and apply to verified hiring companies.`,
+                `It is saved to your **Supporting Documents (Employment)** vault. Open and review the PDF below — let me know if you want any changes, or click **Approve & Submit** to autonomously match and apply to verified hiring companies.`,
               ].join('\n'),
               tokensUsed: 0,
               toolCallsCount: 1,
@@ -995,9 +1046,11 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         /\[(?:REDESIGN_WITH_AI|DRAFT_CV|DRAFT_RELOCATION_DOSSIER|DRAFT_SOP|DRAFT_ACADEMIC_CV|DRAFT_PITCH_DECK|DRAFT_BUSINESS_PLAN|UPDATE_INVESTOR_DOCUMENTS)\]/i.test(
           context.userMessage || '',
         ) ||
-        /\b(?:create|draft|rewrite|redesign|rebuild|revamp|upgrade|overhaul|polish|tailor|generate|make)\s+(?:a\s+|me\s+a\s+|my\s+)?(?:new\s+|redesigned\s+|upgraded\s+|tailored\s+|modern\s+)?(?:cv|resume|pitch\s+deck|business\s+plan|motivation\s+letter|statement\s+of\s+purpose|sop|relocation\s+dossier|dossier|document|pdf)\b/i.test(
+        /\b(?:create|draft|rewrite|redesign|rebuild|revamp|upgrade|overhaul|polish|tailor|generate|make|regenerate|re-generate|recreate|update|edit|change|modify|fix|expand|improve|redo)\s+(?:a\s+|me\s+a\s+|my\s+|the\s+)?(?:new\s+|redesigned\s+|upgraded\s+|tailored\s+|modern\s+|updated\s+)?(?:cv|resume|pitch\s+deck|business\s+plan|motivation\s+letter|statement\s+of\s+purpose|sop|relocation\s+dossier|dossier|document|pdf)\b/i.test(
           context.userMessage,
-        );
+        ) ||
+        cvEditOrRegenIntentRe.test(context.userMessage || '') ||
+        recentUserRequestedCvEdit;
 
       const justUploadedDocumentInThisTurn = /\[attached\s+(?:cv|pdf|document|passport|image)/i.test(
         context.userMessage || '',

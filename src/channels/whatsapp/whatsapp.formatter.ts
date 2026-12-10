@@ -280,7 +280,7 @@ export function formatForWhatsApp(rawMarkdown: string): string {
 
   // Replace web-only phrasing inside agent responses cleanly
   text = text.replace(
-    /\bclick\s+\*?Approve\s*(?:&|and)\s*Submit\*?/gi,
+    /\bclick\s+\*{0,2}Approve\s*(?:&|and)\s*Submit(?:\s+Applications)?\*{0,2}/gi,
     'tap *Apply / Submit* below',
   );
 

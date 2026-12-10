@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'fs/promises';
 import pdfParse from 'pdf-parse';
 import { documentGeneratorService } from '../src/tools/document-generator.service';
+import { parseCandidateContextFromMessages } from '../src/tools/scholarship-and-cv-documents.service';
 
 const JAMES_PHIRI_CV_MARKDOWN = `# 📄 CURRICULUM VITAE — James Phiri
 
@@ -70,4 +71,14 @@ describe('End-to-End CV PDF Generation', () => {
     // Clean up test artifact
     await fs.unlink(result.filePath).catch(() => {});
   }, 30000);
+
+  it('extracts candidate name correction, target role, and portfolio URL from conversational CV edit replies', () => {
+    const ctx = parseCandidateContextFromMessages(
+      `Please include Nexora AI and MrDocs. My portfolio is www.empirelabs.digital.\nmy name is Lameck Ndhlovu and I am a software dev.\nI'm looking for a senior role as a full stack developer or mobile developer using react native, nodeJS.`,
+      { candidateName: 'Micky' },
+    );
+    expect(ctx.candidateName).toBe('Lameck Ndhlovu');
+    expect(ctx.targetRole.toLowerCase()).toContain('full stack developer');
+    expect(ctx.portfolioUrl).toBe('www.empirelabs.digital');
+  });
 });
