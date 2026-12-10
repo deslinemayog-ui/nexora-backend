@@ -1,6 +1,7 @@
 import { AgentType } from '../../database/types';
 import type { NexoraRepository } from '../../database/repository';
 import { platformStore } from '../../modules/platform/platform.store';
+import { businessGrowthStore } from '../../modules/business-growth/business-growth.store';
 import { hireAgentService } from '../../modules/hire-agent/hire-agent.service';
 import { autopilotService, type AutopilotAgentType } from '../../tools/autopilot.service';
 import { evaluateInvestorConflictsAndPolymorph } from '../../tools/investor-conflict-shield.service';
@@ -103,10 +104,17 @@ interface ActiveRedesignBriefSession {
   updatedAtMs: number;
 }
 
+interface ActiveSubmissionCountSession {
+  kind: 'SUBMISSION_COUNT';
+  agentType: AgentType;
+  updatedAtMs: number;
+}
+
 type ActiveWhatsAppSession =
   | ActiveInvestorChallengeSession
   | ActiveMeetingWizardSession
-  | ActiveRedesignBriefSession;
+  | ActiveRedesignBriefSession
+  | ActiveSubmissionCountSession;
 
 const SESSION_TTL_MS = 45 * 60 * 1000;
 const WORKSPACE_CONTEXT_TTL_MS = 90 * 60 * 1000;
@@ -341,8 +349,8 @@ export class WhatsAppConciergeService {
         : `Instant · Tap Account & Sync to link Web`;
 
     const introLine = nativeGreeting
-      ? `${nativeGreeting} Nexora AI builds your documents and applies autonomously across jobs, visas, investors, scholarships, and live AI video meetings.`
-      : 'Nexora AI builds your documents and applies autonomously across jobs, visas, investors, scholarships, and live AI video meetings.';
+      ? `${nativeGreeting} Nexora AI builds your documents and works autonomously across jobs, visas, business growth, scholarships, and live AI video meetings.`
+      : 'Nexora AI builds your documents and works autonomously across jobs, visas, business growth, scholarships, and live AI video meetings.';
 
     const body = waCardSections([
       waCallout(introLine),
@@ -365,11 +373,31 @@ export class WhatsAppConciergeService {
         {
           title: 'AI Agents',
           rows: [
-            { id: 'NAV_AGENT_JOB', title: 'AI Job Agent' },
-            { id: 'NAV_AGENT_VISA', title: 'Visa & Relocation Agent' },
-            { id: 'NAV_AGENT_INVESTOR', title: 'Investor & Pitch Studio' },
-            { id: 'NAV_AGENT_EDU', title: 'Scholarship Agent' },
-            { id: 'NAV_AGENT_MEETING', title: 'AI Video Meeting Agent' },
+            {
+              id: 'NAV_AGENT_JOB',
+              title: 'AI Job Agent',
+              description: 'Match your CV & apply to verified jobs ($0.25/sub)',
+            },
+            {
+              id: 'NAV_AGENT_VISA',
+              title: 'Visa & Relocation Agent',
+              description: 'Build visa dossier & apply to sponsors ($2.00/sub)',
+            },
+            {
+              id: 'NAV_AGENT_GROW',
+              title: 'Grow My Business',
+              description: 'Find B2B leads, send emails & fill forms ($0.25/lead)',
+            },
+            {
+              id: 'NAV_AGENT_EDU',
+              title: 'Scholarship Agent',
+              description: 'SOPs, academic CVs & scholarship apps ($1.00/sub)',
+            },
+            {
+              id: 'NAV_AGENT_MEETING',
+              title: 'AI Video Meeting Agent',
+              description: `Send an AI Twin to Meet, Zoom & Teams ($${hourlyRate}/hr)`,
+            },
           ],
         },
         {
@@ -383,6 +411,7 @@ export class WhatsAppConciergeService {
                   : 'My CVs & Documents',
                 24,
               ),
+              description: 'View, reuse, or AI-redesign your saved PDFs',
             },
             {
               id: 'NAV_TASKS',
@@ -392,14 +421,17 @@ export class WhatsAppConciergeService {
                   : 'My Tasks & History',
                 24,
               ),
+              description: 'Track submissions, replies & past AI runs',
             },
             {
               id: 'NAV_WALLET',
               title: shortLabel(`Wallet ($${wallet.balanceDollars})`, 24),
+              description: 'Check credit balance or top up via Paystack',
             },
             {
               id: 'NAV_WORKSPACE_MORE',
               title: 'Autopilot & Account',
+              description: 'Morning job autopilot & Web account sync',
             },
           ],
         },
@@ -492,7 +524,7 @@ export class WhatsAppConciergeService {
         footer: 'Reply directly to request any edits',
         buttons: [
           { id: 'INV_CHALLENGE', title: 'Investor Challenge' },
-          { id: `SUBMIT_PICK:${routedAgent}`, title: 'Select Submissions' },
+          { id: `SUBMIT_PICK:${routedAgent}`, title: 'Apply / Submit' },
           { id: 'NAV_MENU', title: 'Main Menu' },
         ],
       };
@@ -504,12 +536,12 @@ export class WhatsAppConciergeService {
       body: waCardSections([
         `Your generated PDF is attached above.`,
         waCallout(
-          'Tap Select Submissions to pick how many targets to apply to, Redesign (AI) for upgrades, or reply with edits.',
+          'Tap Apply / Submit to type how many targets to apply to, Redesign (AI) for upgrades, or reply with edits.',
         ),
       ]),
-      footer: 'Or reply APPROVE <number> anytime',
+      footer: 'Or reply with a number (e.g. APPROVE 5)',
       buttons: [
-        { id: `SUBMIT_PICK:${routedAgent}`, title: 'Select Submissions' },
+        { id: `SUBMIT_PICK:${routedAgent}`, title: 'Apply / Submit' },
         { id: `AI_REDESIGN:${routedAgent}`, title: 'Redesign (AI)' },
         { id: 'NAV_MENU', title: 'Main Menu' },
       ],
@@ -883,8 +915,37 @@ export class WhatsAppConciergeService {
       return this.handleAutopilotCommand(identity, (autopilotMatch[1] || '').trim().toLowerCase());
     }
 
-    // 6. Active Interactive Sessions (Redesign Brief / Investor Challenge / Meeting Wizard)
+    // 6. Active Interactive Sessions (Submission Count / Redesign Brief / Investor Challenge / Meeting Wizard)
     const activeSession = this.getSession(phone);
+    if (activeSession?.kind === 'SUBMISSION_COUNT' && !hasMedia) {
+      const typedMatch = text.match(
+        /^(?:(?:approve|approved|submit|apply|proceed)\s+)?(\d{1,4})$/i,
+      );
+      if (!typedMatch?.[1] || Number(typedMatch[1]) < 1) {
+        return interactiveResult(
+          {
+            kind: 'buttons',
+            header: 'Enter a Valid Number',
+            body: waCardSections([
+              `Please type a whole number (1 or more) for how many submissions to run, or tap Cancel / Main Menu.`,
+            ]),
+            buttons: [
+              { id: 'NAV_TOPUP', title: 'Top Up Credits' },
+              { id: 'NAV_MENU', title: 'Main Menu' },
+            ],
+          },
+          activeSession.agentType,
+        );
+      }
+      const typedCount = Number(typedMatch[1]);
+      return this.handleSubmissionCountPick(
+        identity,
+        customerId,
+        activeSession.agentType,
+        typedCount,
+        repository,
+      );
+    }
     if (activeSession?.kind === 'REDESIGN_BRIEF') {
       return this.executeAiRedesign(activeSession, identity, text);
     }
@@ -939,15 +1000,15 @@ export class WhatsAppConciergeService {
     if (!hasMedia && text === '2') {
       return this.selectSpecialistAgent(identity, customerId, AgentType.VISA_AGENT, repository);
     }
-    if (!hasMedia && text === '3') {
-      return this.selectSpecialistAgent(identity, customerId, AgentType.INVESTOR_AGENT, repository);
+    if (!hasMedia && /^(?:3|grow\s+(?:my\s+)?business|business\s+growth|b2b\s+leads?)$/i.test(text)) {
+      return this.showGrowBusinessWhatsAppCard(identity, customerId, repository);
     }
     if (!hasMedia && text === '4') {
       return this.selectSpecialistAgent(identity, customerId, AgentType.EDUCATION_AGENT, repository);
     }
 
-    // 11. Submission Count Selector trigger (`SUBMIT`, `SELECT SUBMISSIONS`, `APPROVE 5`, `APPLY 10`)
-    if (!hasMedia && /^(?:select\s+submissions?|submit\s+count|how\s+many\s+submissions?)$/i.test(text)) {
+    // 11. Submission Count Prompt (`SUBMIT`, `SELECT SUBMISSIONS`, `APPROVE 5`, `APPLY 10`)
+    if (!hasMedia && /^(?:select\s+submissions?|apply\s*\/?\s*submit|submit\s+count|how\s+many\s+submissions?)$/i.test(text)) {
       const activeAg =
         this.pinnedAgentByPhone.get(phone) ||
         mapStringToAgentType(identity.preferredAgent) ||
@@ -955,9 +1016,9 @@ export class WhatsAppConciergeService {
       return this.buildSubmissionCountPicker(identity, customerId, activeAg, repository);
     }
 
-    const approveCountMatch = text.match(/^(?:approve|approved|submit|apply|proceed)\s+(\d{1,2})$/i);
+    const approveCountMatch = text.match(/^(?:approve|approved|submit|apply|proceed)\s+(\d{1,4})$/i);
     if (!hasMedia && approveCountMatch?.[1]) {
-      const count = Math.max(1, Math.min(50, Number(approveCountMatch[1])));
+      const count = Math.max(1, Number(approveCountMatch[1]));
       const activeAg =
         this.pinnedAgentByPhone.get(phone) ||
         (identity.preferredAgent as AgentType | undefined) ||
@@ -991,9 +1052,13 @@ export class WhatsAppConciergeService {
       this.activeSessions.delete(phone);
       return this.selectSpecialistAgent(identity, customerId, AgentType.VISA_AGENT, repository);
     }
+    if (actionId === 'NAV_AGENT_GROW') {
+      this.activeSessions.delete(phone);
+      return this.showGrowBusinessWhatsAppCard(identity, customerId, repository);
+    }
     if (actionId === 'NAV_AGENT_INVESTOR') {
       this.activeSessions.delete(phone);
-      return this.selectSpecialistAgent(identity, customerId, AgentType.INVESTOR_AGENT, repository);
+      return this.showGrowBusinessWhatsAppCard(identity, customerId, repository);
     }
     if (actionId === 'NAV_AGENT_EDU') {
       this.activeSessions.delete(phone);
@@ -1373,36 +1438,39 @@ export class WhatsAppConciergeService {
 
     const safeUnit = Math.max(1, unitCostCents || 100);
     const unitUsd = (safeUnit / 100).toFixed(2);
-    const maxAffordable = Math.min(100, Math.floor(wallet.balanceCents / safeUnit));
+    const maxAffordable = Math.floor(wallet.balanceCents / safeUnit);
 
-    const presets = [1, 3, 5, 10, 25];
-    const rows: WhatsAppListRow[] = [
-      ...presets.map((n) => {
-        const totalUsd = ((n * safeUnit) / 100).toFixed(2);
-        return {
-          id: `APPROVE_SUBMIT:${agentType}:${n}`,
-          title: shortLabel(`${n} ${n === 1 ? 'Submission' : 'Submissions'} ($${totalUsd})`, 24),
-        };
-      }),
-      { id: 'NAV_TOPUP', title: 'Top Up Wallet' },
-    ];
+    this.activeSessions.set(identity.phoneDigits, {
+      kind: 'SUBMISSION_COUNT',
+      agentType,
+      updatedAtMs: Date.now(),
+    });
 
     return interactiveResult(
       {
-        kind: 'list',
-        header: 'Select Submissions',
+        kind: 'buttons',
+        header: 'Enter Submission Count',
         body: waCardSections([
           waBorderedRows([
             ['Agency', agentLabel(agentType)],
             ['Targets', agentTargetNoun(agentType)],
             ['Unit Rate', `\`$${unitUsd} / submission\``],
-            ['Wallet', `\`$${wallet.balanceDollars}\`  ·  Up to \`${maxAffordable}\` affordable`],
+            ['Wallet Balance', `\`$${wallet.balanceDollars}\``],
+            ['Max Affordable', `\`${maxAffordable} submission(s)\``],
           ]),
-          `_Pick how many targets to apply to below, or reply APPROVE <number> for a custom count._`,
+          maxAffordable >= 1
+            ? waCallout(
+                `Type and send the number of submissions you want (between 1 and ${maxAffordable}), e.g. *${Math.min(5, maxAffordable)}*.`,
+              )
+            : waCallout(
+                `Your balance ($${wallet.balanceDollars}) is below the $${unitUsd} minimum for 1 submission. Please top up first.`,
+              ),
         ]),
-        footer: 'Charged only for verified submissions',
-        buttonLabel: 'Select Count',
-        sections: [{ title: 'Submission Quantity', rows }],
+        footer: 'Numbers above your balance will be rejected',
+        buttons: [
+          { id: 'NAV_TOPUP', title: 'Top Up Credits' },
+          { id: 'NAV_MENU', title: 'Main Menu' },
+        ],
       },
       agentType,
     );
@@ -1428,31 +1496,40 @@ export class WhatsAppConciergeService {
 
     if (safeUnit > 0 && wallet.balanceCents < neededCents) {
       const neededUsd = (neededCents / 100).toFixed(2);
-      const buttons = [
-        { id: 'NAV_TOPUP', title: 'Top Up Credits' },
-        ...(maxAffordable >= 1
-          ? [{ id: `APPROVE_SUBMIT:${agentType}:${maxAffordable}`, title: `Submit Max (${maxAffordable})` }]
-          : []),
-        { id: 'NAV_MENU', title: 'Main Menu' },
-      ];
+      // Keep SUBMISSION_COUNT session active so the user can immediately type a smaller number
+      this.activeSessions.set(identity.phoneDigits, {
+        kind: 'SUBMISSION_COUNT',
+        agentType,
+        updatedAtMs: Date.now(),
+      });
       return interactiveResult(
         {
           kind: 'buttons',
-          header: 'Insufficient Credits',
+          header: 'Submission Rejected',
           body: waCardSections([
             waBorderedRows([
               ['Requested', `${count} × $${(safeUnit / 100).toFixed(2)} = \`$${neededUsd}\``],
               ['Wallet Balance', `\`$${wallet.balanceDollars}\``],
               ['Max Affordable', `\`${maxAffordable} submission(s)\``],
             ]),
-            `_Top up your wallet via Paystack or proceed with your current affordable limit._`,
+            maxAffordable >= 1
+              ? waCallout(
+                  `❌ *${count} submission(s) exceeds your current balance.* Please type a number between 1 and ${maxAffordable}, or tap Top Up Credits.`,
+                )
+              : waCallout(
+                  `❌ *Your current balance ($${wallet.balanceDollars}) cannot cover 1 submission ($${(safeUnit / 100).toFixed(2)}).* Tap Top Up Credits to continue.`,
+                ),
           ]),
-          buttons: buttons.slice(0, 3),
+          buttons: [
+            { id: 'NAV_TOPUP', title: 'Top Up Credits' },
+            { id: 'NAV_MENU', title: 'Main Menu' },
+          ],
         },
         agentType,
       );
     }
 
+    this.activeSessions.delete(identity.phoneDigits);
     const isInv = agentType === AgentType.INVESTOR_AGENT;
     return {
       handled: false,
@@ -1464,12 +1541,48 @@ export class WhatsAppConciergeService {
     };
   }
 
+  private async showGrowBusinessWhatsAppCard(
+    identity: ResolvedWhatsAppIdentity,
+    customerId: string,
+    repository: NexoraRepository,
+  ): Promise<ConciergeHandlingResult> {
+    await businessGrowthStore.ensureFresh();
+    const campaigns = businessGrowthStore.listCampaigns(identity.userUid);
+    const wallet = await repository.getCustomerWallet(customerId, identity.userUid);
+    const webBase = getPublicWebBaseUrl();
+    const active = campaigns.filter((c) => c.status === 'ACTIVE');
+
+    return interactiveResult(
+      {
+        kind: 'buttons',
+        header: 'Grow My Business (AI Sales)',
+        body: waCardSections([
+          waCallout(
+            'Nexora AI discovers verified B2B leads, crafts personalized emails + 2-page PDF brochures, fills contact forms, and hosts your AI Twin Sales Room.',
+          ),
+          waBorderedRows([
+            ['Wallet Balance', `\`$${wallet.balanceDollars}\``],
+            ['Rate', '`$0.25 / verified email or form`'],
+            ['Your Campaigns', `\`${campaigns.length} total · ${active.length} active\``],
+          ]),
+          `Open the Grow My Business workspace on Web to create campaigns, add target emails, or review drafts:\n${webBase}/app?agent=GROW_BUSINESS`,
+        ]),
+        footer: 'Daily campaign reports are sent right here on WhatsApp',
+        buttons: [
+          { id: 'NAV_TOPUP', title: 'Top Up Credits' },
+          { id: 'NAV_MENU', title: 'Main Menu' },
+        ],
+      },
+      AgentType.RESEARCH_AGENT,
+    );
+  }
+
   private buildAgentOptionsDropdown(
     identity: ResolvedWhatsAppIdentity,
     agentType: AgentType,
   ): ConciergeHandlingResult {
     const rows: WhatsAppListRow[] = [
-      { id: `SUBMIT_PICK:${agentType}`, title: 'Select Submissions' },
+      { id: `SUBMIT_PICK:${agentType}`, title: 'Apply / Submit' },
       { id: `AI_REDESIGN:${agentType}`, title: 'Redesign Doc (AI)' },
       { id: 'NAV_DOCS:0', title: 'Pick Different Doc' },
       ...(agentType === AgentType.JOB_AGENT
@@ -1820,11 +1933,11 @@ export class WhatsAppConciergeService {
             ['Status', extracted ? `Parsed \`${extracted.length.toLocaleString()} chars\`` : 'Ready on file'],
           ]),
           waCallout(
-            'Tap Select Submissions to apply right away, Redesign (AI) to upgrade this document first, or reply with your target role & country.',
+            'Tap Apply / Submit to apply right away, Redesign (AI) to upgrade this document first, or reply with your target role & country.',
           ),
         ]),
         buttons: [
-          { id: `SUBMIT_PICK:${targetAgent}`, title: 'Select Submissions' },
+          { id: `SUBMIT_PICK:${targetAgent}`, title: 'Apply / Submit' },
           { id: `AI_REDESIGN:${targetAgent}`, title: 'Redesign (AI)' },
           { id: 'NAV_DOCS:0', title: 'Switch Doc' },
         ],
@@ -2114,7 +2227,7 @@ export class WhatsAppConciergeService {
         ]),
         buttons: isSubmissionAgent
           ? [
-              { id: `SUBMIT_PICK:${agentType}`, title: 'Select Submissions' },
+              { id: `SUBMIT_PICK:${agentType}`, title: 'Apply / Submit' },
               { id: `AI_REDESIGN:${agentType}`, title: 'Redesign (AI)' },
               { id: `TASK_MSGS:${idx}:0`, title: 'Read Messages' },
             ]
@@ -2277,7 +2390,7 @@ export class WhatsAppConciergeService {
           buttons: identity.isWebLinked
             ? [
                 { id: 'JOB_BUILD_CV', title: 'Build CV (AI)' },
-                { id: 'SUBMIT_PICK:JOB_AGENT', title: 'Select Submissions' },
+                { id: 'SUBMIT_PICK:JOB_AGENT', title: 'Apply / Submit' },
                 { id: 'NAV_MENU', title: 'Main Menu' },
               ]
             : [
@@ -2317,7 +2430,7 @@ export class WhatsAppConciergeService {
               ]
             : [
                 { id: 'AI_REDESIGN:VISA_AGENT', title: 'Draft Dossier (AI)' },
-                { id: 'SUBMIT_PICK:VISA_AGENT', title: 'Select Submissions' },
+                { id: 'SUBMIT_PICK:VISA_AGENT', title: 'Apply / Submit' },
                 { id: 'NAV_MENU', title: 'Main Menu' },
               ],
         },
@@ -2333,7 +2446,7 @@ export class WhatsAppConciergeService {
         { id: 'AI_REDESIGN:INVESTOR_AGENT:PLAN', title: 'Redesign Business Plan' },
         { id: 'INV_CHALLENGE', title: 'Investor Challenge' },
         { id: 'INV_CONFLICT', title: 'Conflict Shield' },
-        { id: 'SUBMIT_PICK:INVESTOR_AGENT', title: 'Select Submissions' },
+        { id: 'SUBMIT_PICK:INVESTOR_AGENT', title: 'Apply / Submit' },
         { id: 'NAV_DOCS:0', title: 'My Pitch Documents' },
       ];
 
@@ -2392,7 +2505,7 @@ export class WhatsAppConciergeService {
             ]
           : [
               { id: 'AI_REDESIGN:EDUCATION_AGENT', title: 'Draft SOP & CV' },
-              { id: 'SUBMIT_PICK:EDUCATION_AGENT', title: 'Select Submissions' },
+              { id: 'SUBMIT_PICK:EDUCATION_AGENT', title: 'Apply / Submit' },
               { id: 'NAV_MENU', title: 'Main Menu' },
             ],
       },
@@ -2848,7 +2961,7 @@ export class WhatsAppConciergeService {
           ]),
           buttons: [
             { id: 'INV_UPDATE_DOCS', title: 'Update PDFs' },
-            { id: 'SUBMIT_PICK:INVESTOR_AGENT', title: 'Select Submissions' },
+            { id: 'SUBMIT_PICK:INVESTOR_AGENT', title: 'Apply / Submit' },
             { id: 'INV_EXIT', title: 'Main Menu' },
           ],
         },
@@ -3009,7 +3122,7 @@ export class WhatsAppConciergeService {
           `_HIGH-conflict investors are automatically skipped during submission._`,
         ]).slice(0, 960),
         buttons: [
-          { id: 'SUBMIT_PICK:INVESTOR_AGENT', title: 'Select Submissions' },
+          { id: 'SUBMIT_PICK:INVESTOR_AGENT', title: 'Apply / Submit' },
           { id: 'INV_CHALLENGE', title: 'Investor Challenge' },
           { id: 'NAV_MENU', title: 'Main Menu' },
         ],

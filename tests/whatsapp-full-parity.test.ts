@@ -116,7 +116,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     });
     expect(menuRes.responseText).toContain('AI Job Agent');
     expect(menuRes.responseText).toContain('Visa & Relocation Agent');
-    expect(menuRes.responseText).toContain('Investor & Pitch Studio');
+    expect(menuRes.responseText).toContain('Grow My Business');
     expect(menuRes.responseText).toContain('Scholarship Agent');
     expect(menuRes.responseText).toContain('AI Video Meeting Agent');
 
@@ -798,7 +798,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       (s: any) => s.rows || [],
     );
     expect(menuRows.length).toBeLessThanOrEqual(9);
-    expect(menuRows.every((r: any) => !r.description)).toBe(true);
+    expect(menuRows.every((r: any) => typeof r.description === 'string' && r.description.length > 5)).toBe(true);
 
     const workspaceMoreRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
       externalMessageId: 'wamid.ui.menu.more',
@@ -957,7 +957,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       messageType: 'TEXT',
       textContent: 'hi',
     });
-    expect(hiIntro.responseText).toContain('Nexora AI builds your documents and applies autonomously');
+    expect(hiIntro.responseText).toContain('Nexora AI builds your documents and works autonomously');
     expect(hiIntro.responseText).toContain('https://nexora.empirelabs.digital');
     expect(hiIntro.responseText).toContain('──────────────');
 
@@ -1014,8 +1014,8 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     });
     expect(runRedesign.routedAgent).toBe(AgentType.JOB_AGENT);
 
-    // Verify Submission Count Picker dropdown works across Jobs, Visas, Investors & Scholarships
-    for (const ag of ['JOB_AGENT', 'VISA_AGENT', 'INVESTOR_AGENT', 'EDUCATION_AGENT'] as const) {
+    // Verify Submission Count Prompt asks user to type count and rejects amounts exceeding balance
+    for (const ag of ['JOB_AGENT', 'VISA_AGENT', 'EDUCATION_AGENT'] as const) {
       const pickerRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
         externalMessageId: `wamid.ui.subpick.${ag}`,
         senderJid: jid,
@@ -1023,21 +1023,29 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
         pushName: 'Lameck',
         timestamp: new Date(),
         messageType: 'TEXT',
-        textContent: 'Select Submissions',
+        textContent: 'Apply / Submit',
         interactiveId: `SUBMIT_PICK:${ag}`,
       });
-      expect(pickerRes.responseText).toContain('1 Submission');
-      expect(pickerRes.responseText).toContain('10 Submissions');
+      expect(pickerRes.responseText).toContain('Enter Submission Count');
+      expect(pickerRes.responseText).toContain('Max Affordable');
       const pickerGraph = graphPayloads
         .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
         .pop();
-      expect(pickerGraph?.body?.interactive?.type).toBe('list');
-      expect(pickerGraph?.body?.interactive?.action?.button).toBe('Select Count');
-      expect(pickerGraph?.body?.interactive?.action?.sections?.length).toBe(1);
-      const pickerRows = pickerGraph?.body?.interactive?.action?.sections?.[0]?.rows || [];
-      expect(pickerRows.length).toBeLessThanOrEqual(6);
-      expect(pickerRows.every((r: any) => !r.description)).toBe(true);
+      expect(pickerGraph?.body?.interactive?.type).toBe('button');
     }
+
+    // Typing a count above wallet balance rejects the submission
+    const overBalanceRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.subpick.over',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: '999',
+    });
+    expect(overBalanceRes.responseText).toContain('Submission Rejected');
+    expect(overBalanceRes.responseText).toContain('exceeds your current balance');
 
     // 11. Clean readable PDF naming (no underscores or 13-digit Unix timestamps), native Meta typing indicator & native greetings
     expect(formatWhatsAppFileName('nexora_ai_pitch_deck_1796363025449.pdf')).toBe('Nexora AI - Pitch Deck.pdf');
@@ -1068,6 +1076,11 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
       .pop();
     expect(zuluMenuGraph?.body?.interactive?.action?.button).toBe('Open Nexora Menu');
+    const menuSections = zuluMenuGraph?.body?.interactive?.action?.sections || [];
+    const aiAgentRows = menuSections[0]?.rows || [];
+    expect(aiAgentRows.some((r: any) => r.id === 'NAV_AGENT_GROW' && r.title === 'Grow My Business')).toBe(true);
+    expect(aiAgentRows.some((r: any) => r.id === 'NAV_AGENT_INVESTOR')).toBe(false);
+    expect(aiAgentRows.every((r: any) => typeof r.description === 'string' && r.description.length > 5)).toBe(true);
 
     // 12. Hidden Admin WhatsApp Inbox (/admin-whatsapp): auth enforcement, thread recording, manual reply & AI takeover pause
     const unauthThreads = await app.apiServer.inject({

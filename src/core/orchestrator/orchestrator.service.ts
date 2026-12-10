@@ -960,16 +960,16 @@ export class OrchestratorService {
           }
         }
 
-        // Follow generated PDFs OR completed submissions with clean native Quick-Reply Buttons
-        if (docsToDeliver.length > 0) {
-          const actionButtons = whatsappConciergeService.buildPostDeliverableButtons(routedAgentType);
-          await this.whatsappService.sendInteractive(incoming.senderJid, actionButtons).catch((btnErr) => {
-            logger.debug({ err: btnErr }, 'Could not send post-deliverable action buttons');
-          });
-        } else if (completedSubmissionsCount > 0) {
+        // Follow completed submissions OR generated PDFs with clean native Quick-Reply Buttons
+        if (completedSubmissionsCount > 0) {
           const subButtons = whatsappConciergeService.buildPostSubmissionButtons(routedAgentType);
           await this.whatsappService.sendInteractive(incoming.senderJid, subButtons).catch((btnErr) => {
             logger.debug({ err: btnErr }, 'Could not send post-submission action buttons');
+          });
+        } else if (docsToDeliver.length > 0) {
+          const actionButtons = whatsappConciergeService.buildPostDeliverableButtons(routedAgentType);
+          await this.whatsappService.sendInteractive(incoming.senderJid, actionButtons).catch((btnErr) => {
+            logger.debug({ err: btnErr }, 'Could not send post-deliverable action buttons');
           });
         }
       }
