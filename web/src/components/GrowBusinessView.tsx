@@ -338,7 +338,12 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
   const [editTargetRegion, setEditTargetRegion] = useState('');
   const [editOwnerName, setEditOwnerName] = useState('');
   const [editOwnerWhatsApp, setEditOwnerWhatsApp] = useState('');
+  const [editCompanyKnowledgeText, setEditCompanyKnowledgeText] = useState('');
+  const [editAppendContext, setEditAppendContext] = useState('');
   const [editDailyLimit, setEditDailyLimit] = useState<number>(10);
+  const [showManualEmailsBox, setShowManualEmailsBox] = useState(false);
+  const [manualEmailsInput, setManualEmailsInput] = useState('');
+  const [addingManualLeads, setAddingManualLeads] = useState(false);
   const [editOutreachMode, setEditOutreachMode] = useState<'REVIEW_BEFORE_SEND' | 'AUTO_SEND'>(
     'REVIEW_BEFORE_SEND',
   );
@@ -557,6 +562,8 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
       setEditTargetRegion(selectedCampaign.targetRegion || '');
       setEditOwnerName(selectedCampaign.ownerName || '');
       setEditOwnerWhatsApp(selectedCampaign.ownerWhatsApp || '');
+      setEditCompanyKnowledgeText(selectedCampaign.companyKnowledgeText || '');
+      setEditAppendContext('');
       setEditDailyLimit(selectedCampaign.dailyLimit || 10);
       setEditOutreachMode(selectedCampaign.outreachMode || 'REVIEW_BEFORE_SEND');
       setEditAutoReplyMode(selectedCampaign.autoReplyMode || 'DRAFT_FOR_APPROVAL');
@@ -824,13 +831,18 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
     setEditTargetRegion(campaign.targetRegion || '');
     setEditOwnerName(campaign.ownerName || '');
     setEditOwnerWhatsApp(campaign.ownerWhatsApp || '');
+    setEditCompanyKnowledgeText(campaign.companyKnowledgeText || '');
+    setEditAppendContext('');
     setEditDailyLimit(campaign.dailyLimit || 10);
     setEditOutreachMode(campaign.outreachMode || 'REVIEW_BEFORE_SEND');
     setEditAutoReplyMode(campaign.autoReplyMode || 'DRAFT_FOR_APPROVAL');
     setShowTargetingEditor(true);
   };
 
-  const handleSaveTargeting = async (e?: React.FormEvent) => {
+  const handleSaveTargeting = async (
+    e?: React.FormEvent,
+    opts?: { regenerateKit?: boolean },
+  ) => {
     if (e) e.preventDefault();
     const targetId = editModalCampaignId || selectedCampaign?.id;
     if (!targetId) return;
@@ -844,14 +856,63 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
         targetRegion: editTargetRegion.trim(),
         ownerName: editOwnerName.trim() || undefined,
         ownerWhatsApp: editOwnerWhatsApp.trim(),
+        companyKnowledgeText: editCompanyKnowledgeText.trim() || undefined,
+        appendContext: editAppendContext.trim() || undefined,
+        regenerateKit: Boolean(opts?.regenerateKit),
         dailyLimit: Math.max(1, Math.min(50, Math.round(editDailyLimit || 10))),
         outreachMode: editOutreachMode,
         autoReplyMode: editAutoReplyMode,
       },
       targetId,
     );
+    setEditAppendContext('');
+    setDraftEdits({});
     setShowTargetingEditor(false);
     setEditModalCampaignId(null);
+  };
+
+  const handleAddManualLeads = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!selectedCampaign) return;
+    if (!manualEmailsInput.trim()) {
+      showError('Please enter at least one email address.');
+      return;
+    }
+    setAddingManualLeads(true);
+    setNotice(null);
+    try {
+      const res = await apiFetch(
+        `/api/v1/grow-business/campaigns/${encodeURIComponent(selectedCampaign.id)}/leads/manual`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rawEmails: manualEmailsInput }),
+        },
+      );
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        showError(json?.error || 'Failed to add target email(s).');
+        return;
+      }
+      const data = json?.data || {};
+      const addedList: Array<any> = Array.isArray(data.added) ? data.added : [];
+      if (addedList.length > 0) {
+        setNewlyDiscoveredIds(new Set(addedList.map((l: any) => String(l.id))));
+        setExpandedLeadIds(new Set([String(addedList[0].id)]));
+      }
+      await Promise.all([loadCampaigns(selectedCampaign.id), loadLeads(selectedCampaign.id)]);
+      setManualEmailsInput('');
+      setShowManualEmailsBox(false);
+      if (addedList.length > 0) {
+        showInfo(data.message || `Added ${addedList.length} target lead(s).`);
+      } else {
+        showError(data.message || 'No new valid email addresses were added.');
+      }
+    } catch (err: any) {
+      showError(err?.message || 'Network error while adding target emails.');
+    } finally {
+      setAddingManualLeads(false);
+    }
   };
 
   const handlePollInbox = async (opts?: { silent?: boolean }) => {
@@ -964,8 +1025,11 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
         },
       );
       if (res.ok) {
-        await loadCampaigns(selectedCampaign?.id || campaignId);
-        showInfo('Campaign rules & outreach kit saved.');
+        await Promise.all([
+          loadCampaigns(selectedCampaign?.id || campaignId),
+          loadLeads(selectedCampaign?.id || campaignId),
+        ]);
+        showInfo('Campaign context, rules & outreach kit saved.');
       } else {
         showError('Could not save campaign changes.');
       }
@@ -2371,6 +2435,67 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
             {/* TAB 1: PENDING REVIEW ONLY */}
             {activeTab === 'pending' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ fontSize: '12px', color: '#94a3b8' }}>
+                    Discover new prospects automatically or paste specific email addresses to target directly.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowManualEmailsBox((v) => !v)}
+                    style={secondaryBtnStyle}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{showManualEmailsBox ? 'Close Manual Emails' : 'Add Target Emails'}</span>
+                  </button>
+                </div>
+
+                {showManualEmailsBox && (
+                  <form
+                    onSubmit={(e) => void handleAddManualLeads(e)}
+                    style={{
+                      ...cardStyle,
+                      borderColor: 'rgba(16, 185, 129, 0.35)',
+                      background: 'rgba(16, 185, 129, 0.06)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                    }}
+                  >
+                    <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#a7f3d0' }}>
+                      Target Specific Email Addresses
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#cbd5e1' }}>
+                      Paste one or more emails (comma or newline separated). We automatically derive the company &amp; greeting (e.g. <code>info@empirelabs.digital</code> → <em>"Hi Empire Labs Team,"</em> or <code>Sarah Moyo &lt;sarah@acme.co.za&gt;</code> → <em>"Hi Sarah Moyo,"</em>).
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={manualEmailsInput}
+                      onChange={(e) => setManualEmailsInput(e.target.value)}
+                      placeholder={'info@empirelabs.digital\nSarah Moyo <sarah@acme.co.za>'}
+                      style={{ ...inputStyle, resize: 'vertical', fontFamily: 'inherit' }}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowManualEmailsBox(false);
+                          setManualEmailsInput('');
+                        }}
+                        style={secondaryBtnStyle}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={addingManualLeads}
+                        style={primaryBtnStyle}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{addingManualLeads ? 'Verifying & Drafting...' : 'Add & Draft Emails'}</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
                 {busyAction === 'discover' && (
                   <div
                     style={{
@@ -3925,6 +4050,32 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                 </div>
               </div>
 
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#cbd5e1', marginBottom: '5px' }}>
+                    Campaign Context / Offer Knowledge
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={editCompanyKnowledgeText}
+                    onChange={(e) => setEditCompanyKnowledgeText(e.target.value)}
+                    placeholder="Describe your product, offer, proof points, and what makes this campaign compelling..."
+                    style={{ ...inputStyle, resize: 'vertical', fontFamily: 'inherit' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#cbd5e1', marginBottom: '5px' }}>
+                    Add Extra Context (Optional)
+                  </label>
+                  <input
+                    value={editAppendContext}
+                    onChange={(e) => setEditAppendContext(e.target.value)}
+                    placeholder="e.g. Mention our new 14-day pilot for South African youth funds..."
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
+
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap', paddingTop: '4px' }}>
                 <button
                   type="button"
@@ -3935,6 +4086,15 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                   style={secondaryBtnStyle}
                 >
                   Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction === 'save-kit'}
+                  onClick={() => void handleSaveTargeting(undefined, { regenerateKit: true })}
+                  style={secondaryBtnStyle}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{busyAction === 'save-kit' ? 'Regenerating...' : 'Save & Regenerate Content'}</span>
                 </button>
                 <button
                   type="submit"

@@ -2304,6 +2304,9 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         bookingLink: z.string().optional(),
         ownerName: z.string().optional(),
         ownerWhatsApp: z.string().optional(),
+        companyKnowledgeText: z.string().optional(),
+        appendContext: z.string().optional(),
+        regenerateKit: z.boolean().optional(),
         targetCustomer: z.string().optional(),
         targetRegion: z.string().optional(),
         reportHourLocal: z.number().int().min(0).max(23).optional(),
@@ -2366,6 +2369,36 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const leads = await businessGrowthService.listLeads(params.id);
     return { ok: true, data: leads };
+  });
+
+  app.post('/api/v1/grow-business/campaigns/:id/leads/manual', async (request, reply) => {
+    const params = z.object({ id: z.string().min(1) }).parse(request.params);
+    const body = z
+      .object({
+        rawEmails: z.string().optional(),
+        leads: z
+          .array(
+            z.object({
+              email: z.string().email(),
+              companyName: z.string().optional(),
+              contactName: z.string().optional(),
+              location: z.string().optional(),
+            }),
+          )
+          .optional(),
+        autoDispatch: z.boolean().optional(),
+      })
+      .parse(request.body ?? {});
+
+    try {
+      const result = await businessGrowthService.addManualLeads(params.id, body);
+      return { ok: true, data: result };
+    } catch (err) {
+      return reply.status(400).send({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to add manual leads',
+      });
+    }
   });
 
   const discoverJobs = new Map<

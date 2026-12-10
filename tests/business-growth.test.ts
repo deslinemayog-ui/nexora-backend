@@ -1,12 +1,14 @@
 import fs from 'fs/promises';
 import pdfParse from 'pdf-parse';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNexoraApplication } from '../src/main';
 import {
   buildLeadSearchQueries,
   businessGrowthService,
   classifyLeadReplyIntent,
   decodeCloudflareEmail,
+  deriveCompanyNameFromEmailDomain,
+  deriveContactNameFromEmailLocal,
   extractBusinessEmailFromHtml,
   extractDirectoryLeadsFromHtml,
   isListicleOrDirectoryPage,
@@ -19,6 +21,7 @@ import {
   resetEmailDeliveryConfigForTests,
   setEmailDeliveryConfig,
 } from '../src/tools/email.service';
+import * as emailVerifier from '../src/tools/email-verifier.service';
 import { verifiedContactsStore } from '../src/tools/verified-contacts.store';
 import {
   extractDecodedSearchText,
@@ -1484,5 +1487,96 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     const socialData = socialRes.json().data;
     expect(socialData.linkedin).toContain('Nexora AI');
     expect(socialData.whatsapp).toContain('Nexora AI');
+  }, 30000);
+
+  it('edits campaign context, regenerates content, and adds manual emails with company/greeting inference', async () => {
+    expect(deriveCompanyNameFromEmailDomain('info@empirelabs.digital')).toBe('Empire Labs');
+    expect(deriveContactNameFromEmailLocal('info@empirelabs.digital')).toBeUndefined();
+    expect(deriveCompanyNameFromEmailDomain('sarah.moyo@acme.co.za')).toBe('Acme');
+    expect(deriveContactNameFromEmailLocal('sarah.moyo@acme.co.za')).toBe('Sarah Moyo');
+
+    const reachSpy = vi
+      .spyOn(emailVerifier, 'verifyEmailMailboxReachable')
+      .mockImplementation(async (email: string) => {
+        if (email.endsWith('.invalid')) {
+          return { reachable: false, definitive: true, reason: 'no_mx_record' };
+        }
+        return {
+          reachable: true,
+          definitive: false,
+          reason: 'smtp_probe_disabled_mx_ok',
+          mxHost: 'mx.example.com',
+        };
+      });
+
+    try {
+      const app = await createNexoraApplication({ useInMemoryStores: true });
+      businessGrowthService.bindServices({ repository: app.repository });
+
+      const campaign = await businessGrowthService.createCampaignAndBuildKit({
+        userUid: `user-manual-${Date.now()}`,
+        ownerName: 'Lameck Ndhlovu',
+        ownerEmail: 'lameck@nexora.ai',
+        companyName: 'Nexora AI',
+        companyProfileText: 'Autonomous AI workforce for recruitment teams.',
+        targetCustomer: 'Recruitment agencies',
+        targetRegion: 'South Africa',
+        outreachMode: 'REVIEW_BEFORE_SEND',
+      });
+
+      const patchRes = await app.apiServer.inject({
+        method: 'PATCH',
+        url: `/api/v1/grow-business/campaigns/${campaign.id}`,
+        payload: {
+          appendContext: 'Now offering a 14-day Youth Employment Pilot with zero setup fees.',
+          regenerateKit: true,
+        },
+      });
+      expect(patchRes.statusCode).toBe(200);
+      const updatedCampaign = patchRes.json().data;
+      expect(updatedCampaign.companyKnowledgeText).toContain('14-day Youth Employment Pilot');
+      expect(updatedCampaign.outreachKit?.emailSequence?.length).toBe(3);
+
+      const manualRes = await app.apiServer.inject({
+        method: 'POST',
+        url: `/api/v1/grow-business/campaigns/${campaign.id}/leads/manual`,
+        payload: {
+          rawEmails:
+            'info@empirelabs.digital\nSarah Moyo <sarah.moyo@acme.co.za>\nbad@no-mx.invalid',
+        },
+      });
+      expect(manualRes.statusCode).toBe(200);
+      const manualData = manualRes.json().data;
+      expect(manualData.added).toHaveLength(2);
+      expect(manualData.invalidEmails).toEqual([
+        { email: 'bad@no-mx.invalid', reason: 'no_mx_record' },
+      ]);
+
+      const empireLead = manualData.added.find(
+        (l: any) => l.contactEmail === 'info@empirelabs.digital',
+      );
+      expect(empireLead).toBeDefined();
+      expect(empireLead.companyName).toBe('Empire Labs');
+      expect(empireLead.draftBody).toContain('Hi Empire Labs Team,');
+
+      const sarahLead = manualData.added.find(
+        (l: any) => l.contactEmail === 'sarah.moyo@acme.co.za',
+      );
+      expect(sarahLead).toBeDefined();
+      expect(sarahLead.companyName).toBe('Acme');
+      expect(sarahLead.draftBody).toContain('Hi Sarah Moyo,');
+
+      // Duplicate manual email is skipped cleanly
+      const dupRes = await app.apiServer.inject({
+        method: 'POST',
+        url: `/api/v1/grow-business/campaigns/${campaign.id}/leads/manual`,
+        payload: { rawEmails: 'info@empirelabs.digital' },
+      });
+      expect(dupRes.statusCode).toBe(200);
+      expect(dupRes.json().data.added).toHaveLength(0);
+      expect(dupRes.json().data.skippedDuplicates).toContain('info@empirelabs.digital');
+    } finally {
+      reachSpy.mockRestore();
+    }
   }, 30000);
 });

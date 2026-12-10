@@ -267,6 +267,168 @@ function formatLeadGreetingName(contactName?: string, leadCompany?: string): str
   return 'Team';
 }
 
+const FREE_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'yahoo.com',
+  'outlook.com',
+  'hotmail.com',
+  'icloud.com',
+  'live.com',
+  'aol.com',
+  'proton.me',
+  'protonmail.com',
+  'me.com',
+  'msn.com',
+  'ymail.com',
+]);
+
+const GENERIC_INBOX_LOCALS = new Set([
+  'info',
+  'hello',
+  'hi',
+  'contact',
+  'support',
+  'sales',
+  'admin',
+  'office',
+  'team',
+  'hr',
+  'jobs',
+  'careers',
+  'enquiries',
+  'inquiries',
+  'marketing',
+  'partnerships',
+  'noreply',
+  'no-reply',
+  'grants',
+  'funding',
+  'press',
+  'media',
+  'billing',
+  'accounts',
+  'general',
+  'reception',
+]);
+
+const DOMAIN_COMPOUND_SUFFIXES = [
+  'solutions',
+  'consulting',
+  'recruiting',
+  'ventures',
+  'partners',
+  'services',
+  'studios',
+  'systems',
+  'digital',
+  'capital',
+  'network',
+  'academy',
+  'recruit',
+  'agency',
+  'studio',
+  'portal',
+  'global',
+  'africa',
+  'talent',
+  'group',
+  'media',
+  'works',
+  'boost',
+  'funds',
+  'cloud',
+  'labs',
+  'tech',
+  'fund',
+  'soft',
+  'data',
+  'lab',
+  'hub',
+];
+
+function humanizeDomainToken(token: string): string[] {
+  const lower = token.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!lower) return [];
+  if (lower.length >= 7) {
+    for (const suffix of DOMAIN_COMPOUND_SUFFIXES) {
+      if (lower.endsWith(suffix) && lower.length - suffix.length >= 3) {
+        const prefix = lower.slice(0, lower.length - suffix.length);
+        return [prefix, suffix];
+      }
+    }
+  }
+  return [lower];
+}
+
+export function deriveCompanyNameFromEmailDomain(email: string): string {
+  const domain = String(email || '').trim().toLowerCase().split('@')[1] || '';
+  if (!domain || FREE_EMAIL_DOMAINS.has(domain)) return '';
+
+  const strippedSub = domain.replace(/^(?:mail|smtp|email|contact|info|webmail)\./, '');
+  const withoutTld = strippedSub
+    .replace(/\.(?:co|org|gov|ac|net|com)\.[a-z]{2}$/i, '')
+    .replace(/\.[a-z]{2,}$/i, '');
+  const primaryLabel = withoutTld.split('.')[0] || withoutTld;
+  if (!primaryLabel) return '';
+
+  const rawParts = primaryLabel.split(/[-_]+/).filter(Boolean);
+  const words = rawParts.flatMap(humanizeDomainToken);
+  if (words.length === 0) return '';
+
+  const titled = words
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+  return normalizeCompanyAcronymCasing(titled);
+}
+
+export function deriveContactNameFromEmailLocal(email: string): string | undefined {
+  const local = String(email || '').trim().toLowerCase().split('@')[0] || '';
+  const cleanedLocal = local.split('+')[0] || '';
+  if (!cleanedLocal || GENERIC_INBOX_LOCALS.has(cleanedLocal)) return undefined;
+
+  const parts = cleanedLocal
+    .split(/[._-]+/)
+    .map((p) => p.replace(/\d+$/g, ''))
+    .filter((p) => /^[a-z]{2,}$/i.test(p));
+
+  if (parts.length === 0 || parts.length > 3) return undefined;
+  return parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join(' ');
+}
+
+export function parseManualEmailEntries(
+  rawText: string,
+): Array<{ email: string; contactName?: string; companyName?: string }> {
+  const results: Array<{ email: string; contactName?: string; companyName?: string }> = [];
+  const chunks = String(rawText || '')
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const chunk of chunks) {
+    const angleMatch = chunk.match(/^(.+?)\s*<([^<>\s]+@[^<>\s]+\.[^<>\s]+)>$/);
+    if (angleMatch) {
+      const display = angleMatch[1].replace(/^["']|["']$/g, '').trim();
+      const email = angleMatch[2].trim().toLowerCase();
+      const inferredCompany = deriveCompanyNameFromEmailDomain(email);
+      const isDisplaySameAsCompany =
+        Boolean(inferredCompany) &&
+        display.toLowerCase() === inferredCompany.toLowerCase();
+      results.push({
+        email,
+        companyName: inferredCompany || (display || undefined),
+        contactName: isDisplaySameAsCompany ? undefined : display || undefined,
+      });
+      continue;
+    }
+
+    const emailMatch = chunk.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+    if (emailMatch) {
+      results.push({ email: emailMatch[0].trim().toLowerCase() });
+    }
+  }
+  return results;
+}
+
 function sanitizeSingleLeadLocation(location?: string): string {
   const clean = String(location || '').trim();
   if (!clean) return '';
@@ -1258,6 +1420,7 @@ export class BusinessGrowthService {
         | 'bookingLink'
         | 'ownerName'
         | 'ownerWhatsApp'
+        | 'companyKnowledgeText'
         | 'targetCustomer'
         | 'targetRegion'
         | 'reportHourLocal'
@@ -1270,6 +1433,8 @@ export class BusinessGrowthService {
         | 'representativeMaxMinutesPerCall'
       >
     > & {
+      appendContext?: string;
+      regenerateKit?: boolean;
       emailSequence?: OutreachEmailTemplate[];
       faqRules?: FaqGuardrailRule[];
       doNotPromiseRules?: string[];
@@ -1284,6 +1449,7 @@ export class BusinessGrowthService {
     const prevOwnerName = campaign.ownerName;
     const prevTargetCustomer = campaign.targetCustomer;
     const prevTargetRegion = campaign.targetRegion;
+    const prevKnowledgeText = campaign.companyKnowledgeText;
 
     if (patch.status) campaign.status = patch.status;
     if (patch.outreachMode) campaign.outreachMode = patch.outreachMode;
@@ -1297,6 +1463,16 @@ export class BusinessGrowthService {
     }
     if (patch.ownerWhatsApp !== undefined) {
       campaign.ownerWhatsApp = patch.ownerWhatsApp.trim() || undefined;
+    }
+    if (patch.companyKnowledgeText !== undefined && patch.companyKnowledgeText.trim()) {
+      campaign.companyKnowledgeText = patch.companyKnowledgeText.trim().slice(0, 18000);
+    }
+    if (patch.appendContext !== undefined && patch.appendContext.trim()) {
+      const extra = patch.appendContext.trim();
+      const base = campaign.companyKnowledgeText?.trim() || '';
+      campaign.companyKnowledgeText = (
+        base ? `${base}\n\nAdditional Context:\n${extra}` : extra
+      ).slice(0, 18000);
     }
     if (patch.targetCustomer !== undefined && patch.targetCustomer.trim()) {
       campaign.targetCustomer = patch.targetCustomer.trim();
@@ -1348,9 +1524,11 @@ export class BusinessGrowthService {
     const shouldAutoRebuild =
       Boolean(campaign.outreachKit) &&
       !(Array.isArray(patch.emailSequence) && patch.emailSequence.length > 0) &&
-      (saved.ownerName !== prevOwnerName ||
+      (Boolean(patch.regenerateKit) ||
+        saved.ownerName !== prevOwnerName ||
         saved.targetCustomer !== prevTargetCustomer ||
-        saved.targetRegion !== prevTargetRegion);
+        saved.targetRegion !== prevTargetRegion ||
+        saved.companyKnowledgeText !== prevKnowledgeText);
     if (shouldAutoRebuild) {
       return await this.rebuildOutreachKit(saved.id);
     }
@@ -2162,6 +2340,191 @@ Return ONLY valid JSON:
       autoSentCount,
       skippedDuplicates,
       scannedSitesCount: searchMeta.scannedSitesCount,
+      message,
+    };
+  }
+
+  public async addManualLeads(
+    campaignId: string,
+    input: {
+      rawEmails?: string;
+      leads?: Array<{
+        email: string;
+        companyName?: string;
+        contactName?: string;
+        location?: string;
+      }>;
+      autoDispatch?: boolean;
+    },
+  ): Promise<{
+    added: BusinessGrowthLead[];
+    skippedDuplicates: string[];
+    invalidEmails: Array<{ email: string; reason: string }>;
+    autoSentCount: number;
+    message: string;
+  }> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaign(campaignId);
+    if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
+
+    if (!campaign.outreachKit) {
+      campaign.outreachKit = await this.buildOutreachKit(campaign);
+      businessGrowthStore.saveCampaign(campaign);
+    }
+
+    const entries: Array<{
+      email: string;
+      companyName?: string;
+      contactName?: string;
+      location?: string;
+    }> = [];
+
+    if (input.rawEmails?.trim()) {
+      entries.push(...parseManualEmailEntries(input.rawEmails));
+    }
+    if (Array.isArray(input.leads)) {
+      for (const item of input.leads) {
+        if (item?.email?.trim()) {
+          entries.push({
+            email: item.email.trim().toLowerCase(),
+            companyName: item.companyName?.trim() || undefined,
+            contactName: item.contactName?.trim() || undefined,
+            location: item.location?.trim() || undefined,
+          });
+        }
+      }
+    }
+
+    const existingEmails = new Set(
+      businessGrowthStore
+        .listLeads(campaignId)
+        .map((l) => l.contactEmail.trim().toLowerCase()),
+    );
+    const seenBatch = new Set<string>();
+    const added: BusinessGrowthLead[] = [];
+    const skippedDuplicates: string[] = [];
+    const invalidEmails: Array<{ email: string; reason: string }> = [];
+
+    const introTpl = campaign.outreachKit.emailSequence[0];
+    const effectiveLink =
+      this.getEffectiveMeetingLink(campaign) || 'reply directly to schedule';
+    const displaySenderCompany = normalizeCompanyAcronymCasing(campaign.companyName);
+
+    for (const entry of entries.slice(0, 50)) {
+      const email = entry.email.trim().toLowerCase();
+      if (!email) continue;
+      if (existingEmails.has(email) || seenBatch.has(email)) {
+        skippedDuplicates.push(email);
+        continue;
+      }
+      seenBatch.add(email);
+
+      const reachability = await verifyEmailMailboxReachable(email);
+      if (!reachability.reachable) {
+        invalidEmails.push({ email, reason: reachability.reason });
+        continue;
+      }
+
+      const domain = email.split('@')[1] || '';
+      const inferredCompany =
+        entry.companyName?.trim() ||
+        deriveCompanyNameFromEmailDomain(email) ||
+        '';
+      const inferredContact =
+        entry.contactName?.trim() || deriveContactNameFromEmailLocal(email);
+      const cleanCompanyName = inferredCompany || inferredContact || 'your team';
+      const cleanLeadLoc = sanitizeSingleLeadLocation(
+        entry.location || campaign.targetRegion,
+      );
+      const websiteUrl =
+        domain && !FREE_EMAIL_DOMAINS.has(domain) ? `https://${domain}` : undefined;
+
+      const vars = {
+        leadCompany: cleanCompanyName,
+        leadName: formatLeadGreetingName(inferredContact, inferredCompany),
+        leadLocation: cleanLeadLoc,
+        leadMarket: cleanLeadLoc,
+        leadLocationPhrase: cleanLeadLoc ? ` in ${cleanLeadLoc}` : '',
+        senderName: campaign.ownerName,
+        companyName: displaySenderCompany,
+        bookingLink: effectiveLink,
+        meetingLink: effectiveLink,
+      };
+
+      const rawSubject = introTpl
+        ? renderTemplate(introTpl.subject, vars)
+        : `Quick introduction from ${displaySenderCompany}`;
+      const rawBody = introTpl
+        ? renderTemplate(introTpl.body, vars)
+        : `Hi ${vars.leadName},\n\nI wanted to share how ${displaySenderCompany} can help ${cleanCompanyName}.\n\nBest regards,\n${campaign.ownerName}\n${displaySenderCompany}`;
+
+      const qa = await this.evaluateAndPolishLeadDraft(
+        campaign,
+        {
+          companyName: cleanCompanyName,
+          websiteUrl,
+          contactEmail: email,
+          contactName: inferredContact,
+          location: cleanLeadLoc,
+        },
+        rawSubject,
+        rawBody,
+      );
+
+      const nowIso = new Date().toISOString();
+      const lead: BusinessGrowthLead = {
+        id: `lead-${crypto.randomUUID().slice(0, 10)}`,
+        campaignId: campaign.id,
+        userUid: campaign.userUid,
+        receiptId: businessGrowthStore.newReceiptId(),
+        companyName: qa.companyName || cleanCompanyName,
+        websiteUrl,
+        contactEmail: email,
+        emailVerificationStatus: 'VERIFIED',
+        contactName: inferredContact,
+        location: cleanLeadLoc || campaign.targetRegion,
+        source: 'manual_entry',
+        fitScore: 95,
+        fitReason: `Manually targeted email (${email})`,
+        status: 'PENDING_REVIEW',
+        sequenceStepSent: 0,
+        draftSubject: qa.subject,
+        draftBody: qa.body,
+        qaScore: qa.qualityScore,
+        qaReviewedAt: nowIso,
+        qaNotes: qa.issuesFixed,
+        thread: [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      businessGrowthStore.saveLead(lead);
+      existingEmails.add(email);
+      added.push(lead);
+    }
+
+    businessGrowthStore.recomputeCampaignStats(campaign.id);
+
+    let autoSentCount = 0;
+    const shouldAutoDispatch =
+      input.autoDispatch ?? campaign.outreachMode === 'AUTO_SEND';
+    if (shouldAutoDispatch && added.length > 0) {
+      const sendRes = await this.approveAndSendLeads(campaign.id, {
+        leadIds: added.map((l) => l.id),
+      });
+      autoSentCount = sendRes.sentCount;
+    }
+
+    const message =
+      added.length > 0
+        ? `Added ${added.length} target lead(s)${autoSentCount ? ` and sent ${autoSentCount}` : ' into Pending Review'}${skippedDuplicates.length ? ` (${skippedDuplicates.length} duplicate skipped)` : ''}${invalidEmails.length ? ` (${invalidEmails.length} invalid/unreachable)` : ''}.`
+        : `No new leads added${skippedDuplicates.length ? ` (${skippedDuplicates.length} duplicate)` : ''}${invalidEmails.length ? ` (${invalidEmails.length} invalid/unreachable)` : ''}.`;
+
+    return {
+      added,
+      skippedDuplicates,
+      invalidEmails,
+      autoSentCount,
       message,
     };
   }
