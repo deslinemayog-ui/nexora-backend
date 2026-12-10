@@ -41,7 +41,7 @@ interface LandingPageProps {
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
-  const [heroTab, setHeroTab] = useState<'interview' | 'autopilot' | 'shortlist'>('autopilot');
+  const [heroTab, setHeroTab] = useState<'interview' | 'autopilot' | 'shortlist'>('interview');
   const [audienceTrack, setAudienceTrack] = useState<'individuals' | 'business' | 'employers'>('individuals');
   const [audienceTab, setAudienceTab] = useState<'candidates' | 'companies'>('candidates');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
@@ -375,103 +375,103 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               >
                 {(audienceTrack === 'individuals'
                   ? [
+                    {
+                      href: '/app',
+                      title: 'Start Candidate App',
+                      desc: 'Auto-apply to matched jobs, scholarships & visas',
+                      badge: '$5.00 Free',
+                      icon: Sparkles,
+                      accent: '#10b981',
+                      bg: 'rgba(16, 185, 129, 0.12)',
+                      border: 'rgba(16, 185, 129, 0.38)',
+                    },
+                    {
+                      href: '/vacancies',
+                      title: 'Browse Live Vacancies',
+                      desc: 'Explore open roles & 1-click AI auto-apply',
+                      badge: 'Live Jobs',
+                      icon: Briefcase,
+                      accent: '#7dd3fc',
+                      bg: 'rgba(255, 255, 255, 0.04)',
+                      border: 'rgba(255, 255, 255, 0.14)',
+                    },
+                    {
+                      href: NEXORA_WHATSAPP_WA_ME,
+                      title: 'Apply via WhatsApp',
+                      desc: 'Send your CV & track applications in chat',
+                      badge: '24/7 Chat',
+                      icon: MessageCircle,
+                      accent: '#34d399',
+                      bg: 'rgba(255, 255, 255, 0.04)',
+                      border: 'rgba(255, 255, 255, 0.14)',
+                      external: true,
+                    },
+                  ]
+                  : audienceTrack === 'business'
+                    ? [
                       {
-                        href: '/app',
-                        title: 'Start Candidate App',
-                        desc: 'Auto-apply to matched jobs, scholarships & visas',
-                        badge: '$5.00 Free',
-                        icon: Sparkles,
+                        href: '/app?agent=GROW_BUSINESS',
+                        title: 'Grow My Business',
+                        desc: 'Find B2B leads, send personalized emails & forms',
+                        badge: 'AI Sales',
+                        icon: Rocket,
+                        accent: '#38bdf8',
+                        bg: 'rgba(14, 165, 233, 0.12)',
+                        border: 'rgba(56, 189, 248, 0.38)',
+                      },
+                      {
+                        href: '/app?agent=MEETING_AGENT',
+                        title: 'Get an AI Meeting Agent',
+                        desc: 'Live AI Twin attends Meet, Zoom & Teams for you',
+                        badge: fmtHourly(livePricing.hireAgentHourlyRateUsd),
+                        icon: Video,
+                        accent: '#a78bfa',
+                        bg: 'rgba(139, 92, 246, 0.12)',
+                        border: 'rgba(167, 139, 250, 0.38)',
+                      },
+                      {
+                        href: '/projects',
+                        title: 'Projects & AI Pitch',
+                        desc: 'Launch an AI Pitch Room or back real ventures',
+                        badge: 'Founders',
+                        icon: TrendingUp,
+                        accent: '#fbbf24',
+                        bg: 'rgba(255, 255, 255, 0.04)',
+                        border: 'rgba(255, 255, 255, 0.14)',
+                      },
+                    ]
+                    : [
+                      {
+                        href: '/company/register',
+                        title: 'Register Company / Agency',
+                        desc: 'Post jobs & let AI run first-round video interviews',
+                        badge: 'Employers',
+                        icon: Building2,
                         accent: '#10b981',
                         bg: 'rgba(16, 185, 129, 0.12)',
                         border: 'rgba(16, 185, 129, 0.38)',
                       },
                       {
-                        href: '/vacancies',
-                        title: 'Browse Live Vacancies',
-                        desc: 'Explore open roles & 1-click AI auto-apply',
-                        badge: 'Live Jobs',
-                        icon: Briefcase,
+                        href: '/company/dashboard',
+                        title: 'Open Company Portal',
+                        desc: 'Review ranked candidate scorecards & transcripts',
+                        badge: 'Dashboard',
+                        icon: ClipboardCheck,
                         accent: '#7dd3fc',
                         bg: 'rgba(255, 255, 255, 0.04)',
                         border: 'rgba(255, 255, 255, 0.14)',
                       },
                       {
-                        href: NEXORA_WHATSAPP_WA_ME,
-                        title: 'Apply via WhatsApp',
-                        desc: 'Send your CV & track applications in chat',
-                        badge: '24/7 Chat',
-                        icon: MessageCircle,
-                        accent: '#34d399',
+                        href: '/vacancies',
+                        title: 'View Public Job Board',
+                        desc: 'See how your open roles appear to candidates',
+                        badge: 'Live Board',
+                        icon: Briefcase,
+                        accent: '#a78bfa',
                         bg: 'rgba(255, 255, 255, 0.04)',
                         border: 'rgba(255, 255, 255, 0.14)',
-                        external: true,
                       },
                     ]
-                  : audienceTrack === 'business'
-                    ? [
-                        {
-                          href: '/app?agent=GROW_BUSINESS',
-                          title: 'Grow My Business',
-                          desc: 'Find B2B leads, send personalized emails & forms',
-                          badge: 'AI Sales',
-                          icon: Rocket,
-                          accent: '#38bdf8',
-                          bg: 'rgba(14, 165, 233, 0.12)',
-                          border: 'rgba(56, 189, 248, 0.38)',
-                        },
-                        {
-                          href: '/app?agent=MEETING_AGENT',
-                          title: 'Get an AI Meeting Agent',
-                          desc: 'Live AI Twin attends Meet, Zoom & Teams for you',
-                          badge: fmtHourly(livePricing.hireAgentHourlyRateUsd),
-                          icon: Video,
-                          accent: '#a78bfa',
-                          bg: 'rgba(139, 92, 246, 0.12)',
-                          border: 'rgba(167, 139, 250, 0.38)',
-                        },
-                        {
-                          href: '/projects',
-                          title: 'Projects & AI Pitch',
-                          desc: 'Launch an AI Pitch Room or back real ventures',
-                          badge: 'Founders',
-                          icon: TrendingUp,
-                          accent: '#fbbf24',
-                          bg: 'rgba(255, 255, 255, 0.04)',
-                          border: 'rgba(255, 255, 255, 0.14)',
-                        },
-                      ]
-                    : [
-                        {
-                          href: '/company/register',
-                          title: 'Register Company / Agency',
-                          desc: 'Post jobs & let AI run first-round video interviews',
-                          badge: 'Employers',
-                          icon: Building2,
-                          accent: '#10b981',
-                          bg: 'rgba(16, 185, 129, 0.12)',
-                          border: 'rgba(16, 185, 129, 0.38)',
-                        },
-                        {
-                          href: '/company/dashboard',
-                          title: 'Open Company Portal',
-                          desc: 'Review ranked candidate scorecards & transcripts',
-                          badge: 'Dashboard',
-                          icon: ClipboardCheck,
-                          accent: '#7dd3fc',
-                          bg: 'rgba(255, 255, 255, 0.04)',
-                          border: 'rgba(255, 255, 255, 0.14)',
-                        },
-                        {
-                          href: '/vacancies',
-                          title: 'View Public Job Board',
-                          desc: 'See how your open roles appear to candidates',
-                          badge: 'Live Board',
-                          icon: Briefcase,
-                          accent: '#a78bfa',
-                          bg: 'rgba(255, 255, 255, 0.04)',
-                          border: 'rgba(255, 255, 255, 0.14)',
-                        },
-                      ]
                 ).map((card: {
                   href: string;
                   title: string;
