@@ -2490,6 +2490,38 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     }
   });
 
+  app.post('/api/v1/grow-business/campaigns/:id/social-posts', async (request, reply) => {
+    const params = z.object({ id: z.string().min(1) }).parse(request.params);
+    try {
+      const posts = await businessGrowthService.generateSelfPromoSocialPosts(params.id);
+      return { ok: true, data: posts };
+    } catch {
+      return reply.status(404).send({ ok: false, error: 'Campaign not found' });
+    }
+  });
+
+  app.get('/api/v1/referrals/summary', async (request, reply) => {
+    const query = z.object({ userUid: z.string().min(1) }).parse(request.query);
+    if (!query.userUid || query.userUid === 'guest-user') {
+      return reply.status(400).send({ ok: false, error: 'Valid signed-in userUid required' });
+    }
+    return { ok: true, data: deps.repository.getReferralSummary(query.userUid) };
+  });
+
+  app.post('/api/v1/referrals/claim', async (request, reply) => {
+    const body = z
+      .object({
+        userUid: z.string().min(1),
+        referrerUid: z.string().min(1),
+      })
+      .parse(request.body ?? {});
+    const res = await deps.repository.claimReferralBonus(body.userUid, body.referrerUid);
+    if (!res.claimed && res.reason === 'invalid_user') {
+      return reply.status(400).send({ ok: false, error: 'Invalid user or referrer' });
+    }
+    return { ok: true, data: res };
+  });
+
   app.post(
     '/api/v1/grow-business/campaigns/:id/leads/:leadId/approve-reply',
     async (request, reply) => {

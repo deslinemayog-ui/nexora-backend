@@ -663,5 +663,28 @@ describe('AI Email Verification Pipeline (Context Extractor, MX Check & AI Gatek
     });
     expect(blockedPortRes.reachable).toBe(true);
     expect(blockedPortRes.definitive).toBe(false);
+
+    // When ENABLE_SMTP_RCPT_PROBE !== 'true' and no custom smtpProbeFn is passed, skips active port-25 probing
+    const prevProbeFlag = process.env.ENABLE_SMTP_RCPT_PROBE;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevVitest = process.env.VITEST;
+    delete process.env.ENABLE_SMTP_RCPT_PROBE;
+    delete process.env.VITEST;
+    process.env.NODE_ENV = 'production';
+    try {
+      const gatedRes = await verifyEmailMailboxReachable('hello@realorg.co.za', {
+        skipCache: true,
+        resolver: async () => [{ exchange: 'mx1.realorg.co.za', priority: 10 }],
+      });
+      expect(gatedRes.reachable).toBe(true);
+      expect(gatedRes.definitive).toBe(false);
+      expect(gatedRes.reason).toBe('smtp_probe_disabled_mx_ok');
+    } finally {
+      if (prevProbeFlag === undefined) delete process.env.ENABLE_SMTP_RCPT_PROBE;
+      else process.env.ENABLE_SMTP_RCPT_PROBE = prevProbeFlag;
+      if (prevVitest === undefined) delete process.env.VITEST;
+      else process.env.VITEST = prevVitest;
+      process.env.NODE_ENV = prevNodeEnv;
+    }
   });
 });

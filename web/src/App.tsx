@@ -584,6 +584,13 @@ export const App: React.FC = () => {
     billingUnit?: 'per_submission' | 'per_hour' | 'per_minute';
   }>>([]);
   const [walletBalanceDollars, setWalletBalanceDollars] = useState<string>('0.00');
+  const [referralSummary, setReferralSummary] = useState<{
+    referralLink: string;
+    referralCount: number;
+    totalEarnedCents: number;
+    bonusPerReferralCents: number;
+  } | null>(null);
+  const [referralCopied, setReferralCopied] = useState(false);
   const [submissionLimit, setSubmissionLimit] = useState<number>(3);
   const [showTopUpModal, setShowTopUpModal] = useState(false);
   const [showAutopilotModal, setShowAutopilotModal] = useState(false);
@@ -655,6 +662,50 @@ export const App: React.FC = () => {
     const min = String(now.getMinutes()).padStart(2, '0');
     return `${baseTitle} - ${yyyy}-${mm}-${dd} ${hh}:${min}`;
   };
+
+  useEffect(() => {
+    try {
+      const ref = new URLSearchParams(window.location.search).get('ref')?.trim();
+      if (ref) {
+        window.localStorage.setItem('nexora_pending_ref', ref);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    const uid = currentUser?.uid;
+    if (!uid || uid === 'guest-user') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const pendingRef = window.localStorage.getItem('nexora_pending_ref')?.trim();
+        if (pendingRef && pendingRef !== uid) {
+          const claimRes = await apiFetch('/api/v1/referrals/claim', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ userUid: uid, referrerUid: pendingRef }),
+          });
+          const claimJson = await claimRes.json().catch(() => null);
+          window.localStorage.removeItem('nexora_pending_ref');
+          if (!cancelled && claimJson?.ok && claimJson?.data?.claimed && claimJson?.data?.wallet?.balanceDollars) {
+            setWalletBalanceDollars(claimJson.data.wallet.balanceDollars);
+          }
+        }
+        const sumRes = await apiFetch(`/api/v1/referrals/summary?userUid=${encodeURIComponent(uid)}`);
+        const sumJson = await sumRes.json().catch(() => null);
+        if (!cancelled && sumRes.ok && sumJson?.ok && sumJson?.data) {
+          setReferralSummary(sumJson.data);
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.uid]);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -9683,6 +9734,51 @@ export const App: React.FC = () => {
               >
                 {isProcessingPaystack ? 'Verifying with Paystack...' : `Verify Payment (${pendingPaystackRef})`}
               </button>
+            )}
+
+            {referralSummary && (
+              <div
+                style={{
+                  marginTop: '12px',
+                  marginBottom: '10px',
+                  padding: '12px',
+                  borderRadius: '10px',
+                  background: 'rgba(16, 185, 129, 0.1)',
+                  border: '1px solid rgba(16, 185, 129, 0.3)',
+                }}
+              >
+                <div className="flex items-center justify-between" style={{ marginBottom: '6px' }}>
+                  <span className="text-xs font-bold text-emerald-300">
+                    Invite Friends &amp; Earn ${(referralSummary.bonusPerReferralCents / 100).toFixed(2)} Each
+                  </span>
+                  <span className="text-[11px] text-slate-300">
+                    {referralSummary.referralCount} invited • ${(referralSummary.totalEarnedCents / 100).toFixed(2)} earned
+                  </span>
+                </div>
+                <div className="flex items-center gap-2" style={{ flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(referralSummary.referralLink);
+                      setReferralCopied(true);
+                      setTimeout(() => setReferralCopied(false), 2000);
+                    }}
+                    className="chat-action-btn"
+                    style={{ fontSize: '11px', padding: '6px 10px' }}
+                  >
+                    {referralCopied ? 'Copied Invite Link ✓' : 'Copy Referral Link'}
+                  </button>
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(`Try Nexora AI — autonomous AI agents for jobs, scholarships, visas & business growth. Sign up with my link and we both get $1.00 free credits: ${referralSummary.referralLink}`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="chat-action-btn primary"
+                    style={{ fontSize: '11px', padding: '6px 10px', textDecoration: 'none' }}
+                  >
+                    Share on WhatsApp
+                  </a>
+                </div>
+              </div>
             )}
 
             <div className="text-xs text-slate-500" style={{ textAlign: 'center' }}>

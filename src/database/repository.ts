@@ -1828,4 +1828,128 @@ export class NexoraRepository {
       balanceDollars: (next / 100).toFixed(2),
     };
   }
+
+  private referralStoreLoaded = false;
+  private referredByUid = new Map<string, string>();
+  private referralCounts = new Map<string, number>();
+  private referralEarnedCents = new Map<string, number>();
+
+  private getReferralStorePath(): string {
+    return path.resolve(process.cwd(), 'storage', 'referrals.json');
+  }
+
+  private loadReferralStore(): void {
+    if (this.referralStoreLoaded) return;
+    this.referralStoreLoaded = true;
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
+    try {
+      const raw = fs.readFileSync(this.getReferralStorePath(), 'utf8');
+      const parsed = JSON.parse(raw) as {
+        referredByUid?: Record<string, string>;
+        referralCounts?: Record<string, number>;
+        referralEarnedCents?: Record<string, number>;
+      };
+      for (const [k, v] of Object.entries(parsed.referredByUid || {})) {
+        this.referredByUid.set(k, v);
+      }
+      for (const [k, v] of Object.entries(parsed.referralCounts || {})) {
+        this.referralCounts.set(k, Number(v) || 0);
+      }
+      for (const [k, v] of Object.entries(parsed.referralEarnedCents || {})) {
+        this.referralEarnedCents.set(k, Number(v) || 0);
+      }
+    } catch {
+      // ignore missing file
+    }
+  }
+
+  private saveReferralStore(): void {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
+    try {
+      const storePath = this.getReferralStorePath();
+      fs.mkdirSync(path.dirname(storePath), { recursive: true });
+      fs.writeFileSync(
+        storePath,
+        JSON.stringify(
+          {
+            referredByUid: Object.fromEntries(this.referredByUid.entries()),
+            referralCounts: Object.fromEntries(this.referralCounts.entries()),
+            referralEarnedCents: Object.fromEntries(this.referralEarnedCents.entries()),
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+    } catch {
+      // non-fatal
+    }
+  }
+
+  public getReferralSummary(userUid: string): {
+    referralCode: string;
+    referralLink: string;
+    referralCount: number;
+    totalEarnedCents: number;
+    bonusPerReferralCents: number;
+  } {
+    this.loadReferralStore();
+    const cleanUid = String(userUid || '').trim();
+    const baseUrl = (process.env.PUBLIC_WEB_URL || 'https://nexora.empirelabs.digital').replace(
+      /\/+$/,
+      '',
+    );
+    return {
+      referralCode: cleanUid,
+      referralLink: `${baseUrl}/app?ref=${encodeURIComponent(cleanUid)}`,
+      referralCount: this.referralCounts.get(cleanUid) || 0,
+      totalEarnedCents: this.referralEarnedCents.get(cleanUid) || 0,
+      bonusPerReferralCents: Number(process.env.REFERRAL_BONUS_CENTS || 100),
+    };
+  }
+
+  public async claimReferralBonus(
+    newUserUid: string,
+    referrerUid: string,
+  ): Promise<{
+    claimed: boolean;
+    alreadyClaimed?: boolean;
+    reason?: string;
+    bonusCents: number;
+    wallet?: { balanceCents: number; balanceDollars: string };
+  }> {
+    this.loadReferralStore();
+    const cleanNew = String(newUserUid || '').trim();
+    const cleanRef = String(referrerUid || '').trim();
+    const bonusCents = Math.max(0, Number(process.env.REFERRAL_BONUS_CENTS || 100));
+
+    if (!cleanNew || !cleanRef || cleanNew === 'guest-user' || cleanRef === 'guest-user') {
+      return { claimed: false, reason: 'invalid_user', bonusCents };
+    }
+    if (cleanNew === cleanRef) {
+      return { claimed: false, reason: 'self_referral_not_allowed', bonusCents };
+    }
+    if (this.referredByUid.has(cleanNew)) {
+      return { claimed: false, alreadyClaimed: true, reason: 'already_claimed', bonusCents };
+    }
+
+    this.referredByUid.set(cleanNew, cleanRef);
+    this.referralCounts.set(cleanRef, (this.referralCounts.get(cleanRef) || 0) + 1);
+    this.referralEarnedCents.set(cleanRef, (this.referralEarnedCents.get(cleanRef) || 0) + bonusCents);
+    this.saveReferralStore();
+
+    const [newWallet] = await Promise.all([
+      this.addWalletCredits(cleanNew, bonusCents, `referral-bonus:referred:${cleanNew}`, cleanNew),
+      this.addWalletCredits(cleanRef, bonusCents, `referral-bonus:referrer:${cleanNew}`, cleanRef),
+    ]);
+
+    return {
+      claimed: true,
+      bonusCents,
+      wallet: {
+        balanceCents: newWallet.balanceCents,
+        balanceDollars: newWallet.balanceDollars,
+      },
+    };
+  }
 }

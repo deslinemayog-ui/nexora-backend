@@ -709,6 +709,12 @@ export async function verifyEmailMailboxReachable(
     return { reachable: true, definitive: false, reason: mxCheck.reason };
   }
 
+  // Gate live port-25 SMTP RCPT TO probing behind ENABLE_SMTP_RCPT_PROBE=true
+  // so default discovery protects VPS IP & domain reputation using safe DNS MX checks + bounce refunds.
+  if (!options?.smtpProbeFn && process.env.ENABLE_SMTP_RCPT_PROBE !== 'true') {
+    return { reachable: true, definitive: false, reason: 'smtp_probe_disabled_mx_ok', mxHost };
+  }
+
   const probe = options?.smtpProbeFn ?? defaultSmtpRcptProbe;
   const probeRes = await probe(mxHost, clean, options?.timeoutMs ?? 3500).catch(() => ({
     accepted: true,

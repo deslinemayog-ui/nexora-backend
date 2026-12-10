@@ -34,6 +34,9 @@ export const PublicVacancyPage: React.FC<PublicVacancyPageProps> = ({ vacancyId,
           setError(json?.error || 'Opportunity not found.');
         } else {
           setVacancy(json.data);
+          if (typeof document !== 'undefined' && json.data?.title) {
+            document.title = `${json.data.title} at ${json.data.organisationName || 'Employer'} — Apply with Nexora AI`;
+          }
         }
       } finally {
         setLoading(false);
@@ -113,6 +116,16 @@ export const PublicVacancyPage: React.FC<PublicVacancyPageProps> = ({ vacancyId,
                   {vacancy.location || vacancy.country} ({vacancy.workMode})
                 </span>
                 {vacancy.salaryRange && <span>• {vacancy.salaryRange}</span>}
+              </div>
+
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/app?agent=JOB_AGENT')}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+                >
+                  Auto-Apply in 1 Click with Nexora AI
+                </button>
               </div>
 
               <div className="mt-5 text-sm text-slate-200 whitespace-pre-wrap leading-relaxed">

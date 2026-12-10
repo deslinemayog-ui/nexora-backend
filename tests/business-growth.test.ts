@@ -1365,9 +1365,11 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
   it('automatically refunds user wallet credits for bounced Grow Business emails (idempotently)', async () => {
     await setEmailDeliveryConfig('LIVE', 'info@empiredigitals.org', true);
     const app = await createNexoraApplication({ useInMemoryStores: true });
-    const uid = 'biz-refund-user-1';
+    businessGrowthService.bindServices({ repository: app.repository });
+    const uid = `biz-refund-user-${Date.now()}`;
+    const receiptId = `BIZ-REF-${Date.now()}`;
 
-    await app.repository.addWalletCredits(uid, 500, 'seed-test-wallet', uid);
+    await app.repository.addWalletCredits(uid, 500, `seed-${uid}`, uid);
     const beforeWallet = await app.repository.getCustomerWallet(uid, uid);
 
     const campaign = await businessGrowthService.createCampaignAndBuildKit({
@@ -1384,7 +1386,7 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
       id: 'lead-refund-bounce-1',
       campaignId: campaign.id,
       userUid: uid,
-      receiptId: 'BIZ-REFUND1',
+      receiptId,
       companyName: 'Bounced Fund',
       websiteUrl: 'https://bouncedfund.org.za',
       contactEmail: 'dead@bouncedfund.org.za',
@@ -1433,5 +1435,54 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     expect(poll2.refundedCount).toBe(0);
     const walletAfterSecondPoll = await app.repository.getCustomerWallet(uid, uid);
     expect(walletAfterSecondPoll.balanceCents).toBe(afterWallet.balanceCents);
+
+    // Referral bonus & self-advertising social post generator
+    const uniqueSuffix = Date.now();
+    const referrerUid = `ref-user-1-${uniqueSuffix}`;
+    const referredUid = `ref-user-2-${uniqueSuffix}`;
+    await app.repository.addWalletCredits(referrerUid, 200, `seed-referrer-${uniqueSuffix}`, referrerUid);
+    await app.repository.addWalletCredits(referredUid, 200, `seed-referred-${uniqueSuffix}`, referredUid);
+
+    const selfClaim = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/referrals/claim',
+      payload: { userUid: referrerUid, referrerUid },
+    });
+    expect(selfClaim.json().data.claimed).toBe(false);
+
+    const validClaim = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/referrals/claim',
+      payload: { userUid: referredUid, referrerUid },
+    });
+    expect(validClaim.json().data.claimed).toBe(true);
+    expect(validClaim.json().data.wallet.balanceCents).toBe(800);
+
+    // Idempotent duplicate claim fails cleanly
+    const dupClaim = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/referrals/claim',
+      payload: { userUid: referredUid, referrerUid },
+    });
+    expect(dupClaim.json().data.claimed).toBe(false);
+    expect(dupClaim.json().data.alreadyClaimed).toBe(true);
+
+    const refSummary = await app.apiServer.inject({
+      method: 'GET',
+      url: `/api/v1/referrals/summary?userUid=${referrerUid}`,
+    });
+    expect(refSummary.json().data.referralCount).toBe(1);
+    expect(refSummary.json().data.totalEarnedCents).toBe(100);
+    expect(refSummary.json().data.referralLink).toContain(`ref=${referrerUid}`);
+
+    const socialRes = await app.apiServer.inject({
+      method: 'POST',
+      url: `/api/v1/grow-business/campaigns/${campaign.id}/social-posts`,
+      payload: {},
+    });
+    expect(socialRes.statusCode).toBe(200);
+    const socialData = socialRes.json().data;
+    expect(socialData.linkedin).toContain('Nexora AI');
+    expect(socialData.whatsapp).toContain('Nexora AI');
   }, 30000);
 });

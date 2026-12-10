@@ -278,6 +278,12 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
   const [leads, setLeads] = useState<GrowBusinessLeadItem[]>([]);
   const [activeTab, setActiveTab] = useState<'pending' | 'sent' | 'kit' | 'inbox'>('pending');
   const [loading, setLoading] = useState(false);
+  const [promoPosts, setPromoPosts] = useState<{
+    linkedin: string;
+    facebook: string;
+    whatsapp: string;
+    x: string;
+  } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
 
@@ -3059,6 +3065,87 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                         <RefreshCw className="w-3.5 h-3.5" />
                         <span>{busyAction === 'rebuild' ? 'Rebuilding...' : 'Rebuild Kit'}</span>
                       </button>
+                      <button
+                        type="button"
+                        disabled={busyAction === 'social'}
+                        onClick={async () => {
+                          setBusyAction('social');
+                          try {
+                            const res = await apiFetch(
+                              `/api/v1/grow-business/campaigns/${encodeURIComponent(selectedCampaign.id)}/social-posts`,
+                              { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+                            );
+                            const j = await res.json().catch(() => null);
+                            if (res.ok && j?.data) {
+                              setPromoPosts(j.data);
+                              showInfo('Generated LinkedIn, Facebook, WhatsApp & X promo posts.');
+                            }
+                          } finally {
+                            setBusyAction(null);
+                          }
+                        }}
+                        style={secondaryBtnStyle}
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                        <span>{busyAction === 'social' ? 'Generating...' : 'Generate Promo Posts'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {promoPosts && (
+                  <div style={cardStyle}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                      <strong style={{ fontSize: '14px', color: '#fff' }}>
+                        Self-Advertising Social Promo Posts
+                      </strong>
+                      <button
+                        type="button"
+                        onClick={() => setPromoPosts(null)}
+                        style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: '12px' }}
+                      >
+                        Hide
+                      </button>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '10px' }}>
+                      {(
+                        [
+                          ['LinkedIn', promoPosts.linkedin],
+                          ['Facebook', promoPosts.facebook],
+                          ['WhatsApp Status / Channel', promoPosts.whatsapp],
+                          ['X / Twitter', promoPosts.x],
+                        ] as const
+                      ).map(([label, text]) => (
+                        <div
+                          key={label}
+                          style={{
+                            background: 'rgba(15, 23, 42, 0.78)',
+                            border: '1px solid rgba(148, 163, 184, 0.16)',
+                            borderRadius: '10px',
+                            padding: '10px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '8px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#7dd3fc' }}>{label}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(text);
+                                showInfo(`Copied ${label} post.`);
+                              }}
+                              style={{ ...secondaryBtnStyle, padding: '3px 8px', fontSize: '11px' }}
+                            >
+                              Copy
+                            </button>
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: '#cbd5e1', whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
+                            {text}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

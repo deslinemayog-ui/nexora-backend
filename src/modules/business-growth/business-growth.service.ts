@@ -3697,6 +3697,57 @@ Return JSON ONLY:
 
     return { ok: true, lead };
   }
+
+  public async generateSelfPromoSocialPosts(campaignId: string): Promise<{
+    linkedin: string;
+    facebook: string;
+    whatsapp: string;
+    x: string;
+  }> {
+    await businessGrowthStore.ensureFresh();
+    const campaign = businessGrowthStore.getCampaign(campaignId);
+    if (!campaign) throw new Error(`Campaign not found: ${campaignId}`);
+    this.ensureSalesRoomUrls(campaign);
+
+    const link = this.getEffectiveMeetingLink(campaign) || getPublicWebBaseUrl();
+    const headline = campaign.outreachKit?.headline || `${campaign.companyName} for ${campaign.targetCustomer}`;
+    const valueProp = campaign.outreachKit?.valueProposition || campaign.companyKnowledgeText.slice(0, 260);
+    const regionText = campaign.targetRegion ? ` across ${campaign.targetRegion}` : '';
+
+    const fallback = {
+      linkedin: `${headline}\n\n${valueProp}\n\nBuilt for ${campaign.targetCustomer}${regionText}.\n\nExplore our interactive overview & talk live with our AI representative:\n${link}`,
+      facebook: `🚀 ${headline}\n\n${valueProp}\n\n👉 Try it live or connect with ${campaign.companyName} here: ${link}`,
+      whatsapp: `*${campaign.companyName}*\n${headline}\n\n${valueProp}\n\nSee how it works live:\n${link}`,
+      x: `${headline} — built for ${campaign.targetCustomer}${regionText}. See it live: ${link}`,
+    };
+
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+      return fallback;
+    }
+
+    const ai = await callOpenClawJson(
+      `Write 4 crisp, authentic promotional social posts for "${campaign.companyName}" targeting "${campaign.targetCustomer}"${regionText}.
+VALUE PROPOSITION: ${valueProp}
+CALL TO ACTION LINK (MUST include verbatim): ${link}
+Return ONLY valid JSON:
+{
+  "linkedin": "120-180 word LinkedIn post with a strong hook and CTA link",
+  "facebook": "80-120 word friendly Facebook post with CTA link",
+  "whatsapp": "60-90 word WhatsApp Status/Channel broadcast using *bold* highlights and CTA link",
+  "x": "max 260 char punchy X/Twitter post with CTA link"
+}`,
+      campaign.userUid || campaign.id,
+      'You are a sharp B2B & community growth marketer. Output ONLY valid JSON.',
+      12000,
+    ).catch(() => null);
+
+    return {
+      linkedin: typeof ai?.linkedin === 'string' && ai.linkedin.trim() ? ai.linkedin.trim() : fallback.linkedin,
+      facebook: typeof ai?.facebook === 'string' && ai.facebook.trim() ? ai.facebook.trim() : fallback.facebook,
+      whatsapp: typeof ai?.whatsapp === 'string' && ai.whatsapp.trim() ? ai.whatsapp.trim() : fallback.whatsapp,
+      x: typeof ai?.x === 'string' && ai.x.trim() ? ai.x.trim() : fallback.x,
+    };
+  }
 }
 
 export const businessGrowthService = new BusinessGrowthService();
