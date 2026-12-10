@@ -937,7 +937,20 @@ export class WhatsAppConciergeService {
       const typedMatch = text.match(
         /^(?:(?:approve|approved|submit|apply|proceed)\s+)?(\d{1,4})$/i,
       );
-      if (!typedMatch?.[1] || Number(typedMatch[1]) < 1) {
+      if (typedMatch?.[1] && Number(typedMatch[1]) >= 1) {
+        const typedCount = Number(typedMatch[1]);
+        return this.handleSubmissionCountPick(
+          identity,
+          customerId,
+          activeSession.agentType,
+          typedCount,
+          repository,
+        );
+      }
+      // If user typed a natural sentence/edit request (e.g. "add a qualification"), exit count mode and handle normally
+      if (/[a-zA-Z]{3,}/.test(text) && !/^\d+$/.test(text.trim())) {
+        this.activeSessions.delete(phone);
+      } else {
         return interactiveResult(
           {
             kind: 'buttons',
@@ -953,14 +966,6 @@ export class WhatsAppConciergeService {
           activeSession.agentType,
         );
       }
-      const typedCount = Number(typedMatch[1]);
-      return this.handleSubmissionCountPick(
-        identity,
-        customerId,
-        activeSession.agentType,
-        typedCount,
-        repository,
-      );
     }
     if (activeSession?.kind === 'REDESIGN_BRIEF') {
       return this.executeAiRedesign(activeSession, identity, text);

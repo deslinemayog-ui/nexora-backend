@@ -146,6 +146,9 @@ export interface ISpecialistAgent {
 const latestDraftedDocBySession = new Map<string, string>();
 const latestReviewedPdfBySession = new Map<string, GeneratedDocumentResult>();
 
+export const CV_EDIT_OR_REGEN_INTENT_RE =
+  /\b(?:regenerate|re-generate|recreate|rebuild|redesign|revamp|overhaul|rewrite|update|edit|change|modify|fix|polish|improve|expand|lengthen|shorten|redo|re-do|didn'?t\s+add|forgot\s+to\s+add|missed|missing|include|should\s+include|remove\s+(?:a|an|the|my|this|that)?\s*(?:qualification|project|skill|experience|role|job|section|education)|my\s+name\s+is|2\s*-?\s*page|two\s*-?\s*page|montserrat|font\s+is|looks\s+weak)\b|\badd\b[^\n]{0,45}\b(?:qualification|qualifications|degree|diploma|certificate|certification|certifications|project|projects|skill|skills|experience|role|job|section|summary|portfolio|education|award|honour|detail|details)\b/i;
+
 export abstract class BaseSpecialistAgent implements ISpecialistAgent {
   public abstract readonly agentType: AgentType;
   public abstract readonly name: string;
@@ -772,8 +775,7 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
       // ==================================================================================
       // JOB_AGENT Dedicated Autonomous Executive CV Synthesis & Regeneration Workflow
       // ==================================================================================
-      const cvEditOrRegenIntentRe =
-        /\b(?:regenerate|re-generate|recreate|rebuild|redesign|revamp|overhaul|rewrite|update|edit|change|modify|fix|polish|improve|expand|lengthen|redo|re-do|didn'?t\s+add|forgot\s+to\s+add|missed|missing|include|should\s+include|add\s+(?:the|my|this|that|it|more|projects?)|my\s+name\s+is|2\s*-?\s*page|two\s*-?\s*page|montserrat|font\s+is|looks\s+weak)\b/i;
+      const cvEditOrRegenIntentRe = CV_EDIT_OR_REGEN_INTENT_RE;
       const recentUserTurns = (context.conversationContext || [])
         .filter((m) => m.role === 'user')
         .slice(-4);

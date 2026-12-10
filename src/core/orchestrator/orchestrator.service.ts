@@ -10,6 +10,7 @@ import {
   TaskStatus,
 } from '../../database/types';
 import { agentRegistry, SpecialistAgentRegistry } from '../../agents/agent.registry';
+import { CV_EDIT_OR_REGEN_INTENT_RE } from '../../agents/base.agent';
 import { ApprovalService } from '../../approvals/approval.service';
 import { WhatsAppService } from '../../channels/whatsapp/whatsapp.service';
 import { IncomingWhatsAppMessage } from '../../channels/whatsapp/whatsapp.types';
@@ -743,8 +744,24 @@ export class OrchestratorService {
       }
 
       // Step 6: Select Specialist Agent
+      const pinnedAgent =
+        isRealWhatsAppTurn && waIdentity
+          ? whatsappConciergeService.getPinnedAgent(waIdentity.phoneDigits)
+          : undefined;
+      const isNaturalDocEdit =
+        CV_EDIT_OR_REGEN_INTENT_RE.test(effectiveText) &&
+        (detected.specialistAgent === AgentType.RESEARCH_AGENT ||
+          detected.specialistAgent === AgentType.JOB_AGENT ||
+          /\b(?:cv|resume|qualification|degree|diploma|certificate|montserrat|2\s*-?\s*page)\b/i.test(
+            effectiveText,
+          ));
       const routedAgentType =
         effectivePreferredAgent ??
+        (isNaturalDocEdit
+          ? pinnedAgent && pinnedAgent !== AgentType.RESEARCH_AGENT
+            ? pinnedAgent
+            : AgentType.JOB_AGENT
+          : undefined) ??
         activeProjectBundle?.project.assignedSpecialist ??
         detected.specialistAgent;
       const specialistAgent = this.registry.getAgent(routedAgentType);

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'fs/promises';
 import pdfParse from 'pdf-parse';
 import { documentGeneratorService } from '../src/tools/document-generator.service';
+import { CV_EDIT_OR_REGEN_INTENT_RE } from '../src/agents/base.agent';
 import { parseCandidateContextFromMessages } from '../src/tools/scholarship-and-cv-documents.service';
 
 const JAMES_PHIRI_CV_MARKDOWN = `# 📄 CURRICULUM VITAE — James Phiri
@@ -81,6 +82,11 @@ describe('End-to-End CV PDF Generation', () => {
     expect(ctx.targetRole.toLowerCase()).toContain('full stack developer');
     expect(ctx.portfolioUrl).toBe('www.empirelabs.digital');
     expect(ctx.requestedPages).toBe(2);
+
+    expect(CV_EDIT_OR_REGEN_INTENT_RE.test('add a qualification')).toBe(true);
+    expect(CV_EDIT_OR_REGEN_INTENT_RE.test('add my BSc Computer Science degree')).toBe(true);
+    expect(CV_EDIT_OR_REGEN_INTENT_RE.test('please include Nexora AI project')).toBe(true);
+    expect(CV_EDIT_OR_REGEN_INTENT_RE.test('update my role to Senior Developer')).toBe(true);
   });
 
   it('generates a 2-page Executive CV in Montserrat with separate Work Experience and Key Projects sections', async () => {
