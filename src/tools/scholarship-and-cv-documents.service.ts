@@ -35,6 +35,7 @@ export interface CandidateCvContextInput {
   portfolioUrl?: string;
   notes?: string;
   uploadedCvText?: string;
+  requestedPages?: number;
 }
 
 export function parseScholarshipContextFromMessages(
@@ -128,6 +129,12 @@ export function parseCandidateContextFromMessages(
     .replace(/\[(?:DRAFT_CV|INTERVIEW_FIRST|DO_NOT_DRAFT_NEW_DOCUMENT)\]/gi, '')
     .trim();
 
+  const pageMatch = clean.match(/\b(?:at\s+least\s+(?:a\s+)?)?(?:(1|2|3|4)|(one|two|three|four))\s*-?\s*pages?\b/i);
+  const wordToNum: Record<string, number> = { one: 1, two: 2, three: 3, four: 4 };
+  const requestedPages = pageMatch
+    ? Math.max(1, Math.min(4, Number(pageMatch[1] || wordToNum[(pageMatch[2] || '').toLowerCase()] || 1)))
+    : undefined;
+
   return {
     candidateName: (nameMatch?.[1] || fallback.candidateName || 'Candidate').trim(),
     targetRole: (roleMatch || 'Skilled Professional').trim(),
@@ -136,6 +143,7 @@ export function parseCandidateContextFromMessages(
     location: (locMatch || fallback.location || 'South Africa / Remote').trim(),
     portfolioUrl: portfolioMatch?.[1]?.trim(),
     notes: rawNotes.slice(0, 5000),
+    requestedPages,
   };
 }
 
@@ -395,27 +403,31 @@ ${ctx.uploadedCvText ? `\nEXISTING CV CONTENT:\n${ctx.uploadedCvText.slice(0, 50
 \nBACKGROUND, PROJECTS & USER EDIT INSTRUCTIONS (MUST INCLUDE ALL REQUESTED PROJECTS, NAME, AND DEPTH):\n${ctx.notes || 'Not provided'}
 
 CRITICAL RULES:
+- WORK EXPERIENCE vs KEY PROJECTS MUST BE SEPARATE SECTIONS: Put formal employment/company roles in "experienceItems", and put software products, platforms, and portfolio builds (such as Nexora AI, MrDocs, PlayMyJam, etc.) in "projects" with structured highlights, tech stack, and URL. Never omit requested projects!
 - Include EVERY project, technology, and edit the user explicitly asked to add or include in BACKGROUND & NOTES (even if it wasn't in the older CV).
-- If the user asked for a 2-page or comprehensive CV, provide rich 4-5 bullet highlights per role and up to 4 detailed project entries so the CV spans a full, well-paced 2 pages.
+- TARGET PAGE COUNT: ${ctx.requestedPages ? `${ctx.requestedPages} full page(s)` : '1-2 executive pages'}. ${(ctx.requestedPages || 1) >= 2 ? 'Write thorough 4-5 measurable bullet highlights per work role and 2-4 crisp bullet highlights per project so the CV naturally spans 2 full, executive-grade pages.' : 'Keep bullets crisp and high-impact.'}
 
 Return STRICT JSON ONLY:
 {
   "targetRole": "clear professional headline",
   "summary": "3-sentence impactful professional summary tailored to targetRole",
-  "skills": ["8 to 16 concrete verified skills"],
+  "skills": ["8 to 18 concrete verified skills"],
   "experienceItems": [
     {
       "role": "Job Title",
       "company": "Company or Organization",
       "period": "e.g. 2022 – Present",
-      "highlights": ["3-4 measurable action-verb bullet points"]
+      "highlights": ["4-5 measurable action-verb bullet points"]
     }
   ],
   "projects": [
     {
       "name": "Project Name",
-      "description": "1-2 sentence real technical/impact description",
-      "tech": "Key tools/stack"
+      "role": "Lead Developer / Creator (optional)",
+      "url": "https://... (optional)",
+      "description": "1-2 sentence executive overview of the product/problem solved",
+      "tech": "Key tools/stack",
+      "highlights": ["2-4 concrete technical/architecture & impact bullet points"]
     }
   ],
   "educationItems": [
@@ -468,11 +480,16 @@ Return STRICT JSON ONLY:
       projects: Array.isArray(ai.projects)
         ? ai.projects
             .filter((p: any) => p?.name && p?.description)
-            .slice(0, 4)
+            .slice(0, 6)
             .map((p: any) => ({
               name: String(p.name),
+              role: p.role ? String(p.role) : undefined,
+              url: p.url ? String(p.url) : undefined,
               description: String(p.description),
               tech: p.tech ? String(p.tech) : undefined,
+              highlights: Array.isArray(p.highlights)
+                ? p.highlights.map(String).filter(Boolean).slice(0, 4)
+                : undefined,
             }))
         : undefined,
       educationItems:
@@ -487,6 +504,7 @@ Return STRICT JSON ONLY:
         ? ai.certifications.map(String).filter(Boolean).slice(0, 6)
         : undefined,
       isAcademic,
+      requestedPages: ctx.requestedPages,
     };
   }
 
@@ -530,6 +548,7 @@ Return STRICT JSON ONLY:
       },
     ],
     isAcademic,
+    requestedPages: ctx.requestedPages,
   };
 }
 

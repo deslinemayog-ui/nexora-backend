@@ -72,13 +72,71 @@ describe('End-to-End CV PDF Generation', () => {
     await fs.unlink(result.filePath).catch(() => {});
   }, 30000);
 
-  it('extracts candidate name correction, target role, and portfolio URL from conversational CV edit replies', () => {
+  it('extracts candidate name correction, target role, requestedPages, and portfolio URL from conversational CV edit replies', () => {
     const ctx = parseCandidateContextFromMessages(
-      `Please include Nexora AI and MrDocs. My portfolio is www.empirelabs.digital.\nmy name is Lameck Ndhlovu and I am a software dev.\nI'm looking for a senior role as a full stack developer or mobile developer using react native, nodeJS.`,
+      `Please include Nexora AI and MrDocs. I want at least a 2 page CV. My portfolio is www.empirelabs.digital.\nmy name is Lameck Ndhlovu and I am a software dev.\nI'm looking for a senior role as a full stack developer or mobile developer using react native, nodeJS.`,
       { candidateName: 'Micky' },
     );
     expect(ctx.candidateName).toBe('Lameck Ndhlovu');
     expect(ctx.targetRole.toLowerCase()).toContain('full stack developer');
     expect(ctx.portfolioUrl).toBe('www.empirelabs.digital');
+    expect(ctx.requestedPages).toBe(2);
   });
+
+  it('generates a 2-page Executive CV in Montserrat with separate Work Experience and Key Projects sections', async () => {
+    const res = await documentGeneratorService.generateCvPdf({
+      candidateName: 'Lameck Ndhlovu',
+      targetRole: 'Senior Full Stack & Mobile Developer',
+      email: 'lameck@empirelabs.digital',
+      location: 'South Africa (Remote / Hybrid)',
+      portfolioUrl: 'https://www.empirelabs.digital',
+      summary: 'Senior Full Stack and Mobile Software Developer specializing in React Native, Node.js, TypeScript, Google Cloud, AWS, and AI agent orchestration.',
+      skills: ['TypeScript', 'React Native', 'Redux', 'Node.js', 'PostgreSQL', 'Google Cloud', 'AWS', 'OpenClaw'],
+      experienceItems: [
+        {
+          role: 'Senior Full Stack Developer',
+          company: 'Empire Labs',
+          period: '2022 – Present',
+          highlights: [
+            'Architected production SaaS and mobile systems in Node.js, TypeScript, and React Native.',
+            'Deployed multi-region cloud infrastructure on Google Cloud Console and AWS.',
+          ],
+        },
+      ],
+      projects: [
+        {
+          name: 'Nexora AI',
+          role: 'Lead Architect',
+          url: 'https://nexora.empirelabs.digital',
+          tech: 'Node.js, TypeScript, Gemini, Nvidia, OpenClaw',
+          description: 'Autonomous AI workforce platform automating job applications, AI video interviews, and B2B outreach.',
+          highlights: [
+            'Integrated Gemini, Nvidia, and OpenClaw into a multi-agent execution pipeline.',
+            'Built real-time WhatsApp and Web orchestration with ATS PDF generation.',
+          ],
+        },
+        {
+          name: 'MrDocs',
+          role: 'Creator',
+          url: 'https://mrdocs.empirelabs.digital',
+          tech: 'React, Node.js, Playwright',
+          description: 'Automated document intelligence and executive PDF generation suite.',
+          highlights: ['Engineered structured document extraction and ATS-compliant PDF rendering.'],
+        },
+      ],
+      educationItems: [{ qualification: 'BSc Computer Science', institution: 'University' }],
+      requestedPages: 2,
+    });
+
+    const buf = await fs.readFile(res.filePath);
+    const parsed = await pdfParse(buf);
+    expect(parsed.numpages).toBeGreaterThanOrEqual(2);
+    expect(res.estimatedPages).toBeGreaterThanOrEqual(2);
+    expect(parsed.text).toContain('WORK EXPERIENCE');
+    expect(parsed.text).toContain('KEY PROJECTS & PORTFOLIO');
+    expect(parsed.text).toContain('Nexora AI');
+    expect(parsed.text).toContain('MrDocs');
+
+    await fs.unlink(res.filePath).catch(() => {});
+  }, 30000);
 });

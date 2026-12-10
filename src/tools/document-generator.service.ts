@@ -62,11 +62,15 @@ export interface CvPdfOptions {
   }>;
   projects?: Array<{
     name: string;
+    role?: string;
+    url?: string;
     description: string;
     tech?: string;
+    highlights?: string[];
   }>;
   certifications?: string[];
   isAcademic?: boolean;
+  requestedPages?: number;
 }
 
 export interface ScholarshipSopOptions {
@@ -1118,16 +1122,27 @@ export class DocumentGeneratorService {
     const projectsHtml =
       options.projects && options.projects.length > 0
         ? `
-      <div class="section-title">${options.isAcademic ? 'Research & Key Academic Projects' : 'Key Projects & Achievements'}</div>
-      <div class="projects-grid">
+      <div class="section-title${options.requestedPages && options.requestedPages >= 2 ? ' projects-section-title' : ''}">${options.isAcademic ? 'Research & Key Academic Projects' : 'Key Projects & Portfolio'}</div>
+      <div class="projects-list">
         ${options.projects
-          .slice(0, 4)
+          .slice(0, 6)
           .map(
             (proj) => `
-          <div class="project-card">
-            <div class="project-name">${this.escapeHtml(proj.name)}</div>
+          <div class="project-entry">
+            <div class="exp-top">
+              <div>
+                <span class="exp-role">${this.escapeHtml(proj.name)}</span>
+                ${proj.role ? `<span class="exp-sep"> — </span><span class="exp-company">${this.escapeHtml(proj.role)}</span>` : ''}
+              </div>
+              ${proj.url ? `<span class="project-url">${this.escapeHtml(proj.url)}</span>` : ''}
+            </div>
+            ${proj.tech ? `<div class="project-tech">Stack: ${this.escapeHtml(proj.tech)}</div>` : ''}
             <div class="project-desc">${this.escapeHtml(proj.description)}</div>
-            ${proj.tech ? `<div class="project-tech">${this.escapeHtml(proj.tech)}</div>` : ''}
+            ${
+              proj.highlights && proj.highlights.length > 0
+                ? `<ul class="exp-bullets">${proj.highlights.map((h) => `<li>${this.escapeHtml(h)}</li>`).join('')}</ul>`
+                : ''
+            }
           </div>`,
           )
           .join('')}
@@ -1156,36 +1171,55 @@ export class DocumentGeneratorService {
       </ul>`
         : '';
 
-    const htmlContent = `<!DOCTYPE html>
+    const embeddedFontCss = getEmbeddedMontserratFontCss();
+    const isMultiPage = (options.requestedPages || 1) >= 2;
+    const isCompactOnePage = options.requestedPages === 1;
+
+    const buildCvHtml = (forceExpandedForMultiPage = false): string => {
+      const bodyFontSize = forceExpandedForMultiPage
+        ? '11px'
+        : isMultiPage
+          ? '10.6px'
+          : isCompactOnePage
+            ? '9.8px'
+            : '10.2px';
+      const bodyLineHeight = forceExpandedForMultiPage ? '1.72' : isMultiPage ? '1.62' : '1.5';
+      const itemGap = forceExpandedForMultiPage ? '15px' : isMultiPage ? '13px' : '10px';
+      const sectionGap = forceExpandedForMultiPage ? '16px 0 9px 0' : isMultiPage ? '14px 0 8px 0' : '12px 0 7px 0';
+      const projectPageBreak = forceExpandedForMultiPage ? 'page-break-before: always;' : '';
+
+      return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
   <style>
-    * { box-sizing: border-box; font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-    body { font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; padding: 0; line-height: 1.5; }
-    .hero { background: ${headerGrad}; color: #ffffff; padding: 17px 22px; border-radius: 12px; margin-bottom: 13px; }
+    ${embeddedFontCss}
+    html, body, * { box-sizing: border-box; font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { color: #0f172a; margin: 0; padding: 0; font-size: ${bodyFontSize}; line-height: ${bodyLineHeight}; }
+    .hero { background: ${headerGrad}; color: #ffffff; padding: 18px 22px; border-radius: 10px; margin-bottom: 14px; }
     .hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-    .name { font-size: 21px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -0.4px; }
+    .name { font-size: 22px; font-weight: 800; color: #ffffff; margin: 0; letter-spacing: -0.35px; }
     .role { font-size: 11px; font-weight: 700; color: #7dd3fc; margin: 4px 0 0 0; text-transform: uppercase; letter-spacing: 0.9px; }
-    .contact-bar { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(148,163,184,0.28); font-size: 9.5px; color: #e2e8f0; }
-    .summary-box { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid ${accent}; border-radius: 0 10px 10px 0; padding: 9px 13px; font-size: 10px; color: #334155; line-height: 1.56; margin-bottom: 11px; }
-    .section-title { font-size: 10px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 3px; margin: 12px 0 7px 0; display: flex; align-items: center; gap: 7px; }
+    .contact-bar { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(148,163,184,0.28); font-size: 9.6px; color: #e2e8f0; }
+    .summary-box { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid ${accent}; border-radius: 0 8px 8px 0; padding: 10px 14px; font-size: ${bodyFontSize}; color: #334155; line-height: ${bodyLineHeight}; margin-bottom: 12px; }
+    .section-title { font-size: 10.2px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 1px; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 4px; margin: ${sectionGap}; display: flex; align-items: center; gap: 7px; }
     .section-title::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 2px; background: ${accent}; }
-    .exp-item { margin-bottom: 10px; page-break-inside: avoid; }
+    .projects-section-title { ${projectPageBreak} }
+    .exp-item { margin-bottom: ${itemGap}; page-break-inside: avoid; }
     .exp-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-    .exp-role { font-size: 11.5px; font-weight: 800; color: #0f172a; }
+    .exp-role { font-size: 11.4px; font-weight: 800; color: #0f172a; }
     .exp-sep { color: #94a3b8; }
-    .exp-company { font-size: 11.5px; font-weight: 700; color: ${accent}; }
-    .exp-period { font-size: 9.8px; font-weight: 700; color: #64748b; background: #f1f5f9; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
-    .exp-bullets { margin: 5px 0 0 16px; padding: 0; font-size: 10.2px; color: #334155; line-height: 1.55; }
-    .exp-bullets li { margin-bottom: 3px; }
-    .projects-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 6px; }
-    .project-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 11px; page-break-inside: avoid; }
-    .project-name { font-size: 10.5px; font-weight: 800; color: #0f172a; margin-bottom: 3px; }
-    .project-desc { font-size: 9.6px; color: #475569; line-height: 1.48; }
-    .project-tech { font-size: 8.8px; font-weight: 700; color: ${accent}; margin-top: 4px; }
-    .edu-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 6px; font-size: 10.5px; page-break-inside: avoid; }
-    .edu-year { font-size: 9.8px; font-weight: 700; color: #64748b; white-space: nowrap; }
+    .exp-company { font-size: 11.2px; font-weight: 700; color: ${accent}; }
+    .exp-period { font-size: 9.6px; font-weight: 700; color: #475569; background: #f1f5f9; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+    .exp-bullets { margin: 5px 0 0 16px; padding: 0; font-size: ${bodyFontSize}; color: #334155; line-height: ${bodyLineHeight}; }
+    .exp-bullets li { margin-bottom: 3.5px; }
+    .projects-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 6px; }
+    .project-entry { background: #f8fafc; border: 1px solid #e2e8f0; border-left: 3px solid ${accent}; border-radius: 0 8px 8px 0; padding: 10px 13px; page-break-inside: avoid; }
+    .project-url { font-size: 9.2px; font-weight: 600; color: ${accentText}; white-space: nowrap; }
+    .project-desc { font-size: ${bodyFontSize}; color: #334155; line-height: ${bodyLineHeight}; margin-top: 4px; }
+    .project-tech { font-size: 9.2px; font-weight: 700; color: ${accent}; margin-top: 3px; }
+    .edu-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 7px; font-size: ${bodyFontSize}; page-break-inside: avoid; }
+    .edu-year { font-size: 9.6px; font-weight: 700; color: #64748b; white-space: nowrap; }
   </style>
 </head>
 <body>
@@ -1202,12 +1236,13 @@ export class DocumentGeneratorService {
     ${contactParts.length > 0 ? `<div class="contact-bar">${contactParts.map((p) => `<span>${this.escapeHtml(p)}</span>`).join('')}</div>` : ''}
   </div>
 
+  <div class="section-title">Professional Summary</div>
   <div class="summary-box">${this.escapeHtml(options.summary)}</div>
 
-  <div class="section-title">${options.isAcademic ? 'Research Domains & Core Skills' : 'Core Competencies & Professional Skills'}</div>
-  <div style="margin-top:4px;">${skillsHtml}</div>
+  <div class="section-title">${options.isAcademic ? 'Research Domains & Core Skills' : 'Core Competencies & Technical Skills'}</div>
+  <div style="margin-top:4px;margin-bottom:4px;">${skillsHtml}</div>
 
-  <div class="section-title">${options.isAcademic ? 'Academic, Research & Professional Experience' : 'Professional Experience'}</div>
+  <div class="section-title">${options.isAcademic ? 'Academic, Research & Work Experience' : 'Work Experience'}</div>
   ${expHtml}
 
   ${projectsHtml}
@@ -1218,12 +1253,22 @@ export class DocumentGeneratorService {
   ${certsHtml}
 </body>
 </html>`;
+    };
 
-    const res = await this.renderHtmlToPdf(
-      htmlContent,
+    let res = await this.renderHtmlToPdf(
+      buildCvHtml(false),
       fileName,
       `${options.isAcademic ? 'Academic CV' : 'Curriculum Vitae'} — ${options.candidateName}`,
     );
+
+    if (isMultiPage && res.estimatedPages < (options.requestedPages || 2)) {
+      res = await this.renderHtmlToPdf(
+        buildCvHtml(true),
+        fileName,
+        `${options.isAcademic ? 'Academic CV' : 'Curriculum Vitae'} — ${options.candidateName}`,
+      );
+    }
+
     return {
       ...res,
       docKind: 'CV',
@@ -1768,6 +1813,17 @@ export class DocumentGeneratorService {
 
       const stats = await fs.stat(filePath);
       const pdfBuf = await fs.readFile(filePath).catch(() => null);
+      let actualPages = 1;
+      if (pdfBuf) {
+        try {
+          const parsedPdf = await pdfParse(pdfBuf);
+          if (typeof parsedPdf?.numpages === 'number' && parsedPdf.numpages >= 1) {
+            actualPages = parsedPdf.numpages;
+          }
+        } catch {
+          actualPages = 1;
+        }
+      }
       const firebaseUrl = pdfBuf
         ? await uploadToFirebaseStorage(`documents/${fileName}`, pdfBuf, 'application/pdf')
         : null;
@@ -1776,7 +1832,7 @@ export class DocumentGeneratorService {
         fileName,
         filePath,
         fileSizeBytes: stats.size,
-        estimatedPages: 1,
+        estimatedPages: actualPages,
         downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
         createdAt: new Date().toISOString(),
       };
