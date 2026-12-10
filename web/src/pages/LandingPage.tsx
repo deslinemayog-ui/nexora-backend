@@ -41,7 +41,8 @@ interface LandingPageProps {
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
-  const [heroTab, setHeroTab] = useState<'interview' | 'autopilot' | 'shortlist'>('interview');
+  const [heroTab, setHeroTab] = useState<'interview' | 'autopilot' | 'shortlist'>('autopilot');
+  const [audienceTrack, setAudienceTrack] = useState<'individuals' | 'business' | 'employers'>('individuals');
   const [audienceTab, setAudienceTab] = useState<'candidates' | 'companies'>('candidates');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [livePricing, setLivePricing] = useState<{
@@ -164,9 +165,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
       >
         <div
           style={{
-            maxWidth: '1200px',
+            maxWidth: '1440px',
             margin: '0 auto',
-            padding: '13px 20px',
+            padding: '13px 28px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -182,34 +183,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '20px',
-              fontSize: '13px',
+              gap: '22px',
+              fontSize: '13.5px',
               fontWeight: 600,
               flexWrap: 'wrap',
             }}
           >
-            <a href="#platform" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
-              Platform
-            </a>
             <a href="#agents" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
-              Agents
-            </a>
-            <a href="#whatsapp" style={{ color: '#34d399', textDecoration: 'none', fontWeight: 700 }}>
-              WhatsApp
-            </a>
-            <a
-              href="/projects"
-              onClick={(e) => linkClick(e, '/projects')}
-              style={{ color: '#6ee7b7', textDecoration: 'none', fontWeight: 700 }}
-            >
-              Projects
+              Solutions
             </a>
             <a
               href="/vacancies"
               onClick={(e) => linkClick(e, '/vacancies')}
-              style={{ color: '#7dd3fc', textDecoration: 'none', fontWeight: 700 }}
+              style={{ color: '#cbd5e1', textDecoration: 'none' }}
             >
               Vacancies
+            </a>
+            <a
+              href="/projects"
+              onClick={(e) => linkClick(e, '/projects')}
+              style={{ color: '#cbd5e1', textDecoration: 'none' }}
+            >
+              Projects
             </a>
             <a href="#faq" style={{ color: '#cbd5e1', textDecoration: 'none' }}>
               FAQ
@@ -256,11 +251,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         {/* ==================== 2. DIGITAL SPLIT HERO ==================== */}
         <section
           style={{
-            maxWidth: '1200px',
+            maxWidth: '1440px',
             margin: '0 auto',
-            padding: '64px 20px 56px',
+            padding: '44px 28px 48px',
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
             gap: '40px',
             alignItems: 'center',
           }}
@@ -280,24 +275,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 fontSize: '11.5px',
                 fontWeight: 700,
                 letterSpacing: '0.3px',
-                marginBottom: '20px',
+                marginBottom: '18px',
               }}
             >
               <Radio className="w-3.5 h-3.5" />
-              <span>NEW • AI CEO Video Twins, Interactive Pitch Rooms &amp; Universal Real-Time Vacancies</span>
+              <span>Autonomous AI Workforce • Careers, Business Growth &amp; Hiring</span>
             </div>
 
             <h1
               style={{
-                fontSize: 'clamp(34px, 4.6vw, 54px)',
+                fontSize: 'clamp(34px, 4.2vw, 52px)',
                 fontWeight: 800,
                 lineHeight: 1.08,
                 letterSpacing: '-1.1px',
-                margin: '0 0 18px 0',
+                margin: '0 0 16px 0',
                 color: '#ffffff',
               }}
             >
-              Every Profession, Venture &amp; Goal —{' '}
+              One AI Workforce for{' '}
               <span
                 style={{
                   background: 'linear-gradient(90deg, #34d399 0%, #38bdf8 55%, #818cf8 100%)',
@@ -305,167 +300,206 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                   WebkitTextFillColor: 'transparent',
                 }}
               >
-                Powered by Autonomous AI.
+                Careers, Growth &amp; Hiring.
               </span>
             </h1>
 
             <p
               style={{
                 fontSize: '15.5px',
-                lineHeight: 1.68,
+                lineHeight: 1.65,
                 color: '#94a3b8',
-                margin: '0 0 28px 0',
-                maxWidth: '580px',
+                margin: '0 0 22px 0',
+                maxWidth: '620px',
               }}
             >
-              Built for <strong style={{ color: '#e2e8f0' }}>everyone</strong> — from mechanics, janitors, drivers, nurses,
-              teachers, and engineers to students, startup founders, and hiring employers. Scrape real-time jobs matched
-              to your CV, launch <strong style={{ color: '#e2e8f0' }}>Interactive AI Pitch Rooms with Live AI CEO Twins</strong>,
-              practice against a 3-Partner AI VC panel, back real founder ventures from your wallet, and run{' '}
-              <strong style={{ color: '#e2e8f0' }}>Live AI Video Interviews</strong>.
+              Pick who you are below to get started in seconds—automate job, visa &amp; scholarship applications,
+              discover B2B leads &amp; pitch investors, or run live AI video interviews for your team.
             </p>
 
-            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: '20px' }}>
-              <a
-                href="/app"
-                onClick={(e) => linkClick(e, '/app')}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '9px',
-                  padding: '13px 24px',
-                  borderRadius: '12px',
-                  background: 'linear-gradient(135deg, #005c4b 0%, #10b981 100%)',
-                  color: '#ffffff',
-                  textDecoration: 'none',
-                  fontWeight: 700,
-                  fontSize: '14px',
-                  boxShadow: '0 10px 28px rgba(16, 185, 129, 0.34)',
-                }}
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>Start Free ($5.00 Credit)</span>
-                <ArrowRight className="w-4 h-4" />
-              </a>
-              <a
-                href={NEXORA_WHATSAPP_WA_ME}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '13px 22px',
-                  borderRadius: '12px',
-                  background: 'rgba(16, 185, 129, 0.12)',
-                  border: '1px solid rgba(52, 211, 153, 0.42)',
-                  color: '#6ee7b7',
-                  textDecoration: 'none',
-                  fontWeight: 700,
-                  fontSize: '14px',
-                }}
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>Chat on WhatsApp</span>
-              </a>
+            {/* Clear 3-Track Audience Switcher */}
+            <div
+              style={{
+                display: 'inline-flex',
+                flexWrap: 'wrap',
+                gap: '6px',
+                padding: '5px',
+                borderRadius: '12px',
+                background: 'rgba(15, 23, 42, 0.85)',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                marginBottom: '16px',
+              }}
+            >
+              {(
+                [
+                  { id: 'individuals', label: 'Job Seekers & Students', tab: 'autopilot' },
+                  { id: 'business', label: 'Businesses & Founders', tab: 'interview' },
+                  { id: 'employers', label: 'Employers & Agencies', tab: 'shortlist' },
+                ] as const
+              ).map((track) => {
+                const active = audienceTrack === track.id;
+                return (
+                  <button
+                    key={track.id}
+                    type="button"
+                    onClick={() => {
+                      setAudienceTrack(track.id);
+                      setHeroTab(track.tab);
+                    }}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      cursor: 'pointer',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      background: active ? 'linear-gradient(135deg, #005c4b 0%, #10b981 100%)' : 'transparent',
+                      color: active ? '#ffffff' : '#94a3b8',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    {track.label}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Organized Quick Action Cards */}
-            <div style={{ marginBottom: '24px' }}>
-              <div
-                style={{
-                  fontSize: '11px',
-                  fontWeight: 700,
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.9px',
-                  color: '#64748b',
-                  marginBottom: '10px',
-                }}
-              >
-                Quick Actions — Choose Your Workspace
-              </div>
+            {/* Focused Quick Action Cards for Selected Track */}
+            <div style={{ marginBottom: '22px' }}>
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
                   gap: '10px',
                 }}
               >
-                {[
-                  {
-                    href: '/app',
-                    title: 'Candidate App',
-                    desc: 'Auto-apply to jobs, scholarships & visas',
-                    badge: '$5.00 Free',
-                    icon: Sparkles,
-                    accent: '#10b981',
-                    bg: 'rgba(16, 185, 129, 0.1)',
-                    border: 'rgba(16, 185, 129, 0.3)',
-                  },
-                  {
-                    href: '/app?agent=GROW_BUSINESS',
-                    title: 'Grow My Business',
-                    desc: 'AI B2B leads, emails & contact forms',
-                    badge: 'AI Sales',
-                    icon: Rocket,
-                    accent: '#38bdf8',
-                    bg: 'rgba(14, 165, 233, 0.1)',
-                    border: 'rgba(56, 189, 248, 0.32)',
-                  },
-                  {
-                    href: '/app?agent=MEETING_AGENT',
-                    title: 'Get an AI Agent',
-                    desc: 'Live AI Twin for Meet, Zoom & Teams',
-                    badge: fmtHourly(livePricing.hireAgentHourlyRateUsd),
-                    icon: Video,
-                    accent: '#a78bfa',
-                    bg: 'rgba(139, 92, 246, 0.1)',
-                    border: 'rgba(167, 139, 250, 0.32)',
-                  },
-                  {
-                    href: '/company/register',
-                    title: 'Company / Agency',
-                    desc: 'Post jobs & run AI video interviews',
-                    badge: 'Employers',
-                    icon: Building2,
-                    accent: '#34d399',
-                    bg: 'rgba(255, 255, 255, 0.04)',
-                    border: 'rgba(255, 255, 255, 0.12)',
-                  },
-                  {
-                    href: '/vacancies',
-                    title: 'Public Vacancies',
-                    desc: 'Browse open roles & 1-click apply',
-                    badge: 'Live Jobs',
-                    icon: Briefcase,
-                    accent: '#7dd3fc',
-                    bg: 'rgba(255, 255, 255, 0.04)',
-                    border: 'rgba(255, 255, 255, 0.12)',
-                  },
-                  {
-                    href: '/projects',
-                    title: 'Projects & AI Pitch',
-                    desc: 'Explore ventures & live AI pitch rooms',
-                    badge: 'Founders',
-                    icon: TrendingUp,
-                    accent: '#fbbf24',
-                    bg: 'rgba(255, 255, 255, 0.04)',
-                    border: 'rgba(255, 255, 255, 0.12)',
-                  },
-                ].map((card) => {
+                {(audienceTrack === 'individuals'
+                  ? [
+                      {
+                        href: '/app',
+                        title: 'Start Candidate App',
+                        desc: 'Auto-apply to matched jobs, scholarships & visas',
+                        badge: '$5.00 Free',
+                        icon: Sparkles,
+                        accent: '#10b981',
+                        bg: 'rgba(16, 185, 129, 0.12)',
+                        border: 'rgba(16, 185, 129, 0.38)',
+                      },
+                      {
+                        href: '/vacancies',
+                        title: 'Browse Live Vacancies',
+                        desc: 'Explore open roles & 1-click AI auto-apply',
+                        badge: 'Live Jobs',
+                        icon: Briefcase,
+                        accent: '#7dd3fc',
+                        bg: 'rgba(255, 255, 255, 0.04)',
+                        border: 'rgba(255, 255, 255, 0.14)',
+                      },
+                      {
+                        href: NEXORA_WHATSAPP_WA_ME,
+                        title: 'Apply via WhatsApp',
+                        desc: 'Send your CV & track applications in chat',
+                        badge: '24/7 Chat',
+                        icon: MessageCircle,
+                        accent: '#34d399',
+                        bg: 'rgba(255, 255, 255, 0.04)',
+                        border: 'rgba(255, 255, 255, 0.14)',
+                        external: true,
+                      },
+                    ]
+                  : audienceTrack === 'business'
+                    ? [
+                        {
+                          href: '/app?agent=GROW_BUSINESS',
+                          title: 'Grow My Business',
+                          desc: 'Find B2B leads, send personalized emails & forms',
+                          badge: 'AI Sales',
+                          icon: Rocket,
+                          accent: '#38bdf8',
+                          bg: 'rgba(14, 165, 233, 0.12)',
+                          border: 'rgba(56, 189, 248, 0.38)',
+                        },
+                        {
+                          href: '/app?agent=MEETING_AGENT',
+                          title: 'Get an AI Meeting Agent',
+                          desc: 'Live AI Twin attends Meet, Zoom & Teams for you',
+                          badge: fmtHourly(livePricing.hireAgentHourlyRateUsd),
+                          icon: Video,
+                          accent: '#a78bfa',
+                          bg: 'rgba(139, 92, 246, 0.12)',
+                          border: 'rgba(167, 139, 250, 0.38)',
+                        },
+                        {
+                          href: '/projects',
+                          title: 'Projects & AI Pitch',
+                          desc: 'Launch an AI Pitch Room or back real ventures',
+                          badge: 'Founders',
+                          icon: TrendingUp,
+                          accent: '#fbbf24',
+                          bg: 'rgba(255, 255, 255, 0.04)',
+                          border: 'rgba(255, 255, 255, 0.14)',
+                        },
+                      ]
+                    : [
+                        {
+                          href: '/company/register',
+                          title: 'Register Company / Agency',
+                          desc: 'Post jobs & let AI run first-round video interviews',
+                          badge: 'Employers',
+                          icon: Building2,
+                          accent: '#10b981',
+                          bg: 'rgba(16, 185, 129, 0.12)',
+                          border: 'rgba(16, 185, 129, 0.38)',
+                        },
+                        {
+                          href: '/company/dashboard',
+                          title: 'Open Company Portal',
+                          desc: 'Review ranked candidate scorecards & transcripts',
+                          badge: 'Dashboard',
+                          icon: ClipboardCheck,
+                          accent: '#7dd3fc',
+                          bg: 'rgba(255, 255, 255, 0.04)',
+                          border: 'rgba(255, 255, 255, 0.14)',
+                        },
+                        {
+                          href: '/vacancies',
+                          title: 'View Public Job Board',
+                          desc: 'See how your open roles appear to candidates',
+                          badge: 'Live Board',
+                          icon: Briefcase,
+                          accent: '#a78bfa',
+                          bg: 'rgba(255, 255, 255, 0.04)',
+                          border: 'rgba(255, 255, 255, 0.14)',
+                        },
+                      ]
+                ).map((card: {
+                  href: string;
+                  title: string;
+                  desc: string;
+                  badge: string;
+                  icon: typeof Sparkles;
+                  accent: string;
+                  bg: string;
+                  border: string;
+                  external?: boolean;
+                }) => {
                   const Icon = card.icon;
                   return (
                     <a
                       key={card.href}
                       href={card.href}
-                      onClick={(e) => linkClick(e, card.href)}
+                      target={card.external ? '_blank' : undefined}
+                      rel={card.external ? 'noopener noreferrer' : undefined}
+                      onClick={(e) => {
+                        if (!card.external) linkClick(e, card.href);
+                      }}
                       style={{
                         display: 'flex',
                         flexDirection: 'column',
                         justifyContent: 'space-between',
-                        gap: '8px',
-                        padding: '12px 13px',
-                        borderRadius: '12px',
+                        gap: '10px',
+                        padding: '14px',
+                        borderRadius: '14px',
                         background: card.bg,
                         border: `1px solid ${card.border}`,
                         textDecoration: 'none',
@@ -480,7 +514,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                             fontWeight: 700,
                             color: card.accent,
                             background: 'rgba(15, 23, 42, 0.65)',
-                            padding: '2px 7px',
+                            padding: '2px 8px',
                             borderRadius: '999px',
                             border: `1px solid ${card.border}`,
                             whiteSpace: 'nowrap',
@@ -490,11 +524,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                         </span>
                       </div>
                       <div>
-                        <div style={{ fontSize: '13px', fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                        <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
                           <span>{card.title}</span>
-                          <ArrowRight className="w-3.5 h-3.5" style={{ color: card.accent, opacity: 0.85 }} />
+                          <ArrowRight className="w-3.5 h-3.5" style={{ color: card.accent, opacity: 0.9 }} />
                         </div>
-                        <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '3px', lineHeight: 1.4 }}>
+                        <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '4px', lineHeight: 1.45 }}>
                           {card.desc}
                         </div>
                       </div>
@@ -788,7 +822,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         />
 
         {/* ==================== 3. FLAGSHIP: LIVE AI VIDEO INTERVIEWS ==================== */}
-        <section id="ai-interviews" style={{ maxWidth: '1200px', margin: '0 auto', padding: '56px 20px' }}>
+        <section id="ai-interviews" style={{ maxWidth: '1440px', margin: '0 auto', padding: '56px 28px' }}>
           <div style={{ textAlign: 'center', marginBottom: '42px' }}>
             <div
               style={{
@@ -1108,7 +1142,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         </section>
 
         {/* ==================== 4. TWO-SIDED PLATFORM (TABBED BENTO) ==================== */}
-        <section id="platform" style={{ maxWidth: '1200px', margin: '0 auto', padding: '48px 20px' }}>
+        <section id="platform" style={{ maxWidth: '1440px', margin: '0 auto', padding: '48px 28px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px', marginBottom: '28px' }}>
             <div>
               <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#38bdf8', textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '6px' }}>
@@ -1244,69 +1278,69 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           >
             {(audienceTab === 'companies'
               ? [
-                  {
-                    icon: Award,
-                    title: '0–100% AI CV Scoring',
-                    desc: 'Every incoming CV PDF is automatically parsed and ranked against your role requirements with AI strengths and gap summaries.',
-                  },
-                  {
-                    icon: Video,
-                    title: 'White-Label AI Video Screening',
-                    desc: 'Schedule Google Live, Tavus Human, or Nuance AI interviews in 1 click and review saved recordings directly in your dashboard.',
-                  },
-                  {
-                    icon: ShieldCheck,
-                    title: 'Transcript-Gated Shortlisting',
-                    desc: 'Require a Verified Skills Assessment Transcript so only proven, pre-tested candidates enter your shortlist.',
-                  },
-                  {
-                    icon: CreditCard,
-                    title: 'Zero Markup 90/10 CTC Split',
-                    desc: 'Set your Max Monthly Budget (CTC). Your hire gets 90% and Nexora invoices 10% via Paystack — only after you hire.',
-                  },
-                  {
-                    icon: Users,
-                    title: 'Instant Talent Matching',
-                    desc: 'Publishing a vacancy automatically matches verified candidates in the Nexora pool so you can invite them to interview immediately.',
-                  },
-                  {
-                    icon: Bot,
-                    title: 'Staffing, EOR & Payroll Ready',
-                    desc: 'Manage placements, contracts, timesheets, and multi-user recruiter roles inside one unified Company Portal.',
-                  },
-                ]
+                {
+                  icon: Award,
+                  title: '0–100% AI CV Scoring',
+                  desc: 'Every incoming CV PDF is automatically parsed and ranked against your role requirements with AI strengths and gap summaries.',
+                },
+                {
+                  icon: Video,
+                  title: 'White-Label AI Video Screening',
+                  desc: 'Schedule Google Live, Tavus Human, or Nuance AI interviews in 1 click and review saved recordings directly in your dashboard.',
+                },
+                {
+                  icon: ShieldCheck,
+                  title: 'Transcript-Gated Shortlisting',
+                  desc: 'Require a Verified Skills Assessment Transcript so only proven, pre-tested candidates enter your shortlist.',
+                },
+                {
+                  icon: CreditCard,
+                  title: 'Zero Markup 90/10 CTC Split',
+                  desc: 'Set your Max Monthly Budget (CTC). Your hire gets 90% and Nexora invoices 10% via Paystack — only after you hire.',
+                },
+                {
+                  icon: Users,
+                  title: 'Instant Talent Matching',
+                  desc: 'Publishing a vacancy automatically matches verified candidates in the Nexora pool so you can invite them to interview immediately.',
+                },
+                {
+                  icon: Bot,
+                  title: 'Staffing, EOR & Payroll Ready',
+                  desc: 'Manage placements, contracts, timesheets, and multi-user recruiter roles inside one unified Company Portal.',
+                },
+              ]
               : [
-                  {
-                    icon: Zap,
-                    title: 'Morning Autopilot ($0.10/job)',
-                    desc: 'Applies to 10 fresh, zero-duplicate matching jobs every morning at 08:00 with tailored pitches and free 4-day follow-ups.',
-                  },
-                  {
-                    icon: ClipboardCheck,
-                    title: '1 Verified Transcript per Agent',
-                    desc: 'Take a timed 15-question AI assessment tailored to your CV & role. Retaking replaces your old transcript with your latest score.',
-                  },
-                  {
-                    icon: FolderLock,
-                    title: 'Grouped Supporting Docs Vault',
-                    desc: 'Store your original CV, ID/Passport, Certificates, Academic Transcripts, or Pitch Deck once and attach to any application.',
-                  },
-                  {
-                    icon: Mail,
-                    title: 'WhatsApp-Style Reply Inbox',
-                    desc: 'Strict REF-tracked threads filter out spam so you chat directly with employers and see interview invites instantly.',
-                  },
-                  {
-                    icon: CalendarDays,
-                    title: '4-Tab Interviews Hub',
-                    desc: 'Join AI Video Interviews, track Scheduled, Completed, Detected from Emails, and Cancelled interviews in one place.',
-                  },
-                  {
-                    icon: FileCheck,
-                    title: 'Bounce Protection & Refunds',
-                    desc: 'Original CV preserved without overwriting, plus automatic credit refunds if an outreach email ever bounces.',
-                  },
-                ]
+                {
+                  icon: Zap,
+                  title: 'Morning Autopilot ($0.10/job)',
+                  desc: 'Applies to 10 fresh, zero-duplicate matching jobs every morning at 08:00 with tailored pitches and free 4-day follow-ups.',
+                },
+                {
+                  icon: ClipboardCheck,
+                  title: '1 Verified Transcript per Agent',
+                  desc: 'Take a timed 15-question AI assessment tailored to your CV & role. Retaking replaces your old transcript with your latest score.',
+                },
+                {
+                  icon: FolderLock,
+                  title: 'Grouped Supporting Docs Vault',
+                  desc: 'Store your original CV, ID/Passport, Certificates, Academic Transcripts, or Pitch Deck once and attach to any application.',
+                },
+                {
+                  icon: Mail,
+                  title: 'WhatsApp-Style Reply Inbox',
+                  desc: 'Strict REF-tracked threads filter out spam so you chat directly with employers and see interview invites instantly.',
+                },
+                {
+                  icon: CalendarDays,
+                  title: '4-Tab Interviews Hub',
+                  desc: 'Join AI Video Interviews, track Scheduled, Completed, Detected from Emails, and Cancelled interviews in one place.',
+                },
+                {
+                  icon: FileCheck,
+                  title: 'Bounce Protection & Refunds',
+                  desc: 'Original CV preserved without overwriting, plus automatic credit refunds if an outreach email ever bounces.',
+                },
+              ]
             ).map((card, i) => {
               const Icon = card.icon;
               return (
@@ -1323,7 +1357,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         </section>
 
         {/* ==================== 5. SIX AUTONOMOUS SPECIALIST AGENTS ==================== */}
-        <section id="agents" style={{ maxWidth: '1200px', margin: '0 auto', padding: '48px 20px' }}>
+        <section id="agents" style={{ maxWidth: '1440px', margin: '0 auto', padding: '48px 28px' }}>
           <div style={{ textAlign: 'center', marginBottom: '36px' }}>
             <h2 style={{ fontSize: '28px', fontWeight: 800, color: '#ffffff', margin: '0 0 10px 0' }}>
               Six Autonomous Specialist Agents
@@ -1433,9 +1467,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '14px' }}>
                       <Icon
-                        className={`w-5 h-5 ${
-                          isMeeting ? 'text-violet-300' : isBusiness ? 'text-sky-300' : 'text-emerald-400'
-                        }`}
+                        className={`w-5 h-5 ${isMeeting ? 'text-violet-300' : isBusiness ? 'text-sky-300' : 'text-emerald-400'
+                          }`}
                       />
                       <span
                         style={{
@@ -1633,7 +1666,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         </section>
 
         {/* ==================== 5B. NEXORA AI ON WHATSAPP ==================== */}
-        <section id="whatsapp" style={{ maxWidth: '1200px', margin: '0 auto', padding: '24px 20px 64px' }}>
+        <section id="whatsapp" style={{ maxWidth: '1440px', margin: '0 auto', padding: '24px 28px 64px' }}>
           <div
             style={{
               borderRadius: '24px',
@@ -2022,7 +2055,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         </section>
 
         {/* ==================== 6. INTERACTIVE FAQ ==================== */}
-        <section id="faq" style={{ maxWidth: '880px', margin: '0 auto', padding: '40px 20px 64px' }}>
+        <section id="faq" style={{ maxWidth: '1160px', margin: '0 auto', padding: '40px 28px 64px' }}>
           <h2 style={{ fontSize: '26px', fontWeight: 800, color: '#ffffff', textAlign: 'center', marginBottom: '26px' }}>
             Frequently Asked Questions
           </h2>
@@ -2117,7 +2150,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         </section>
 
         {/* ==================== 7. FINAL CTA BANNER ==================== */}
-        <section style={{ maxWidth: '1120px', margin: '0 auto', padding: '0 20px 64px' }}>
+        <section style={{ maxWidth: '1440px', margin: '0 auto', padding: '0 28px 64px' }}>
           <div
             style={{
               padding: '44px 28px',
@@ -2208,7 +2241,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         >
           <div
             style={{
-              maxWidth: '1200px',
+              maxWidth: '1440px',
               margin: '0 auto',
               display: 'flex',
               alignItems: 'center',

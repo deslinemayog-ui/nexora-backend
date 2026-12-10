@@ -35,7 +35,7 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
     jobAgentPerSubmissionUsd !== null ? `$${jobAgentPerSubmissionUsd.toFixed(2)}` : 'live per-submission rate';
 
   return (
-    <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '24px 20px 64px', display: 'flex', flexDirection: 'column', gap: '64px' }}>
+    <div style={{ maxWidth: '1440px', margin: '0 auto', padding: '24px 28px 64px', display: 'flex', flexDirection: 'column', gap: '64px' }}>
       {/* ==================== A. HOW NEXORA AI WORKS — END-TO-END ARCHITECTURE DIAGRAM ==================== */}
       <section id="how-it-works">
         <div style={{ textAlign: 'center', marginBottom: '32px' }}>
