@@ -664,6 +664,32 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
+    const syncViewportHeight = () => {
+      const vv = window.visualViewport;
+      const nextHeight = vv ? Math.round(vv.height) : window.innerHeight;
+      document.documentElement.style.setProperty('--app-vh', `${nextHeight}px`);
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+    const handleFocusOut = () => {
+      window.setTimeout(syncViewportHeight, 60);
+    };
+
+    syncViewportHeight();
+    window.visualViewport?.addEventListener('resize', syncViewportHeight);
+    window.visualViewport?.addEventListener('scroll', syncViewportHeight);
+    window.addEventListener('resize', syncViewportHeight);
+    window.addEventListener('focusout', handleFocusOut);
+    return () => {
+      window.visualViewport?.removeEventListener('resize', syncViewportHeight);
+      window.visualViewport?.removeEventListener('scroll', syncViewportHeight);
+      window.removeEventListener('resize', syncViewportHeight);
+      window.removeEventListener('focusout', handleFocusOut);
+    };
+  }, []);
+
+  useEffect(() => {
     try {
       const ref = new URLSearchParams(window.location.search).get('ref')?.trim();
       if (ref) {
