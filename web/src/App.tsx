@@ -294,7 +294,7 @@ export const App: React.FC = () => {
   const [showTasksDrawer, setShowTasksDrawer] = useState(false);
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [activeMainView, setActiveMainView] = useState<AppMainView>(parseInitialMainView);
-  const [previousTasksExpanded, setPreviousTasksExpanded] = useState(true);
+  const [previousTasksExpanded, setPreviousTasksExpanded] = useState(false);
   const [businessNavExpanded, setBusinessNavExpanded] = useState(() => {
     const initial = parseInitialMainView();
     return initial === 'meeting-agent' || initial === 'grow-business';
