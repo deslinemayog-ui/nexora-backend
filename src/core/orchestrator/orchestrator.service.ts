@@ -759,6 +759,21 @@ export class OrchestratorService {
         resolvedMaxSubmissions = Math.max(0, Math.min(effectiveMaxSubmissionsOverride ?? 5, maxAffordable));
       }
 
+      // Immediate "Working on it" acknowledgement on WhatsApp before long submission runs
+      if (
+        isRealWhatsAppTurn &&
+        !options?.skipWhatsAppSend &&
+        Boolean(effectiveMaxSubmissionsOverride) &&
+        (resolvedMaxSubmissions ?? 0) > 0
+      ) {
+        void this.whatsappService
+          .sendText(
+            incoming.senderJid,
+            `⏳ Working on your ${resolvedMaxSubmissions} submission${resolvedMaxSubmissions === 1 ? '' : 's'} — scanning verified openings and preparing your tailored applications now...`,
+          )
+          .catch(() => undefined);
+      }
+
       // Refresh profile & memory context
       const updatedProfile = await this.customerService.getProfileForTenant(customer.id);
       const memoryContext = await this.memoryService.buildMemoryContextPrompt(customer.id);
@@ -904,6 +919,11 @@ export class OrchestratorService {
               userUid:
                 waIdentity?.userUid ||
                 (customer.id.startsWith('webchat-') ? undefined : customer.id),
+              phoneDigits:
+                waIdentity?.phoneDigits ||
+                (incoming.senderPhoneNumber
+                  ? incoming.senderPhoneNumber.replace(/[^\d]/g, '')
+                  : undefined),
               agentType: routedAgentType,
               targetEmail: sub.contactEmail,
             });

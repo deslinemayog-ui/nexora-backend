@@ -331,7 +331,9 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
 
     if (payload.media) {
       const isDocumentMedia =
-        !payload.media.mimeType.startsWith('image/') && !payload.media.mimeType.startsWith('audio/');
+        !payload.media.mimeType.startsWith('image/') &&
+        !payload.media.mimeType.startsWith('audio/') &&
+        !payload.media.mimeType.startsWith('video/');
       const outboundFileName = isDocumentMedia
         ? formatWhatsAppFileName(payload.media.fileName || 'Nexora Document.pdf', payload.media.caption)
         : payload.media.fileName || 'media';
@@ -361,6 +363,19 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
           to: toDigits,
           type: 'audio',
           audio: { id: mediaId },
+        };
+      } else if (payload.media.mimeType.startsWith('video/')) {
+        bodyPayload = {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: toDigits,
+          type: 'video',
+          video: {
+            id: mediaId,
+            ...(payload.media.caption || payload.text
+              ? { caption: (payload.media.caption || payload.text || '').slice(0, 1024) }
+              : {}),
+          },
         };
       } else {
         bodyPayload = {
@@ -464,6 +479,48 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(fallbackBody),
+        signal: AbortSignal.timeout(25000),
+      });
+      json = (await res.json().catch(() => null)) as {
+        messages?: Array<{ id?: string }>;
+        error?: { message?: string; code?: number };
+      } | null;
+    }
+
+    // Outside 24-hour customer service window (error 131047): fall back to configured Meta Utility Template
+    const templateName = (process.env.META_WA_UTILITY_TEMPLATE_NAME || '').trim();
+    if (!res.ok && json?.error?.code === 131047 && templateName) {
+      const summaryText = (
+        payload.text ||
+        fallbackTextForInteractive ||
+        'You have a new update from Nexora AI. Open the app or reply to view details.'
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 900);
+      const templatePayload = {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: toDigits,
+        type: 'template',
+        template: {
+          name: templateName,
+          language: { code: (process.env.META_WA_UTILITY_TEMPLATE_LANG || 'en').trim() },
+          components: [
+            {
+              type: 'body',
+              parameters: [{ type: 'text', text: summaryText }],
+            },
+          ],
+        },
+      };
+      res = await this.fetchImpl(`${this.graphBase}/${encodeURIComponent(activePhoneNumberId)}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(templatePayload),
         signal: AbortSignal.timeout(25000),
       });
       json = (await res.json().catch(() => null)) as {

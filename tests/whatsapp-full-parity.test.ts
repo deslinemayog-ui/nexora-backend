@@ -1071,7 +1071,8 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       textContent: 'Sawubona',
     });
     expect(zuluGreet.responseText).toContain('Sawubona!');
-    expect(zuluGreet.responseText).toContain('Chat or send voice notes in any language');
+    expect(zuluGreet.responseText).toContain('Send your CV (PDF or photo)');
+    expect(zuluGreet.responseText).toContain('Send a voice note with your goal');
     const zuluMenuGraph = graphPayloads
       .filter((g) => g.url.endsWith('/messages') && g.body?.type === 'interactive')
       .pop();
@@ -1081,6 +1082,53 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     expect(aiAgentRows.some((r: any) => r.id === 'NAV_AGENT_GROW' && String(r.title).includes('Grow My Business'))).toBe(true);
     expect(aiAgentRows.some((r: any) => r.id === 'NAV_AGENT_INVESTOR')).toBe(false);
     expect(aiAgentRows.every((r: any) => typeof r.description === 'string' && r.description.length > 5)).toBe(true);
+
+    // In-WhatsApp Grow My Business Wizard + AI Twin Video Samples
+    const growStart = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.grow.start',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'New Campaign',
+      interactiveId: 'GROW_START',
+    });
+    expect(growStart.responseText).toContain('Step 1 of 3');
+
+    const growStep2 = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.grow.s2',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Empire Labs — AI recruitment automation',
+    });
+    expect(growStep2.responseText).toContain('Step 2 of 3');
+
+    const growStep3 = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.grow.s3',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Recruitment agencies',
+    });
+    expect(growStep3.responseText).toContain('Step 3 of 3');
+
+    const previewTwins = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.ui.meet.preview',
+      senderJid: jid,
+      senderPhoneNumber: `+${phoneDigits}`,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Preview AI Twins',
+      interactiveId: 'MEET_PREVIEW_TWINS',
+    });
+    expect(previewTwins.responseText).toContain('AI Twin Samples');
 
     // 12. Hidden Admin WhatsApp Inbox (/admin-whatsapp): auth enforcement, thread recording, manual reply & AI takeover pause
     const unauthThreads = await app.apiServer.inject({

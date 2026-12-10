@@ -1951,8 +1951,9 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return { ok: true, data: { ...data, refundedReceipts, wallet: updatedWallet } };
   });
 
-  // Periodic background bounce-refund reconciler for all agencies (WhatsApp + Web)
+  // Periodic background bounce-refund & interview-invite WhatsApp alert sweep for all agencies
   if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+    const notifiedInterviewIds = new Set<string>();
     const runBounceSweep = async () => {
       try {
         const res = await imapMonitorService.fetchRepliesAndInterviews({ lookbackDays: 7 });
@@ -1962,12 +1963,38 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           const refundCents = await deps.repository.getAgentCostPerSubmissionCents(
             recorded.agentType,
           );
-          await deps.repository.addWalletCredits(
+          const creditRes = await deps.repository.addWalletCredits(
             recorded.customerId,
             refundCents,
             `bounce-refund:${receiptId.toUpperCase()}`,
             recorded.userUid,
           );
+          if (creditRes.credited && recorded.phoneDigits && deps.whatsappService) {
+            await deps.whatsappService
+              .sendText(
+                recorded.phoneDigits,
+                `💰 *Bounce Refund:* \`$${(refundCents / 100).toFixed(2)}\` was automatically refunded to your wallet because your email to ${recorded.targetEmail || 'the recipient'} (${receiptId}) bounced.\nNew Balance: \`$${creditRes.balanceDollars}\``,
+              )
+              .catch(() => undefined);
+          }
+        }
+
+        for (const interview of res.interviews || []) {
+          if (!interview.receiptId || notifiedInterviewIds.has(interview.id)) continue;
+          const recorded = deps.repository.getDeliveredReceipt(interview.receiptId);
+          if (!recorded?.phoneDigits || !deps.whatsappService) continue;
+          notifiedInterviewIds.add(interview.id);
+          const webBase = (
+            process.env.PUBLIC_WEB_URL ||
+            process.env.FRONTEND_URL ||
+            'https://nexora.empirelabs.digital'
+          ).replace(/\/+$/, '');
+          await deps.whatsappService
+            .sendText(
+              recorded.phoneDigits,
+              `🎉 *Interview Invite!* ${interview.companyName} replied regarding your application (${interview.receiptId}):\n_${interview.subject}_\n\nOpen ${webBase}/app or reply here to respond.`,
+            )
+            .catch(() => undefined);
         }
       } catch {
         // non-fatal

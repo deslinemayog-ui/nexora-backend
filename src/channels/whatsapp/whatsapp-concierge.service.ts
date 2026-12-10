@@ -2,6 +2,7 @@ import { AgentType } from '../../database/types';
 import type { NexoraRepository } from '../../database/repository';
 import { platformStore } from '../../modules/platform/platform.store';
 import { businessGrowthStore } from '../../modules/business-growth/business-growth.store';
+import { businessGrowthService } from '../../modules/business-growth/business-growth.service';
 import { hireAgentService } from '../../modules/hire-agent/hire-agent.service';
 import { autopilotService, type AutopilotAgentType } from '../../tools/autopilot.service';
 import { evaluateInvestorConflictsAndPolymorph } from '../../tools/investor-conflict-shield.service';
@@ -117,11 +118,21 @@ interface ActiveSubmissionCountSession {
   updatedAtMs: number;
 }
 
+interface ActiveGrowWizardSession {
+  kind: 'GROW_WIZARD';
+  step: 'COMPANY_OFFER' | 'TARGET_CUSTOMER' | 'TARGET_REGION';
+  companyName?: string;
+  offerSummary?: string;
+  targetCustomer?: string;
+  updatedAtMs: number;
+}
+
 type ActiveWhatsAppSession =
   | ActiveInvestorChallengeSession
   | ActiveMeetingWizardSession
   | ActiveRedesignBriefSession
-  | ActiveSubmissionCountSession;
+  | ActiveSubmissionCountSession
+  | ActiveGrowWizardSession;
 
 const SESSION_TTL_MS = 45 * 60 * 1000;
 const WORKSPACE_CONTEXT_TTL_MS = 90 * 60 * 1000;
@@ -367,7 +378,7 @@ export class WhatsAppConciergeService {
         ['💰 Wallet', `\`$${wallet.balanceDollars}\``],
         ['📁 Workspace', `\`${overview.documents.length} docs\`  ·  \`${overview.tasks.length} tasks\``],
       ]),
-      `💬 Chat or send voice notes in any language · Employer portals & assessments run on Web.`,
+      `✅ *How to start:*\n📄 Send your CV (PDF or photo)\n🎙️ Send a voice note with your goal\n📋 Or tap *Open Nexora Menu* below`,
     ]);
 
     return {
@@ -960,6 +971,9 @@ export class WhatsAppConciergeService {
     if (activeSession?.kind === 'MEETING_WIZARD') {
       return this.handleMeetingWizardTurn(activeSession, identity, customerId, text, repository);
     }
+    if (activeSession?.kind === 'GROW_WIZARD' && !hasMedia) {
+      return this.handleGrowWizardTurn(activeSession, identity, customerId, text, repository);
+    }
 
     // 7. Web-Only Feature Redirect (proctored tests, webcam interviews, avatar training, employer/crowdfunding portals)
     if (!hasMedia) {
@@ -1064,6 +1078,33 @@ export class WhatsAppConciergeService {
     if (actionId === 'NAV_AGENT_INVESTOR') {
       this.activeSessions.delete(phone);
       return this.showGrowBusinessWhatsAppCard(identity, customerId, repository);
+    }
+    if (actionId === 'GROW_START') {
+      this.activeSessions.set(phone, {
+        kind: 'GROW_WIZARD',
+        step: 'COMPANY_OFFER',
+        updatedAtMs: Date.now(),
+      });
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: '🚀 New Grow Business Campaign',
+          body: waCardSections([
+            `✅ *Step 1 of 3 — Company & Offer*`,
+            `Reply with your company name and what you offer (e.g. *Empire Labs — Autonomous AI recruitment software that conducts first-round interviews*).`,
+          ]),
+          buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
+        },
+        AgentType.RESEARCH_AGENT,
+      );
+    }
+    if (actionId.startsWith('GROW_DISCOVER:')) {
+      const campaignId = actionId.split(':')[1] || '';
+      return this.discoverGrowLeadsForWhatsApp(identity, campaignId);
+    }
+    if (actionId.startsWith('GROW_APPROVE:')) {
+      const campaignId = actionId.split(':')[1] || '';
+      return this.approveGrowLeadsForWhatsApp(identity, campaignId);
     }
     if (actionId === 'NAV_AGENT_EDU') {
       this.activeSessions.delete(phone);
@@ -1255,6 +1296,7 @@ export class WhatsAppConciergeService {
 
     // Meeting Agent wizard buttons/dropdowns
     if (actionId === 'MEET_LIST') return this.listMeetingsForWhatsApp(identity);
+    if (actionId === 'MEET_PREVIEW_TWINS') return this.sendAiTwinVideoSamples(identity);
     if (actionId === 'MEET_END') return this.endMeetingForWhatsApp(identity);
     if (actionId === 'MEET_CANCEL') {
       this.activeSessions.delete(phone);
@@ -1556,30 +1598,346 @@ export class WhatsAppConciergeService {
     const wallet = await repository.getCustomerWallet(customerId, identity.userUid);
     const webBase = getPublicWebBaseUrl();
     const active = campaigns.filter((c) => c.status === 'ACTIVE');
+    const latestCampaign = active[0] || campaigns[0];
+
+    const buttons: Array<{ id: string; title: string }> = [
+      { id: 'GROW_START', title: '🚀 New Campaign' },
+      ...(latestCampaign
+        ? [{ id: `GROW_DISCOVER:${latestCampaign.id}`, title: '🔍 Find Leads Now' }]
+        : [{ id: 'NAV_TOPUP', title: '💳 Top Up Credits' }]),
+      { id: 'NAV_MENU', title: 'Main Menu' },
+    ];
 
     return interactiveResult(
       {
         kind: 'buttons',
-        header: 'Grow My Business (AI Sales)',
+        header: '📈 Grow My Business (AI Sales)',
         body: waCardSections([
-          waCallout(
-            'Nexora AI discovers verified B2B leads, crafts personalized emails + 2-page PDF brochures, fills contact forms, and hosts your AI Twin Sales Room.',
-          ),
+          'Nexora AI discovers verified B2B leads, crafts personalized emails + 2-page PDF brochures, fills contact forms, and hosts your AI Twin Sales Room.',
           waBorderedRows([
-            ['Wallet Balance', `\`$${wallet.balanceDollars}\``],
-            ['Rate', '`$0.25 / verified email or form`'],
-            ['Your Campaigns', `\`${campaigns.length} total · ${active.length} active\``],
+            ['💰 Wallet Balance', `\`$${wallet.balanceDollars}\``],
+            ['💳 Rate', '`$0.25 / verified email or form`'],
+            ['📋 Campaigns', `\`${campaigns.length} total · ${active.length} active\``],
+            ...(latestCampaign
+              ? [['🎯 Latest', `${latestCampaign.companyName} (${latestCampaign.targetCustomer})`] as [string, string]]
+              : []),
           ]),
-          `Open the Grow My Business workspace on Web to create campaigns, add target emails, or review drafts:\n${webBase}/app?agent=GROW_BUSINESS`,
+          `Tap *🚀 New Campaign* to launch right here on WhatsApp, or open the full Web workspace:\n${webBase}/app?agent=GROW_BUSINESS`,
         ]),
         footer: 'Daily campaign reports are sent right here on WhatsApp',
-        buttons: [
-          { id: 'NAV_TOPUP', title: 'Top Up Credits' },
-          { id: 'NAV_MENU', title: 'Main Menu' },
-        ],
+        buttons,
       },
       AgentType.RESEARCH_AGENT,
     );
+  }
+
+  private async handleGrowWizardTurn(
+    session: ActiveGrowWizardSession,
+    identity: ResolvedWhatsAppIdentity,
+    customerId: string,
+    text: string,
+    repository: NexoraRepository,
+  ): Promise<ConciergeHandlingResult> {
+    const phone = identity.phoneDigits;
+    session.updatedAtMs = Date.now();
+    const clean = text.trim();
+    if (!clean) {
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: 'Grow My Business',
+          body: 'Please reply with text to continue, or tap Main Menu to cancel.',
+          buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
+        },
+        AgentType.RESEARCH_AGENT,
+      );
+    }
+
+    if (session.step === 'COMPANY_OFFER') {
+      const splitMatch = clean.match(/^(.{2,60}?)\s*(?:[-—:|]+)\s*(.{5,})$/);
+      session.companyName = splitMatch?.[1]?.trim() || clean.slice(0, 48).trim();
+      session.offerSummary = splitMatch?.[2]?.trim() || clean;
+      session.step = 'TARGET_CUSTOMER';
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: '🚀 New Grow Business Campaign',
+          body: waCardSections([
+            waBorderedRows([['🏢 Company', session.companyName]]),
+            `✅ *Step 2 of 3 — Target Customer*`,
+            `Who should we reach out to? (e.g. *Recruitment agencies*, *Youth employment funds*, or *SaaS founders*)`,
+          ]),
+          buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
+        },
+        AgentType.RESEARCH_AGENT,
+      );
+    }
+
+    if (session.step === 'TARGET_CUSTOMER') {
+      session.targetCustomer = clean;
+      session.step = 'TARGET_REGION';
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: '🚀 New Grow Business Campaign',
+          body: waCardSections([
+            waBorderedRows([
+              ['🏢 Company', session.companyName || 'Your Business'],
+              ['🎯 Target', session.targetCustomer],
+            ]),
+            `✅ *Step 3 of 3 — Target Country / Region*`,
+            `Which country or region should we target? (e.g. *South Africa*, *United Kingdom*, or *Global*)`,
+          ]),
+          buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
+        },
+        AgentType.RESEARCH_AGENT,
+      );
+    }
+
+    // TARGET_REGION -> create campaign & discover 5 leads
+    this.activeSessions.delete(phone);
+    const targetRegion = clean;
+    const ownerEmail =
+      identity.email ||
+      `hello@${(session.companyName || 'company').toLowerCase().replace(/[^a-z0-9]/g, '') || 'nexora'}.com`;
+    const campaign = await businessGrowthService.createCampaignAndBuildKit({
+      userUid: identity.userUid,
+      ownerName: identity.displayName || session.companyName || 'Founder',
+      ownerEmail,
+      ownerWhatsApp: phone,
+      companyName: session.companyName || 'My Business',
+      companyProfileText: session.offerSummary || `${session.companyName} serving ${session.targetCustomer}`,
+      targetCustomer: session.targetCustomer || 'B2B decision makers',
+      targetRegion,
+      outreachMode: 'REVIEW_BEFORE_SEND',
+      dailyLimit: 5,
+    });
+
+    const disc = await businessGrowthService.discoverLeadsForCampaign(campaign.id, {
+      limit: 5,
+      autoDispatch: false,
+    });
+    const leads = disc.discovered || [];
+    const previewLines = leads
+      .slice(0, 5)
+      .map((l, idx) => `${idx + 1}. *${l.companyName}* — ${l.contactEmail}`)
+      .join('\n');
+
+    return interactiveResult(
+      {
+        kind: 'buttons',
+        header: '✅ Campaign & Leads Ready',
+        body: waCardSections([
+          waBorderedRows([
+            ['🏢 Campaign', campaign.companyName],
+            ['🎯 Target', `${campaign.targetCustomer} (${targetRegion})`],
+            ['🔍 Discovered', `\`${leads.length} lead(s)\` in Pending Review`],
+          ]),
+          previewLines || disc.message,
+          leads.length > 0
+            ? `Tap *✅ Send All Leads* to dispatch personalized emails + 2-page PDF brochures now, or review/edit on Web:\n${getPublicWebBaseUrl()}/app?agent=GROW_BUSINESS`
+            : `Open Web to add custom target emails or broaden your target customer:\n${getPublicWebBaseUrl()}/app?agent=GROW_BUSINESS`,
+        ]),
+        buttons:
+          leads.length > 0
+            ? [
+                { id: `GROW_APPROVE:${campaign.id}`, title: '✅ Send All Leads' },
+                { id: 'NAV_MENU', title: 'Main Menu' },
+              ]
+            : [
+                { id: 'GROW_START', title: '🚀 Try New Target' },
+                { id: 'NAV_MENU', title: 'Main Menu' },
+              ],
+      },
+      AgentType.RESEARCH_AGENT,
+    );
+  }
+
+  private async discoverGrowLeadsForWhatsApp(
+    identity: ResolvedWhatsAppIdentity,
+    campaignId: string,
+  ): Promise<ConciergeHandlingResult> {
+    const campaign = await businessGrowthService.getCampaign(campaignId);
+    if (!campaign) {
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: 'Campaign Not Found',
+          body: 'Could not find that campaign. Tap New Campaign to start a fresh one.',
+          buttons: [
+            { id: 'GROW_START', title: '🚀 New Campaign' },
+            { id: 'NAV_MENU', title: 'Main Menu' },
+          ],
+        },
+        AgentType.RESEARCH_AGENT,
+      );
+    }
+    const disc = await businessGrowthService.discoverLeadsForCampaign(campaign.id, {
+      limit: 5,
+      autoDispatch: false,
+    });
+    const leads = disc.discovered || [];
+    const previewLines = leads
+      .slice(0, 5)
+      .map((l, idx) => `${idx + 1}. *${l.companyName}* — ${l.contactEmail}`)
+      .join('\n');
+
+    return interactiveResult(
+      {
+        kind: 'buttons',
+        header: '🔍 Lead Discovery Complete',
+        body: waCardSections([
+          waBorderedRows([
+            ['🏢 Campaign', campaign.companyName],
+            ['📋 Found', `\`${leads.length} new lead(s)\``],
+          ]),
+          previewLines || disc.message,
+        ]),
+        buttons:
+          leads.length > 0
+            ? [
+                { id: `GROW_APPROVE:${campaign.id}`, title: '✅ Send All Leads' },
+                { id: 'NAV_MENU', title: 'Main Menu' },
+              ]
+            : [{ id: 'NAV_MENU', title: 'Main Menu' }],
+      },
+      AgentType.RESEARCH_AGENT,
+    );
+  }
+
+  private async approveGrowLeadsForWhatsApp(
+    identity: ResolvedWhatsAppIdentity,
+    campaignId: string,
+  ): Promise<ConciergeHandlingResult> {
+    const leads = await businessGrowthService.listLeads(campaignId);
+    const pending = leads.filter((l) => l.status === 'PENDING_REVIEW');
+    if (pending.length === 0) {
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: 'No Pending Leads',
+          body: 'There are no pending leads waiting to be sent in this campaign.',
+          buttons: [
+            { id: `GROW_DISCOVER:${campaignId}`, title: '🔍 Find Leads Now' },
+            { id: 'NAV_MENU', title: 'Main Menu' },
+          ],
+        },
+        AgentType.RESEARCH_AGENT,
+      );
+    }
+    const sendRes = await businessGrowthService.approveAndSendLeads(campaignId, {
+      leadIds: pending.map((l) => l.id),
+    });
+    return interactiveResult(
+      {
+        kind: 'buttons',
+        header: '✅ Outreach Dispatched',
+        body: waCardSections([
+          waBorderedRows([
+            ['✅ Sent', `\`${sendRes.sentCount} email(s)\` with 2-page brochure`],
+            ...(sendRes.errors.length > 0
+              ? [['⚠️ Notes', sendRes.errors.slice(0, 2).join('; ')] as [string, string]]
+              : []),
+          ]),
+          `Daily progress and any replies/bounces will be reported right here.`,
+        ]),
+        buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
+      },
+      AgentType.RESEARCH_AGENT,
+    );
+  }
+
+  private async sendAiTwinVideoSamples(
+    identity: ResolvedWhatsAppIdentity,
+  ): Promise<ConciergeHandlingResult> {
+    const facesData = await hireAgentService.listFaces(identity.userUid);
+    const allFaces = [
+      ...(facesData.customAvatars || []).map((a: any) => ({
+        faceName: String(a.faceName || 'Custom Avatar'),
+        thumbnailVideoUrl: String(a.thumbnailVideoUrl || ''),
+        thumbnailImageUrl: String(a.thumbnailImageUrl || ''),
+      })),
+      ...(facesData.stockFaces || []).map((f: any) => ({
+        faceName: String(f.faceName || 'AI Twin'),
+        thumbnailVideoUrl: String(f.thumbnailVideoUrl || ''),
+        thumbnailImageUrl: String(f.thumbnailImageUrl || ''),
+      })),
+    ];
+
+    const withVideo = allFaces.filter((f) => Boolean(f.thumbnailVideoUrl)).slice(0, 2);
+    const withImage = allFaces.filter((f) => !f.thumbnailVideoUrl && Boolean(f.thumbnailImageUrl)).slice(0, 2);
+    const mediaToSend: Array<{
+      buffer: Buffer;
+      mimeType: string;
+      fileName: string;
+      caption?: string;
+    }> = [];
+
+    for (const face of withVideo) {
+      try {
+        const res = await fetch(face.thumbnailVideoUrl, { signal: AbortSignal.timeout(8000) });
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.byteLength > 0 && buf.byteLength < 15 * 1024 * 1024) {
+            mediaToSend.push({
+              buffer: buf,
+              mimeType: 'video/mp4',
+              fileName: `${face.faceName.replace(/[^a-zA-Z0-9]/g, '_')}_sample.mp4`,
+              caption: `🎥 ${face.faceName} — AI Meeting Twin Video Sample`,
+            });
+          }
+        }
+      } catch {
+        // fallback to URL in text below
+      }
+    }
+
+    if (mediaToSend.length === 0) {
+      for (const face of withImage) {
+        try {
+          const res = await fetch(face.thumbnailImageUrl, { signal: AbortSignal.timeout(6000) });
+          if (res.ok) {
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (buf.byteLength > 0) {
+              mediaToSend.push({
+                buffer: buf,
+                mimeType: 'image/jpeg',
+                fileName: `${face.faceName.replace(/[^a-zA-Z0-9]/g, '_')}_twin.jpg`,
+                caption: `🤖 ${face.faceName} — AI Meeting Twin Preview`,
+              });
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const sampleLinks = allFaces
+      .filter((f) => Boolean(f.thumbnailVideoUrl || f.thumbnailImageUrl))
+      .slice(0, 5)
+      .map((f) => `🎥 *${f.faceName}:* ${f.thumbnailVideoUrl || f.thumbnailImageUrl}`)
+      .join('\n');
+
+    const interactive: WhatsAppInteractiveMessage = {
+      kind: 'buttons',
+      header: '🎥 AI Twin Samples',
+      body: waCardSections([
+        mediaToSend.length > 0
+          ? `✅ Sent ${mediaToSend.length} AI Twin sample preview(s) above.`
+          : 'Here are our live AI Meeting Twin sample previews:',
+        sampleLinks || `Open ${getPublicWebBaseUrl()}/app?agent=MEETING_AGENT to preview all AI Twins.`,
+      ]),
+      buttons: [
+        { id: 'NAV_AGENT_MEETING', title: '🎥 Choose AI Twin' },
+        { id: 'NAV_MENU', title: 'Main Menu' },
+      ],
+    };
+
+    return {
+      ...interactiveResult(interactive, AgentType.MEETING_AGENT),
+      mediaToSend: mediaToSend.length > 0 ? mediaToSend : undefined,
+    };
   }
 
   private buildAgentOptionsDropdown(
@@ -3220,6 +3578,11 @@ export class WhatsAppConciergeService {
           {
             title: 'Manage Meetings',
             rows: [
+              {
+                id: 'MEET_PREVIEW_TWINS',
+                title: '🎥 Preview AI Twins',
+                description: 'Watch sample videos of our AI Twins right here',
+              },
               { id: 'MEET_LIST', title: 'My AI Meetings' },
               { id: 'MEET_CANCEL', title: 'Cancel' },
             ],

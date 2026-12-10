@@ -147,7 +147,10 @@ export class WhatsAppService {
     media: NonNullable<OutgoingWhatsAppMessage['media']>,
     senderKind: WhatsAppInboxSenderKind = 'AI',
   ): Promise<OutgoingMessageReceipt> {
-    const isDocument = !media.mimeType.startsWith('image/') && !media.mimeType.startsWith('audio/');
+    const isDocument =
+      !media.mimeType.startsWith('image/') &&
+      !media.mimeType.startsWith('audio/') &&
+      !media.mimeType.startsWith('video/');
     const displayFileName = isDocument
       ? formatWhatsAppFileName(media.fileName || 'Nexora Document.pdf', media.caption)
       : media.fileName;

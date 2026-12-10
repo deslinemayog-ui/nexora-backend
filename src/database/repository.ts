@@ -1959,6 +1959,7 @@ export class NexoraRepository {
       receiptId: string;
       customerId: string;
       userUid?: string;
+      phoneDigits?: string;
       agentType: AgentType;
       targetEmail?: string;
       createdAt: string;
@@ -2008,6 +2009,7 @@ export class NexoraRepository {
     receiptId: string;
     customerId: string;
     userUid?: string;
+    phoneDigits?: string;
     agentType: AgentType;
     targetEmail?: string;
   }): void {
@@ -2018,6 +2020,7 @@ export class NexoraRepository {
       receiptId: key,
       customerId: entry.customerId,
       userUid: entry.userUid,
+      phoneDigits: entry.phoneDigits,
       agentType: entry.agentType,
       targetEmail: entry.targetEmail,
       createdAt: new Date().toISOString(),
@@ -2029,6 +2032,7 @@ export class NexoraRepository {
     receiptId: string;
     customerId: string;
     userUid?: string;
+    phoneDigits?: string;
     agentType: AgentType;
     targetEmail?: string;
     createdAt: string;
