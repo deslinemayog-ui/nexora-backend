@@ -1194,4 +1194,171 @@ describe('Grow My Business — AI Sales & Marketing Agent (E2E)', () => {
     expect(pollJson?.status).toBe('DONE');
     expect(pollJson?.data?.discovered?.[0]?.companyName).toBe('Roots Of Impact');
   }, 30000);
+
+  it('auto-detects bounces & AUTO_REPLY without flagging them as INTERESTED/SENT, pauses on 550 5.4.6, and filters DFI/fund listicles', async () => {
+    await setEmailDeliveryConfig('LIVE', 'info@empiredigitals.org', true);
+
+    expect(isListicleOrDirectoryPage('DFIs in South Africa', 'https://example.co.za/dfis')).toBe(true);
+    expect(isListicleOrDirectoryPage('Youth Employment Funds in South Africa', 'https://example.co.za')).toBe(true);
+
+    expect(
+      classifyLeadReplyIntent('Undelivered Mail Returned to Sender', '550 5.4.1 Recipient address rejected: user unknown'),
+    ).toBe('BOUNCED');
+    expect(
+      classifyLeadReplyIntent(
+        'Automatic reply: Thank you for contacting Sabinet',
+        'Thank you for contacting us. We have received your enquiry (Ticket #4821).',
+      ),
+    ).toBe('AUTO_REPLY');
+
+    const campaign = await businessGrowthService.createCampaignAndBuildKit({
+      userUid: 'biz-bounce-test-1',
+      ownerName: 'Lameck Ndhlovu',
+      ownerEmail: 'lameck@nexora.test',
+      companyName: 'Nexora AI',
+      targetCustomer: 'youth employment funds',
+      targetRegion: 'South Africa',
+      companyProfileText: 'Nexora AI helps youth apply for jobs at scale.',
+    });
+
+    const leadBounced = businessGrowthStore.saveLead({
+      id: 'lead-bounced-1',
+      campaignId: campaign.id,
+      userUid: campaign.userUid,
+      receiptId: 'BIZ-BOUNCE1',
+      companyName: 'Broken Mail Org',
+      websiteUrl: 'https://brokenmail.co.za',
+      contactEmail: 'deadbox@brokenmail.co.za',
+      status: 'SENT',
+      sequenceStepSent: 1,
+      fitScore: 80,
+      fitReason: 'Matched',
+      draftSubject: 'Hello',
+      draftBody: 'Hello',
+      thread: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    const leadAuto = businessGrowthStore.saveLead({
+      id: 'lead-autoreply-1',
+      campaignId: campaign.id,
+      userUid: campaign.userUid,
+      receiptId: 'BIZ-AUTOREPLY1',
+      companyName: 'Sabinet',
+      websiteUrl: 'https://sabinet.co.za',
+      contactEmail: 'info@sabinet.co.za',
+      status: 'SENT',
+      sequenceStepSent: 1,
+      fitScore: 85,
+      fitReason: 'Matched',
+      draftSubject: 'Hello Sabinet',
+      draftBody: 'Hello Sabinet',
+      thread: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    businessGrowthStore.recomputeCampaignStats(campaign.id);
+    expect(businessGrowthStore.getCampaign(campaign.id)!.stats.emailsSent).toBe(2);
+
+    businessGrowthService.setTestHooks({
+      pollImap: async () => [
+        {
+          id: 'imap-bounce-1',
+          direction: 'INBOUND',
+          from: 'MAILER-DAEMON@zoho.com',
+          to: 'mrdocs@empiredigitals.org',
+          subject: 'Undelivered Mail Returned to Sender',
+          body: 'Diagnostic-Code: smtp; 550 5.1.1 <deadbox@brokenmail.co.za> User unknown',
+          receivedAt: new Date().toISOString(),
+          isInterview: false,
+          messageId: '<dsn-1@zoho.com>',
+        },
+        {
+          id: 'imap-auto-1',
+          receiptId: 'BIZ-AUTOREPLY1',
+          direction: 'INBOUND',
+          from: 'Sabinet Support <info@sabinet.co.za>',
+          to: 'mrdocs@empiredigitals.org',
+          subject: 'Automatic reply: Thank you for contacting Sabinet',
+          body: 'Thank you for contacting Sabinet. We have received your enquiry and will respond shortly. Ticket #9921.',
+          receivedAt: new Date().toISOString(),
+          isInterview: false,
+          messageId: '<auto-sabinet-1@sabinet.co.za>',
+        },
+      ],
+    });
+
+    await businessGrowthService.pollInboxAndAutoReply(campaign.id);
+
+    const updatedBounced = businessGrowthStore.getLead(leadBounced.id)!;
+    const updatedAuto = businessGrowthStore.getLead(leadAuto.id)!;
+    expect(updatedBounced.status).toBe('BOUNCED');
+    expect(verifiedContactsStore.isBlacklisted('deadbox@brokenmail.co.za')).toBe(true);
+    expect(updatedAuto.status).toBe('SENT');
+    expect(updatedAuto.pendingReplyDraft).toBeUndefined();
+    expect(updatedAuto.thread[0]?.intent).toBe('AUTO_REPLY');
+
+    const stats = businessGrowthStore.getCampaign(campaign.id)!.stats;
+    expect(stats.emailsSent).toBe(1);
+    expect(stats.interestedLeads).toBe(0);
+
+    // Circuit-breaker test on 550 5.4.6
+    const p1 = businessGrowthStore.saveLead({
+      id: 'lead-cb-1',
+      campaignId: campaign.id,
+      userUid: campaign.userUid,
+      receiptId: 'BIZ-CB1',
+      companyName: 'Tshikululu',
+      websiteUrl: 'https://tshikululu.org.za',
+      contactEmail: 'info@tshikululu.org.za',
+      status: 'PENDING_REVIEW',
+      sequenceStepSent: 0,
+      fitScore: 88,
+      fitReason: 'Matched',
+      draftSubject: 'Partnering with Tshikululu',
+      draftBody: `Hi Tshikululu Team,\n\nNexora AI helps South African youth apply for jobs at scale.\n\nBest regards,\nLameck Ndhlovu\nNexora AI`,
+      qaReviewedAt: new Date().toISOString(),
+      thread: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const p2 = businessGrowthStore.saveLead({
+      id: 'lead-cb-2',
+      campaignId: campaign.id,
+      userUid: campaign.userUid,
+      receiptId: 'BIZ-CB2',
+      companyName: 'JobsBoost',
+      websiteUrl: 'https://jobsboost.org.za',
+      contactEmail: 'hello@jobsboost.org.za',
+      status: 'PENDING_REVIEW',
+      sequenceStepSent: 0,
+      fitScore: 88,
+      fitReason: 'Matched',
+      draftSubject: 'Partnering with JobsBoost',
+      draftBody: `Hi JobsBoost Team,\n\nNexora AI helps South African youth apply for jobs at scale.\n\nBest regards,\nLameck Ndhlovu\nNexora AI`,
+      qaReviewedAt: new Date().toISOString(),
+      thread: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    let sendCalls = 0;
+    businessGrowthService.setTestHooks({
+      sendEmail: async () => {
+        sendCalls += 1;
+        throw new Error('Message failed: 550 5.4.6 Unusual sending activity detected. Please try after sometime.');
+      },
+    });
+    const cbRes = await businessGrowthService.approveAndSendLeads(campaign.id, {
+      leadIds: [p1.id, p2.id],
+    });
+    expect(sendCalls).toBe(1);
+    expect(cbRes.sentCount).toBe(0);
+    expect(cbRes.errors).toHaveLength(1);
+    expect(cbRes.errors[0]).toContain('550 5.4.6');
+    expect(businessGrowthStore.getLead(p1.id)!.status).toBe('PENDING_REVIEW');
+    expect(businessGrowthStore.getLead(p2.id)!.status).toBe('PENDING_REVIEW');
+  }, 30000);
 });

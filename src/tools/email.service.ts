@@ -1,3 +1,4 @@
+import fs from 'fs/promises';
 import nodemailer, { type SendMailOptions as NodemailerSendMailOptions } from 'nodemailer';
 import { logger } from '../utils/logger';
 
@@ -130,14 +131,26 @@ export interface SendMailOptions {
 
 let sharedSmtpTransporter: ReturnType<typeof nodemailer.createTransport> | null = null;
 
+export function isSmtpRateLimitError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  const code = String((err as any)?.responseCode || (err as any)?.code || '').toLowerCase();
+  return (
+    /550\s*5\.4\.6|unusual\s+sending\s+activity|rate\s*limit|too\s+many\s+(?:messages|recipients|emails)|temporarily\s+deferred|try\s+after\s+some\s*time/i.test(
+      msg,
+    ) ||
+    code === '421' ||
+    code === '451'
+  );
+}
+
 function getPooledSmtpTransporter(): ReturnType<typeof nodemailer.createTransport> {
   if (!sharedSmtpTransporter) {
     sharedSmtpTransporter = nodemailer.createTransport({
       pool: true,
-      maxConnections: 3,
-      maxMessages: 100,
-      rateDelta: 1000,
-      rateLimit: 3,
+      maxConnections: 1,
+      maxMessages: 40,
+      rateDelta: 15000,
+      rateLimit: 1,
       host: process.env.SMTP_HOST || 'smtp.zoho.com',
       port: Number(process.env.SMTP_PORT || 465),
       secure: process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : true,
@@ -150,6 +163,65 @@ function getPooledSmtpTransporter(): ReturnType<typeof nodemailer.createTranspor
   return sharedSmtpTransporter;
 }
 
+async function sendViaResendApi(opts: SendMailOptions): Promise<{
+  to: string;
+  status: string;
+  messageId?: string;
+  response?: string;
+}> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error('RESEND_API_KEY is not configured');
+  }
+  const from =
+    process.env.RESEND_FROM?.trim() ||
+    process.env.SMTP_FROM ||
+    'mrdocs@empiredigitals.org';
+  const resolvedReplyTo =
+    opts.replyTo || process.env.REPLY_TO_EMAIL || process.env.IMAP_USER || undefined;
+
+  const encodedAttachments: Array<{ filename: string; content: string }> = [];
+  for (const att of opts.attachments || []) {
+    if (!att) continue;
+    const filename = att.filename || 'attachment.pdf';
+    if (att.content && Buffer.isBuffer(att.content)) {
+      encodedAttachments.push({ filename, content: att.content.toString('base64') });
+    } else if (typeof att.path === 'string' && att.path) {
+      const buf = await fs.readFile(att.path).catch(() => null);
+      if (buf) encodedAttachments.push({ filename, content: buf.toString('base64') });
+    }
+  }
+
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from,
+      to: [opts.to],
+      subject: opts.subject,
+      html: opts.html,
+      ...(resolvedReplyTo ? { reply_to: resolvedReplyTo } : {}),
+      ...(encodedAttachments.length > 0 ? { attachments: encodedAttachments } : {}),
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
+  if (!res.ok) {
+    throw new Error(data.message || `Resend API HTTP ${res.status}`);
+  }
+  logger.info({ to: opts.to, subject: opts.subject, messageId: data.id }, 'Email sent via Resend API');
+  return {
+    to: opts.to,
+    status: 'SENT',
+    messageId: data.id,
+    response: '250 OK (Resend API)',
+  };
+}
+
 export const sendMail = async ({
   to,
   html,
@@ -159,49 +231,61 @@ export const sendMail = async ({
   references,
   attachments,
 }: SendMailOptions): Promise<{ to: string; status: string; messageId?: string; response?: string }> => {
-  return new Promise((resolve, reject) => {
-    const transporter = getPooledSmtpTransporter();
+  if (process.env.EMAIL_PROVIDER === 'resend' && process.env.RESEND_API_KEY?.trim()) {
+    return sendViaResendApi({ to, html, subject, replyTo, inReplyTo, references, attachments });
+  }
 
-    const resolvedReplyTo = replyTo || process.env.REPLY_TO_EMAIL || process.env.IMAP_USER || undefined;
+  try {
+    return await new Promise((resolve, reject) => {
+      const transporter = getPooledSmtpTransporter();
 
-    let mailOptions: NodemailerSendMailOptions = {
-      from: process.env.SMTP_FROM || 'mrdocs@empiredigitals.org',
-      to,
-      subject,
-      html,
-      ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {}),
-      ...(inReplyTo ? { inReplyTo } : {}),
-      ...(references && references.length > 0 ? { references } : {}),
-    };
+      const resolvedReplyTo = replyTo || process.env.REPLY_TO_EMAIL || process.env.IMAP_USER || undefined;
 
-    if (attachments && attachments.length > 0) {
-      console.log('Adding attachments:', attachments);
-      mailOptions = {
-        ...mailOptions,
-        attachments,
+      let mailOptions: NodemailerSendMailOptions = {
+        from: process.env.SMTP_FROM || 'mrdocs@empiredigitals.org',
+        to,
+        subject,
+        html,
+        ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {}),
+        ...(inReplyTo ? { inReplyTo } : {}),
+        ...(references && references.length > 0 ? { references } : {}),
       };
-    }
 
-    transporter.sendMail(mailOptions, (error, info) => {
-      if (error) {
-        console.log('Error occurred: ' + error.message);
-        logger.error({ err: error, to, subject }, 'Failed to send email via Zoho SMTP');
-        reject(error);
-      } else {
-        console.log('Email sent: ' + info.response);
-        logger.info(
-          { to, subject, messageId: info.messageId, response: info.response },
-          'Email sent successfully via Zoho SMTP',
-        );
-        resolve({
-          to,
-          status: 'SENT',
-          messageId: info.messageId,
-          response: info.response,
-        });
+      if (attachments && attachments.length > 0) {
+        console.log('Adding attachments:', attachments);
+        mailOptions = {
+          ...mailOptions,
+          attachments,
+        };
       }
+
+      transporter.sendMail(mailOptions, (error, info) => {
+        if (error) {
+          console.log('Error occurred: ' + error.message);
+          logger.error({ err: error, to, subject }, 'Failed to send email via Zoho SMTP');
+          reject(error);
+        } else {
+          console.log('Email sent: ' + info.response);
+          logger.info(
+            { to, subject, messageId: info.messageId, response: info.response },
+            'Email sent successfully via Zoho SMTP',
+          );
+          resolve({
+            to,
+            status: 'SENT',
+            messageId: info.messageId,
+            response: info.response,
+          });
+        }
+      });
     });
-  });
+  } catch (smtpErr) {
+    if (isSmtpRateLimitError(smtpErr) && process.env.RESEND_API_KEY?.trim()) {
+      logger.warn({ to, subject }, 'SMTP rate-limited; failing over to Resend API');
+      return sendViaResendApi({ to, html, subject, replyTo, inReplyTo, references, attachments });
+    }
+    throw smtpErr;
+  }
 };
 
 export interface BehalfEmailPayload {

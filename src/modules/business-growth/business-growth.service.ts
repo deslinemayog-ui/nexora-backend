@@ -16,6 +16,7 @@ import {
 import {
   buildApplicationEmailHtml,
   getEmailDeliveryConfig,
+  isSmtpRateLimitError,
   sendMail,
 } from '../../tools/email.service';
 import { hasValidMailDomain, isNoiseOrAggregatorHost } from '../../tools/email-verifier.service';
@@ -524,7 +525,7 @@ const FREE_WEBMAIL_DOMAINS = new Set([
 ]);
 
 const LISTICLE_TITLE_PATTERN =
-  /\b(?:top\s+\d+|best\s+\d+|list\s+of|directory\s+of|\d+\s+best|\d+\s+top|company\s+recruitment\s+emails|recruitment\s+emails|email\s+list|email\s+addresses|companies\s+in\b|agencies\s+in\b|recruiters\s+in\b|hiring\s+in\b|jobs\s+in\b|vacancies\s+in\b|how\s+to\b|guide\s+to\b)\b/i;
+  /\b(?:top\s+\d+|best\s+\d+|list\s+of|directory\s+of|\d+\s+best|\d+\s+top|company\s+recruitment\s+emails|recruitment\s+emails|email\s+list|email\s+addresses|companies\s+in\b|agencies\s+in\b|recruiters\s+in\b|hiring\s+in\b|jobs\s+in\b|vacancies\s+in\b|dfis?\s+in\b|funds?\s+in\b|investors?\s+in\b|foundations?\s+in\b|program(?:me)?s?\s+in\b|accelerators?\s+in\b|how\s+to\b|guide\s+to\b)\b/i;
 
 const LISTICLE_URL_PATTERN =
   /(?:\/blog\/|\/article\/|\/articles\/|\/news\/|\/list-of-|\/top-\d+|\/best-\d+|\/directory\/|\/recruitment-emails|\/email-list|\/companies-in-)/i;
@@ -904,14 +905,21 @@ function plainTextToHtml(text: string): string {
 export function classifyLeadReplyIntent(
   subject: string,
   body: string,
-): 'BOUNCED' | 'OPT_OUT' | 'MEETING_REQUEST' | 'INTERESTED' | 'QUESTION' {
+): 'BOUNCED' | 'AUTO_REPLY' | 'OPT_OUT' | 'MEETING_REQUEST' | 'INTERESTED' | 'QUESTION' {
   const combined = `${subject}\n${body}`.trim();
   if (
-    /\b(?:delivery\s+status\s+notification|undeliverable|address\s+not\s+found|550\s+5\.1\.1|mailbox\s+unavailable|mailer-daemon)\b/i.test(
+    /(?:delivery\s+status\s+notification|undeliverable|undelivered\s+mail|mail\s+delivery\s+failed|returned\s+mail|failure\s+notice|address\s+not\s+found|user\s+unknown|does\s+not\s+exist|550\s+5\.[014]\.\d|55[0234]\s|mailbox\s+unavailable|recipient\s+address\s+rejected|could\s+not\s+be\s+delivered|permanent\s+error|diagnostic-code:|final-recipient:|action:\s*failed|mailer-daemon|\[bounced)/i.test(
       combined,
     )
   ) {
     return 'BOUNCED';
+  }
+  if (
+    /(?:\bauto[- ]?repl(?:y|ied)\b|\bautomatic\s+reply\b|\bautomated\s+response\b|\bauto[- ]?responder\b|\bout\s+of\s+(?:the\s+)?office\b|\booo\b|\baway\s+from\s+(?:the\s+)?office\b|\bon\s+(?:annual\s+)?leave\b|thank\s+you\s+for\s+(?:contacting|reaching\s+out|your\s+(?:email|message|enquiry|inquiry))|we\s+(?:have\s+)?received\s+your\s+(?:email|message|enquiry|inquiry|submission|request)|your\s+(?:ticket|request|case|enquiry|inquiry)\s+(?:has\s+been\s+|was\s+)?(?:received|logged|created)|(?:ticket|case|reference)\s*(?:#|id|no\.?)\s*[:#-]?\s*[a-z0-9-]+|do\s+not\s+reply\s+to\s+this\s+(?:automated\s+)?(?:email|message)|\bauto[- ]?generated\b)/i.test(
+      combined,
+    )
+  ) {
+    return 'AUTO_REPLY';
   }
   if (
     /\b(?:unsubscribe|stop|remove\s+me|not\s+interested|do\s+not\s+contact|opt[\s-]?out|no\s+thanks|take\s+me\s+off)\b/i.test(
@@ -2623,8 +2631,13 @@ Return ONLY valid JSON:
 
     const sentLeadIds: string[] = [];
     const errors: string[] = [];
+    const isLiveSmtpBatch =
+      !this.testHooks.sendEmail &&
+      process.env.NODE_ENV !== 'test' &&
+      !process.env.VITEST;
 
-    for (const lead of toSend) {
+    for (let idx = 0; idx < toSend.length; idx += 1) {
+      const lead = toSend[idx]!;
       const ov = params.overrides?.[lead.id];
       if (ov?.contactEmail?.trim() && isValidBusinessLeadEmail(ov.contactEmail.trim())) {
         lead.contactEmail = ov.contactEmail.trim().toLowerCase();
@@ -2668,6 +2681,11 @@ Return ONLY valid JSON:
         }
         lead.updatedAt = nowQaIso;
         businessGrowthStore.saveLead(lead);
+      }
+
+      if (sentLeadIds.length > 0 && isLiveSmtpBatch) {
+        const jitterMs = 4000 + Math.floor(Math.random() * 3000);
+        await new Promise((r) => setTimeout(r, jitterMs));
       }
 
       const cleanBody = lead.draftBody.trim();
@@ -2716,6 +2734,13 @@ Return ONLY valid JSON:
 
         sentLeadIds.push(lead.id);
       } catch (err: any) {
+        if (isSmtpRateLimitError(err)) {
+          const remaining = toSend.length - idx;
+          errors.push(
+            `${lead.companyName}: Mail provider temporarily rate-limited outbound sending (550 5.4.6). Paused batch with ${remaining} lead(s) safely kept in Pending Review — retry in 30–60 mins or configure RESEND_API_KEY.`,
+          );
+          break;
+        }
         errors.push(`${lead.companyName}: ${err?.message || 'Send failed'}`);
       }
     }
@@ -2893,6 +2918,11 @@ Return ONLY valid JSON:
       const fromDomain = fromEmail.split('@')[1] || '';
       const isFromSharedTestInbox = Boolean(fromEmail && fromEmail === sharedTestEmail);
 
+      const intent = msg.isBounce
+        ? 'BOUNCED'
+        : classifyLeadReplyIntent(msg.subject, msg.body);
+
+      const bodyLower = `${msg.subject}\n${msg.body}\n${msg.to}`.toLowerCase();
       const matchedLead =
         leads.find((l) => msg.receiptId && l.receiptId === msg.receiptId.toUpperCase()) ||
         (!isFromSharedTestInbox
@@ -2900,6 +2930,11 @@ Return ONLY valid JSON:
               (l) =>
                 (fromEmail && l.contactEmail.toLowerCase() === fromEmail) ||
                 (fromDomain && normalizeDomain(l.websiteUrl) === fromDomain),
+            )
+          : undefined) ||
+        (intent === 'BOUNCED'
+          ? leads.find(
+              (l) => l.contactEmail && bodyLower.includes(l.contactEmail.toLowerCase()),
             )
           : undefined);
       if (!matchedLead) continue;
@@ -2913,7 +2948,6 @@ Return ONLY valid JSON:
       );
       if (alreadyRecorded) continue;
 
-      const intent = classifyLeadReplyIntent(msg.subject, msg.body);
       matchedLead.thread.push({
         id: `in-${crypto.randomUUID().slice(0, 8)}`,
         direction: 'INBOUND',
@@ -2926,14 +2960,28 @@ Return ONLY valid JSON:
         externalMessageId: msgDedupeKey,
       });
       matchedLead.nextFollowUpAt = undefined;
-      repliesProcessed += 1;
 
       if (intent === 'BOUNCED') {
         matchedLead.status = 'BOUNCED';
         matchedLead.pendingReplyDraft = undefined;
+        if (matchedLead.contactEmail) {
+          verifiedContactsStore.blacklistEmail(
+            matchedLead.contactEmail,
+            msg.bounceReason || msg.subject || 'Bounced / undeliverable',
+          );
+        }
         businessGrowthStore.saveLead(matchedLead);
         continue;
       }
+
+      if (intent === 'AUTO_REPLY') {
+        // Do NOT mark automated acknowledgments/OOO as INTERESTED and do NOT auto-reply to robots
+        matchedLead.pendingReplyDraft = undefined;
+        businessGrowthStore.saveLead(matchedLead);
+        continue;
+      }
+
+      repliesProcessed += 1;
 
       if (intent === 'OPT_OUT') {
         matchedLead.status = 'OPTED_OUT';
@@ -2943,7 +2991,12 @@ Return ONLY valid JSON:
         continue;
       }
 
-      matchedLead.status = intent === 'MEETING_REQUEST' ? 'MEETING_BOOKED' : 'INTERESTED';
+      matchedLead.status =
+        intent === 'MEETING_REQUEST'
+          ? 'MEETING_BOOKED'
+          : intent === 'INTERESTED'
+            ? 'INTERESTED'
+            : 'REPLIED';
       const replyDraft = await this.buildFaqGroundedReply(campaign, matchedLead, msg, intent);
       const replySubject = /^re:/i.test(msg.subject) ? msg.subject : `Re: ${msg.subject}`;
 

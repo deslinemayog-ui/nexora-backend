@@ -53,7 +53,7 @@ export interface GrowthLeadThreadEntry {
   subject: string;
   body: string;
   createdAt: string;
-  intent?: 'INTERESTED' | 'MEETING_REQUEST' | 'QUESTION' | 'OPT_OUT' | 'BOUNCED';
+  intent?: 'INTERESTED' | 'MEETING_REQUEST' | 'QUESTION' | 'OPT_OUT' | 'BOUNCED' | 'AUTO_REPLY';
   externalMessageId?: string;
 }
 
