@@ -894,6 +894,23 @@ export class OrchestratorService {
           ? `${this.projectService.formatProjectStatusSummary(activeProjectBundle)}\n\n${executionOutput.responseText}`
           : executionOutput.responseText;
 
+      // Record delivered submission receipts for automatic background bounce refunds (WhatsApp + Web)
+      if (executionOutput.submittedApplications?.length) {
+        for (const sub of executionOutput.submittedApplications) {
+          if ((sub as { smtpStatus?: string }).smtpStatus === 'SENT' && sub.receiptId) {
+            this.repository.recordDeliveredReceipt({
+              receiptId: sub.receiptId,
+              customerId: customer.id,
+              userUid:
+                waIdentity?.userUid ||
+                (customer.id.startsWith('webchat-') ? undefined : customer.id),
+              agentType: routedAgentType,
+              targetEmail: sub.contactEmail,
+            });
+          }
+        }
+      }
+
       // Deduct credits on WhatsApp autonomous submissions (exact 1:1 parity with Web!)
       let completedSubmissionsCount = 0;
       if (isRealWhatsAppTurn && waIdentity && executionOutput.submittedApplications?.length) {
@@ -915,7 +932,7 @@ export class OrchestratorService {
             undefined,
             waIdentity.userUid,
           );
-          finalResponseText += `\n\n──────────────\n*Charged*  ·  \`$${(deduction.chargedCents / 100).toFixed(2)}\` (${submittedCount} submission${submittedCount === 1 ? '' : 's'})\n*Balance*  ·  \`$${deduction.remainingBalanceDollars}\``;
+          finalResponseText += `\n\n💳 *Charged:* \`$${(deduction.chargedCents / 100).toFixed(2)}\` (${submittedCount} submission${submittedCount === 1 ? '' : 's'})\n💰 *Balance:* \`$${deduction.remainingBalanceDollars}\``;
         }
       }
 

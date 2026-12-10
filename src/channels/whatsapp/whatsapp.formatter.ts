@@ -106,50 +106,60 @@ export function formatWhatsAppDocTitle(rawFileName: string, fallbackLabel?: stri
 }
 
 /**
- * Formats a clean key-value block with subtle hairline bottom borders between rows.
+ * Formats a clean key-value block without border-bottom divider clutter.
  */
 export function waBorderedRows(rows: Array<[string, string]>, useCodeValue = false): string {
   const cleanRows = rows.filter(([k, v]) => Boolean(k?.trim()) && Boolean(v?.trim()));
   return cleanRows
     .map(([label, value]) => {
       const formattedVal = useCodeValue ? `\`${value.trim()}\`` : value.trim();
-      return `*${label.trim()}*  ·  ${formattedVal}`;
+      return `*${label.trim()}:* ${formattedVal}`;
     })
-    .join(`\n${WA_RULE}\n`);
+    .join('\n');
 }
 
 /**
- * Formats a clean native WhatsApp blockquote callout (`> line`).
+ * Formats a clean highlight callout without WhatsApp `>` quote gray-out bars.
  */
 export function waCallout(text: string): string {
   return String(text || '')
     .trim()
     .split('\n')
-    .map((line) => `> ${line.trim()}`)
+    .map((line) => line.replace(/^>\s?/, '').trim())
+    .filter(Boolean)
     .join('\n');
 }
 
 /**
- * Joins major card sections with a crisp horizontal border rule.
+ * Joins major card sections with clean spacing (no divider lines).
  */
 export function waCardSections(sections: Array<string | undefined | null | false>): string {
   return sections
     .map((s) => (typeof s === 'string' ? s.trim() : ''))
     .filter(Boolean)
-    .join(`\n${WA_RULE}\n`);
+    .join('\n\n');
 }
 
+const PRESERVED_PRO_ICONS = new Set([
+  '✅', '☑️', '✔️', '✓', '❌', '⚠️', '⚠',
+  '📋', '💼', '✈️', '✈', '🎓', '📈', '🎥',
+  '💳', '📄', '⚡', '🔗', '📌', '🔍', '🎯',
+  '🛡️', '🛡', '⏱️', '⏱', '💰', '👋', '🚀',
+  '🏢', '🌍', '✨', '📞', '🤖', '👤', '📁', '💬', '📊', '📝',
+]);
+
 /**
- * Strips excessive decorative emojis from LLM/agent outputs while preserving
- * clean structural markers (checkmarks, bullets, arrows, dots).
+ * Preserves professional checklist/status/domain icons while stripping noisy decorative clutter.
  */
 function toneDownDecorativeEmojis(text: string): string {
   return text
     .replace(
       /[\u{1F300}-\u{1F9FF}\u{1FA70}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]\uFE0F?/gu,
       (match) => {
-        if (match.startsWith('✅') || match.startsWith('✓')) return '✓';
-        if (match.startsWith('⚠')) return '!';
+        const bare = match.replace(/\uFE0F/g, '');
+        if (PRESERVED_PRO_ICONS.has(match) || PRESERVED_PRO_ICONS.has(bare)) {
+          return match;
+        }
         return '';
       },
     )
@@ -196,7 +206,7 @@ function convertMarkdownTables(text: string): string {
         }
         i += 1;
       }
-      out.push(WA_RULE);
+      i += 1;
       continue;
     }
 
@@ -240,11 +250,14 @@ export function formatForWhatsApp(rawMarkdown: string): string {
   // Convert Markdown pipe tables before heading/bullet transforms
   text = convertMarkdownTables(text);
 
-  // Convert Markdown headings (# Heading) -> crisp bordered section title
+  // Convert Markdown headings (# Heading) -> crisp bold section title (no underline rule)
   text = text.replace(/^#{1,6}\s+(.+)$/gm, (_m, heading: string) => {
     const cleaned = heading.replace(/\*\*/g, '').trim();
-    return `*${cleaned}*\n${WA_RULE}`;
+    return `*${cleaned}*`;
   });
+
+  // Strip Markdown blockquote `> ` prefixes so WhatsApp never renders grayed/quoted text
+  text = text.replace(/^\s*>\s?/gm, '');
 
   // Replace raw machine-generated backticked PDF filenames (`nexora_ai_pitch_deck_1796363025449.pdf`) cleanly
   text = text.replace(
@@ -255,8 +268,12 @@ export function formatForWhatsApp(rawMarkdown: string): string {
   // Convert **bold** -> *bold* (WhatsApp native bold)
   text = text.replace(/\*\*([^*]+)\*\*/g, '*$1*');
 
-  // Clean horizontal rules (--- or ***) into hairline divider
-  text = text.replace(/^\s*(?:[-*_]){3,}\s*$/gm, WA_RULE);
+  // Remove horizontal rules (--- or ***) and unicode hairline borders
+  text = text.replace(/^\s*(?:[-*_─━]){3,}\s*$/gm, '');
+
+  // Convert Markdown checklists (`- [x]`, `- [ ]`) into crisp check icons
+  text = text.replace(/^\s*[-*]\s+\[[xX]\]\s+/gm, '✅ ');
+  text = text.replace(/^\s*[-*]\s+\[\s\]\s+/gm, '☑️ ');
 
   // Convert Markdown bullets `- ` at line start to clean `• `
   text = text.replace(/^\s*[-*]\s+/gm, '• ');
@@ -264,14 +281,13 @@ export function formatForWhatsApp(rawMarkdown: string): string {
   // Replace web-only phrasing inside agent responses cleanly
   text = text.replace(
     /\bclick\s+\*?Approve\s*(?:&|and)\s*Submit\*?/gi,
-    'tap *Select Submissions* below',
+    'tap *Apply / Submit* below',
   );
 
-  // Remove decorative emoji overload while preserving crisp symbols
+  // Preserve professional icons while stripping noisy clutter
   text = toneDownDecorativeEmojis(text);
 
-  // Collapse duplicate adjacent rules and 3+ blank lines
-  text = text.replace(new RegExp(`(?:${WA_RULE}\\n){2,}`, 'g'), `${WA_RULE}\n`);
+  // Collapse 3+ blank lines
   text = text.replace(/\n{3,}/g, '\n\n').trim();
 
   return text;

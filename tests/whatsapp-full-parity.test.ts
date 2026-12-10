@@ -115,10 +115,10 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       textContent: 'MENU',
     });
     expect(menuRes.responseText).toContain('AI Job Agent');
-    expect(menuRes.responseText).toContain('Visa & Relocation Agent');
+    expect(menuRes.responseText).toContain('Visa & Relocation');
     expect(menuRes.responseText).toContain('Grow My Business');
     expect(menuRes.responseText).toContain('Scholarship Agent');
-    expect(menuRes.responseText).toContain('AI Video Meeting Agent');
+    expect(menuRes.responseText).toContain('AI Meeting Agent');
 
     // 2. Web -> WhatsApp 1-tap code (LINK NX-XXXXXX)
     const createCodeRes = await app.apiServer.inject({
@@ -959,7 +959,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     });
     expect(hiIntro.responseText).toContain('Welcome to Nexora AI!');
     expect(hiIntro.responseText).toContain('https://nexora.empirelabs.digital');
-    expect(hiIntro.responseText).toContain('──────────────');
+    expect(hiIntro.responseText).not.toContain('──────────────');
 
     // 9. Web-only feature redirect (proctored assessment / company dashboard) returns native CTA URL button
     const webOnlyRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
@@ -1078,7 +1078,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     expect(zuluMenuGraph?.body?.interactive?.action?.button).toBe('Open Nexora Menu');
     const menuSections = zuluMenuGraph?.body?.interactive?.action?.sections || [];
     const aiAgentRows = menuSections[0]?.rows || [];
-    expect(aiAgentRows.some((r: any) => r.id === 'NAV_AGENT_GROW' && r.title === 'Grow My Business')).toBe(true);
+    expect(aiAgentRows.some((r: any) => r.id === 'NAV_AGENT_GROW' && String(r.title).includes('Grow My Business'))).toBe(true);
     expect(aiAgentRows.some((r: any) => r.id === 'NAV_AGENT_INVESTOR')).toBe(false);
     expect(aiAgentRows.every((r: any) => typeof r.description === 'string' && r.description.length > 5)).toBe(true);
 

@@ -84,7 +84,14 @@ interface ActiveInvestorChallengeSession {
 interface ActiveMeetingWizardSession {
   kind: 'MEETING_WIZARD';
   step: 'PICK_FACE' | 'MEETING_URL' | 'INSTRUCTIONS' | 'DURATION' | 'CONFIRM';
-  faces: Array<{ faceId: string; faceName: string; defaultVoiceId?: string | null; isCustom?: boolean }>;
+  faces: Array<{
+    faceId: string;
+    faceName: string;
+    defaultVoiceId?: string | null;
+    isCustom?: boolean;
+    thumbnailImageUrl?: string;
+    thumbnailVideoUrl?: string;
+  }>;
   selectedFaceId?: string;
   selectedFaceName?: string;
   selectedVoiceId?: string;
@@ -349,18 +356,18 @@ export class WhatsAppConciergeService {
         : `Instant · Tap Account & Sync to link Web`;
 
     const introLine = nativeGreeting
-      ? `${nativeGreeting} *Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`
-      : `*Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`;
+      ? `👋 ${nativeGreeting} *Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`
+      : `👋 *Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`;
 
     const body = waCardSections([
       introLine,
       waBorderedRows([
-        ['Website', webBase],
-        ['Account', accountSummary],
-        ['Wallet', `\`$${wallet.balanceDollars}\``],
-        ['Workspace', `\`${overview.documents.length} docs\`  ·  \`${overview.tasks.length} tasks\``],
+        ['🔗 Website', webBase],
+        ['👤 Account', accountSummary],
+        ['💰 Wallet', `\`$${wallet.balanceDollars}\``],
+        ['📁 Workspace', `\`${overview.documents.length} docs\`  ·  \`${overview.tasks.length} tasks\``],
       ]),
-      `_Chat or send voice notes in any language · Employer portals & assessments run on Web._`,
+      `💬 Chat or send voice notes in any language · Employer portals & assessments run on Web.`,
     ]);
 
     return {
@@ -375,27 +382,27 @@ export class WhatsAppConciergeService {
           rows: [
             {
               id: 'NAV_AGENT_JOB',
-              title: 'AI Job Agent',
+              title: '💼 AI Job Agent',
               description: 'Match your CV & apply to verified jobs ($0.25/sub)',
             },
             {
               id: 'NAV_AGENT_VISA',
-              title: 'Visa & Relocation Agent',
+              title: '✈️ Visa & Relocation',
               description: 'Build visa dossier & apply to sponsors ($2.00/sub)',
             },
             {
               id: 'NAV_AGENT_GROW',
-              title: 'Grow My Business',
+              title: '📈 Grow My Business',
               description: 'Find B2B leads, send emails & fill forms ($0.25/lead)',
             },
             {
               id: 'NAV_AGENT_EDU',
-              title: 'Scholarship Agent',
+              title: '🎓 Scholarship Agent',
               description: 'SOPs, academic CVs & scholarship apps ($1.00/sub)',
             },
             {
               id: 'NAV_AGENT_MEETING',
-              title: 'AI Video Meeting Agent',
+              title: '🎥 AI Meeting Agent',
               description: `Send an AI Twin to Meet, Zoom & Teams ($${hourlyRate}/hr)`,
             },
           ],
@@ -407,8 +414,8 @@ export class WhatsAppConciergeService {
               id: 'NAV_DOCS',
               title: shortLabel(
                 overview.documents.length > 0
-                  ? `My CVs & Docs (${overview.documents.length})`
-                  : 'My CVs & Documents',
+                  ? `📄 My Docs (${overview.documents.length})`
+                  : '📄 My CVs & Docs',
                 24,
               ),
               description: 'View, reuse, or AI-redesign your saved PDFs',
@@ -417,20 +424,20 @@ export class WhatsAppConciergeService {
               id: 'NAV_TASKS',
               title: shortLabel(
                 overview.tasks.length > 0
-                  ? `My Tasks (${overview.tasks.length})`
-                  : 'My Tasks & History',
+                  ? `📋 My Tasks (${overview.tasks.length})`
+                  : '📋 My Tasks',
                 24,
               ),
               description: 'Track submissions, replies & past AI runs',
             },
             {
               id: 'NAV_WALLET',
-              title: shortLabel(`Wallet ($${wallet.balanceDollars})`, 24),
+              title: shortLabel(`💳 Wallet ($${wallet.balanceDollars})`, 24),
               description: 'Check credit balance or top up via Paystack',
             },
             {
               id: 'NAV_WORKSPACE_MORE',
-              title: 'Autopilot & Account',
+              title: '⚡ Autopilot & Sync',
               description: 'Morning job autopilot & Web account sync',
             },
           ],
@@ -532,12 +539,10 @@ export class WhatsAppConciergeService {
 
     return {
       kind: 'buttons',
-      header: 'Document Ready',
+      header: '📄 Document Ready',
       body: waCardSections([
-        `Your generated PDF is attached above.`,
-        waCallout(
-          'Tap Apply / Submit to type how many targets to apply to, Redesign (AI) for upgrades, or reply with edits.',
-        ),
+        `✅ Your generated PDF is attached above.`,
+        `🎯 Tap *Apply / Submit* to type how many targets to apply to, *Redesign (AI)* for upgrades, or reply with edits.`,
       ]),
       footer: 'Or reply with a number (e.g. APPROVE 5)',
       buttons: [
@@ -554,10 +559,10 @@ export class WhatsAppConciergeService {
   public buildPostSubmissionButtons(routedAgent: AgentType): WhatsAppInteractiveMessage {
     return {
       kind: 'buttons',
-      header: 'Submissions Complete',
+      header: '✅ Submissions Complete',
       body: waCardSections([
-        `All receipts have been logged to your synced account.`,
-        `_Check your inbox for employer/portal confirmations or view full logs on ${getPublicWebBaseUrl()}/app_`,
+        `📋 All receipts have been logged to your synced account.`,
+        `🔗 Check your inbox for employer/portal confirmations or view full logs on ${getPublicWebBaseUrl()}/app`,
       ]),
       buttons: [
         { id: `SUBMIT_PICK:${routedAgent}`, title: 'Submit More' },
@@ -3155,14 +3160,18 @@ export class WhatsAppConciergeService {
           faceName: `${a.faceName || 'My Avatar'} (Custom)`,
           defaultVoiceId: a.defaultVoiceId || null,
           isCustom: true,
+          thumbnailImageUrl: String(a.thumbnailImageUrl || ''),
+          thumbnailVideoUrl: String(a.thumbnailVideoUrl || ''),
         })),
       ...(facesData.stockFaces || []).slice(0, 7).map((f: any) => ({
         faceId: String(f.faceId),
         faceName: String(f.faceName || 'AI Twin'),
         defaultVoiceId: f.defaultVoiceId || null,
         isCustom: false,
+        thumbnailImageUrl: String(f.thumbnailImageUrl || ''),
+        thumbnailVideoUrl: String(f.thumbnailVideoUrl || ''),
       })),
-    ].slice(0, 4);
+    ].slice(0, 6);
 
     const urlMatch = initialText.match(/https?:\/\/[^\s]+/i);
 
@@ -3180,19 +3189,29 @@ export class WhatsAppConciergeService {
     const faceRows: WhatsAppListRow[] = combinedFaces.map((f, idx) => ({
       id: `MEET_FACE:${idx}`,
       title: shortLabel(f.faceName, 24),
+      description: f.thumbnailVideoUrl
+        ? '🎥 Video sample available · Tap to select'
+        : '🤖 AI Meeting Twin · Tap to select',
     }));
+
+    const sampleLinks = combinedFaces
+      .filter((f) => Boolean(f.thumbnailVideoUrl))
+      .slice(0, 3)
+      .map((f) => `🎥 *${f.faceName} Sample:* ${f.thumbnailVideoUrl}`)
+      .join('\n');
 
     return interactiveResult(
       {
         kind: 'list',
-        header: 'AI Video Meeting Agent',
+        header: '🎥 AI Video Meeting Agent',
         body: waCardSections([
           waBorderedRows([
-            ['Rate', `\`$${hourlyRate}/hr\` (billed per minute)`],
-            ['Wallet', `\`$${wallet.balanceDollars}\``],
-            ['Step 1 of 4', 'Choose your AI Agent face below'],
+            ['💰 Rate', `\`$${hourlyRate}/hr\` (billed per minute)`],
+            ['💳 Wallet', `\`$${wallet.balanceDollars}\``],
+            ['✅ Step 1 of 4', 'Choose your AI Twin below'],
           ]),
-          `_To train a custom avatar/voice clone, open ${getPublicWebBaseUrl()}/app._`,
+          sampleLinks ? `*AI Twin Video Samples:*\n${sampleLinks}` : undefined,
+          `To train a custom avatar/voice clone, open ${getPublicWebBaseUrl()}/app.`,
         ]),
         footer: 'Unused minutes refund automatically',
         buttonLabel: 'Choose AI Face',
@@ -3253,8 +3272,11 @@ export class WhatsAppConciergeService {
             header: 'Step 3 of 4 — Brief Agent',
             body: waCardSections([
               waBorderedRows([
-                ['Selected Face', chosen.faceName],
-                ['Meeting Link', session.meetingUrl],
+                ['🤖 Selected Twin', chosen.faceName],
+                ['🔗 Meeting Link', session.meetingUrl],
+                ...(chosen.thumbnailVideoUrl
+                  ? [['🎥 Video Sample', chosen.thumbnailVideoUrl] as [string, string]]
+                  : []),
               ]),
               waCallout(`Send a text or voice note with the agenda & goals for ${chosen.faceName}.`),
             ]),

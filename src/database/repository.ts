@@ -1952,4 +1952,88 @@ export class NexoraRepository {
       },
     };
   }
+
+  private deliveredReceiptsMap = new Map<
+    string,
+    {
+      receiptId: string;
+      customerId: string;
+      userUid?: string;
+      agentType: AgentType;
+      targetEmail?: string;
+      createdAt: string;
+    }
+  >();
+  private deliveredReceiptsLoaded = false;
+
+  private getDeliveredReceiptsPath(): string {
+    return path.join(process.cwd(), 'storage', 'delivered-receipts.json');
+  }
+
+  private loadDeliveredReceipts(): void {
+    if (this.deliveredReceiptsLoaded) return;
+    this.deliveredReceiptsLoaded = true;
+    try {
+      if (fs.existsSync(this.getDeliveredReceiptsPath())) {
+        const parsed = JSON.parse(
+          fs.readFileSync(this.getDeliveredReceiptsPath(), 'utf8'),
+        ) as Record<string, any>;
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (v && typeof v === 'object') {
+            this.deliveredReceiptsMap.set(k.toUpperCase(), v);
+          }
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  private saveDeliveredReceipts(): void {
+    try {
+      const dir = path.dirname(this.getDeliveredReceiptsPath());
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const entries = Array.from(this.deliveredReceiptsMap.entries()).slice(-2000);
+      fs.writeFileSync(
+        this.getDeliveredReceiptsPath(),
+        JSON.stringify(Object.fromEntries(entries), null, 2),
+        'utf8',
+      );
+    } catch {
+      // non-fatal
+    }
+  }
+
+  public recordDeliveredReceipt(entry: {
+    receiptId: string;
+    customerId: string;
+    userUid?: string;
+    agentType: AgentType;
+    targetEmail?: string;
+  }): void {
+    this.loadDeliveredReceipts();
+    const key = String(entry.receiptId || '').trim().toUpperCase();
+    if (!key) return;
+    this.deliveredReceiptsMap.set(key, {
+      receiptId: key,
+      customerId: entry.customerId,
+      userUid: entry.userUid,
+      agentType: entry.agentType,
+      targetEmail: entry.targetEmail,
+      createdAt: new Date().toISOString(),
+    });
+    this.saveDeliveredReceipts();
+  }
+
+  public getDeliveredReceipt(receiptId: string): {
+    receiptId: string;
+    customerId: string;
+    userUid?: string;
+    agentType: AgentType;
+    targetEmail?: string;
+    createdAt: string;
+  } | undefined {
+    this.loadDeliveredReceipts();
+    return this.deliveredReceiptsMap.get(String(receiptId || '').trim().toUpperCase());
+  }
 }

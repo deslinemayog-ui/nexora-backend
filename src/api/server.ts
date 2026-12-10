@@ -1928,14 +1928,15 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         const subMeta = body.submissions?.find(
           (s) => s.receiptId.toLowerCase() === receiptId.toLowerCase(),
         );
+        const recorded = deps.repository.getDeliveredReceipt(receiptId);
         const refundCents = await deps.repository.getAgentCostPerSubmissionCents(
-          (subMeta?.agentType as AgentType) || AgentType.JOB_AGENT,
+          (subMeta?.agentType as AgentType) || recorded?.agentType || AgentType.JOB_AGENT,
         );
         const creditRes = await deps.repository.addWalletCredits(
-          customerId,
+          recorded?.customerId || customerId,
           refundCents,
           `bounce-refund:${receiptId.toUpperCase()}`,
-          body.userUid,
+          recorded?.userUid || body.userUid,
         );
         if (creditRes.credited) {
           refundedReceipts.push(receiptId);
@@ -1949,6 +1950,31 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
 
     return { ok: true, data: { ...data, refundedReceipts, wallet: updatedWallet } };
   });
+
+  // Periodic background bounce-refund reconciler for all agencies (WhatsApp + Web)
+  if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+    const runBounceSweep = async () => {
+      try {
+        const res = await imapMonitorService.fetchRepliesAndInterviews({ lookbackDays: 7 });
+        for (const receiptId of res.bouncedReceiptIds) {
+          const recorded = deps.repository.getDeliveredReceipt(receiptId);
+          if (!recorded) continue;
+          const refundCents = await deps.repository.getAgentCostPerSubmissionCents(
+            recorded.agentType,
+          );
+          await deps.repository.addWalletCredits(
+            recorded.customerId,
+            refundCents,
+            `bounce-refund:${receiptId.toUpperCase()}`,
+            recorded.userUid,
+          );
+        }
+      } catch {
+        // non-fatal
+      }
+    };
+    setInterval(() => void runBounceSweep(), 10 * 60 * 1000).unref();
+  }
 
   app.post('/api/v1/submissions/reply', async (request) => {
     const body = z

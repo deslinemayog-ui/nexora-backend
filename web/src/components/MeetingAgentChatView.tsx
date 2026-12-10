@@ -335,7 +335,7 @@ export const MeetingAgentChatView: React.FC<MeetingAgentChatViewProps> = ({
         setHourlyRateCents(Math.round(fsMeeting.costPerSubmissionCents));
       } else if (typeof dashJson?.data?.config?.hourlyRateCents === 'number' && dashJson.data.config.hourlyRateCents > 0) {
         setHourlyRateCents(Math.round(dashJson.data.config.hourlyRateCents));
-      } else if (typeof cfgJson?.data?.hourlyRateCents === 'number' && cfgJson.data.config.hourlyRateCents > 0) {
+      } else if (typeof cfgJson?.data?.hourlyRateCents === 'number' && cfgJson.data.hourlyRateCents > 0) {
         setHourlyRateCents(Math.round(cfgJson.data.hourlyRateCents));
       }
 
