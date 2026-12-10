@@ -1502,7 +1502,7 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
                 </div>
 
                 {/* Row 2: Pipeline Bar Chart + Status Pie Chart */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', gap: '16px' }}>
                   {/* Bar Chart */}
                   <div className="cp-card">
                     <div className="flex items-center justify-between mb-4">
@@ -1619,7 +1619,7 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
                 </div>
 
                 {/* Row 3: Budget 90/10 Split Chart + Top Vacancies & Upcoming Interviews */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', gap: '16px' }}>
                   {/* Payroll & 10% Invoice Split Pie + Summary */}
                   <div className="cp-card">
                     <div className="flex items-center justify-between mb-4">

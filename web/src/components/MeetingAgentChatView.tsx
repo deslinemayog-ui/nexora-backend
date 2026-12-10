@@ -1768,7 +1768,7 @@ export const MeetingAgentChatView: React.FC<MeetingAgentChatViewProps> = ({
             margin: '0 auto',
           }}
         >
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))', gap: '20px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 330px), 1fr))', gap: '20px' }}>
             {/* VOICE CLONING STUDIO (Browser Mic + Audio Upload) */}
             <form
               onSubmit={handleCloneVoice}

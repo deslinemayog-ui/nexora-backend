@@ -1510,6 +1510,24 @@ body {
 }
 
 @media (max-width: 640px) {
+  html,
+  body,
+  #root {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  section,
+  section > div,
+  main,
+  main > div {
+    min-width: 0;
+  }
+  svg,
+  img,
+  video,
+  canvas {
+    max-width: 100%;
+  }
   .gpt-header {
     padding: 8px 10px;
     gap: 6px;

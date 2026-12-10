@@ -167,11 +167,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           style={{
             maxWidth: '1440px',
             margin: '0 auto',
-            padding: '13px 28px',
+            padding: '13px clamp(16px, 3vw, 28px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: '16px',
+            gap: '12px 16px',
             flexWrap: 'wrap',
           }}
         >
@@ -253,15 +253,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           style={{
             maxWidth: '1440px',
             margin: '0 auto',
-            padding: '44px 28px 48px',
+            padding: 'clamp(24px, 4vw, 44px) clamp(16px, 3vw, 28px) 48px',
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
-            gap: '40px',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))',
+            gap: 'clamp(24px, 4vw, 40px)',
             alignItems: 'center',
           }}
         >
           {/* Left Copy */}
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div
               style={{
                 display: 'inline-flex',
@@ -369,7 +369,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
                   gap: '10px',
                 }}
               >
@@ -542,7 +542,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 110px), 1fr))',
                 gap: '12px',
                 paddingTop: '18px',
                 borderTop: '1px solid rgba(255, 255, 255, 0.08)',
@@ -564,6 +564,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           {/* Right: Interactive Digital Product Console Preview */}
           <div
             style={{
+              minWidth: 0,
               borderRadius: '20px',
               background: 'linear-gradient(155deg, rgba(17, 27, 33, 0.94) 0%, rgba(11, 20, 26, 0.98) 100%)',
               border: '1px solid rgba(16, 185, 129, 0.35)',
@@ -822,7 +823,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         />
 
         {/* ==================== 3. FLAGSHIP: LIVE AI VIDEO INTERVIEWS ==================== */}
-        <section id="ai-interviews" style={{ maxWidth: '1440px', margin: '0 auto', padding: '56px 28px' }}>
+        <section id="ai-interviews" style={{ maxWidth: '1440px', margin: '0 auto', padding: '48px clamp(16px, 3vw, 28px)' }}>
           <div style={{ textAlign: 'center', marginBottom: '42px' }}>
             <div
               style={{
@@ -854,7 +855,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 310px), 1fr))',
               gap: '22px',
               alignItems: 'stretch',
               marginBottom: '26px',
@@ -996,7 +997,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(255px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 255px), 1fr))',
               gap: '18px',
               marginBottom: '26px',
             }}
@@ -1113,7 +1114,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
               gap: '12px',
               padding: '18px 20px',
               borderRadius: '16px',
@@ -1142,7 +1143,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         </section>
 
         {/* ==================== 4. TWO-SIDED PLATFORM (TABBED BENTO) ==================== */}
-        <section id="platform" style={{ maxWidth: '1440px', margin: '0 auto', padding: '48px 28px' }}>
+        <section id="platform" style={{ maxWidth: '1440px', margin: '0 auto', padding: '44px clamp(16px, 3vw, 28px)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px', marginBottom: '28px' }}>
             <div>
               <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#38bdf8', textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '6px' }}>
@@ -1272,7 +1273,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
               gap: '18px',
             }}
           >
@@ -1357,7 +1358,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         </section>
 
         {/* ==================== 5. SIX AUTONOMOUS SPECIALIST AGENTS ==================== */}
-        <section id="agents" style={{ maxWidth: '1440px', margin: '0 auto', padding: '48px 28px' }}>
+        <section id="agents" style={{ maxWidth: '1440px', margin: '0 auto', padding: '44px clamp(16px, 3vw, 28px)' }}>
           <div style={{ textAlign: 'center', marginBottom: '36px' }}>
             <h2 style={{ fontSize: '28px', fontWeight: 800, color: '#ffffff', margin: '0 0 10px 0' }}>
               Six Autonomous Specialist Agents
@@ -1390,7 +1391,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(255px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 255px), 1fr))',
               gap: '18px',
             }}
           >
@@ -1666,7 +1667,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         </section>
 
         {/* ==================== 5B. NEXORA AI ON WHATSAPP ==================== */}
-        <section id="whatsapp" style={{ maxWidth: '1440px', margin: '0 auto', padding: '24px 28px 64px' }}>
+        <section id="whatsapp" style={{ maxWidth: '1440px', margin: '0 auto', padding: '24px clamp(16px, 3vw, 28px) 64px' }}>
           <div
             style={{
               borderRadius: '24px',
@@ -1676,7 +1677,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               border: '1px solid rgba(16, 185, 129, 0.34)',
               boxShadow: '0 24px 64px rgba(0, 0, 0, 0.48)',
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 310px), 1fr))',
               gap: '36px',
               alignItems: 'center',
             }}
@@ -1735,7 +1736,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
                   gap: '12px',
                   marginTop: '4px',
                 }}
@@ -2055,7 +2056,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         </section>
 
         {/* ==================== 6. INTERACTIVE FAQ ==================== */}
-        <section id="faq" style={{ maxWidth: '1160px', margin: '0 auto', padding: '40px 28px 64px' }}>
+        <section id="faq" style={{ maxWidth: '1160px', margin: '0 auto', padding: '40px clamp(16px, 3vw, 28px) 64px' }}>
           <h2 style={{ fontSize: '26px', fontWeight: 800, color: '#ffffff', textAlign: 'center', marginBottom: '26px' }}>
             Frequently Asked Questions
           </h2>
@@ -2150,7 +2151,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         </section>
 
         {/* ==================== 7. FINAL CTA BANNER ==================== */}
-        <section style={{ maxWidth: '1440px', margin: '0 auto', padding: '0 28px 64px' }}>
+        <section style={{ maxWidth: '1440px', margin: '0 auto', padding: '0 clamp(16px, 3vw, 28px) 64px' }}>
           <div
             style={{
               padding: '44px 28px',

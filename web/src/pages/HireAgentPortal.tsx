@@ -1534,7 +1534,7 @@ export const HireAgentPortal: React.FC<HireAgentPortalProps> = ({ onNavigate }) 
             </section>
 
             {/* Step 2 & 3 Side by Side */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '20px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '20px' }}>
               {/* Step 2: Meeting Link & Schedule */}
               <section
                 style={{
@@ -1896,7 +1896,7 @@ export const HireAgentPortal: React.FC<HireAgentPortalProps> = ({ onNavigate }) 
         {/* ==================== TAB 2: FACES & CUSTOM AVATARS ==================== */}
         {activeTab === 'avatars' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '20px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '20px' }}>
               {/* Custom Avatar Training Card */}
               <form
                 onSubmit={handleCreateCustomAvatar}

@@ -35,7 +35,7 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
     jobAgentPerSubmissionUsd !== null ? `$${jobAgentPerSubmissionUsd.toFixed(2)}` : 'live per-submission rate';
 
   return (
-    <div style={{ maxWidth: '1440px', margin: '0 auto', padding: '24px 28px 64px', display: 'flex', flexDirection: 'column', gap: '64px' }}>
+    <div style={{ maxWidth: '1440px', margin: '0 auto', padding: '24px clamp(16px, 3vw, 28px) 64px', display: 'flex', flexDirection: 'column', gap: 'clamp(32px, 5vw, 64px)' }}>
       {/* ==================== A. HOW NEXORA AI WORKS — END-TO-END ARCHITECTURE DIAGRAM ==================== */}
       <section id="how-it-works">
         <div style={{ textAlign: 'center', marginBottom: '32px' }}>
@@ -162,7 +162,7 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
           </svg>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '16px' }}>
           {[
             {
               title: '1. Upload Once, Reuse Everywhere',
@@ -198,20 +198,21 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
         id="ai-pitch-rooms"
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))',
-          gap: '32px',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))',
+          gap: 'clamp(20px, 3vw, 32px)',
           alignItems: 'center',
-          padding: '32px',
+          padding: 'clamp(16px, 3vw, 32px)',
           borderRadius: '24px',
           background: 'linear-gradient(145deg, rgba(15,23,42,0.92), rgba(17,24,39,0.88))',
           border: '1px solid rgba(129, 140, 248, 0.28)',
         }}
       >
-        <div>
+        <div style={{ minWidth: 0 }}>
           <div
             style={{
               display: 'inline-flex',
               alignItems: 'center',
+              flexWrap: 'wrap',
               gap: '7px',
               padding: '5px 12px',
               borderRadius: '999px',
@@ -223,6 +224,7 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
               letterSpacing: '0.8px',
               textTransform: 'uppercase',
               marginBottom: '12px',
+              maxWidth: '100%',
             }}
           >
             <Video className="w-3.5 h-3.5" />
@@ -294,10 +296,11 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
         {/* SVG Diagram: Interactive Pitch Room & Live AI Twin Split Layout */}
         <div
           style={{
+            minWidth: 0,
             borderRadius: '18px',
             background: '#05090e',
             border: '1px solid rgba(255,255,255,0.1)',
-            padding: '16px',
+            padding: 'clamp(10px, 2vw, 16px)',
           }}
         >
           <svg viewBox="0 0 520 355" style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label="Interactive AI Pitch Room and AI CEO Video Twin Diagram">
@@ -368,10 +371,10 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
         id="pitch-studio"
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))',
-          gap: '32px',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))',
+          gap: 'clamp(20px, 3vw, 32px)',
           alignItems: 'center',
-          padding: '32px',
+          padding: 'clamp(16px, 3vw, 32px)',
           borderRadius: '24px',
           background: 'linear-gradient(145deg, rgba(15,23,42,0.92), rgba(24,20,38,0.88))',
           border: '1px solid rgba(251, 191, 36, 0.28)',
@@ -380,6 +383,7 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
         {/* SVG Diagram: 3-Partner Mock Panel + Conflict Shield */}
         <div
           style={{
+            minWidth: 0,
             borderRadius: '18px',
             background: '#05090e',
             border: '1px solid rgba(255,255,255,0.1)',
@@ -499,16 +503,16 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
         id="venture-backing"
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))',
-          gap: '32px',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))',
+          gap: 'clamp(20px, 3vw, 32px)',
           alignItems: 'center',
-          padding: '32px',
+          padding: 'clamp(16px, 3vw, 32px)',
           borderRadius: '24px',
           background: 'linear-gradient(145deg, rgba(15,23,42,0.92), rgba(8,28,28,0.9))',
           border: '1px solid rgba(16, 185, 129, 0.3)',
         }}
       >
-        <div>
+        <div style={{ minWidth: 0 }}>
           <div
             style={{
               display: 'inline-flex',
@@ -619,10 +623,10 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
         id="vacancies-deep-dive"
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))',
-          gap: '32px',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))',
+          gap: 'clamp(20px, 3vw, 32px)',
           alignItems: 'center',
-          padding: '32px',
+          padding: 'clamp(16px, 3vw, 32px)',
           borderRadius: '24px',
           background: 'linear-gradient(145deg, rgba(15,23,42,0.92), rgba(10,22,38,0.92))',
           border: '1px solid rgba(56, 189, 248, 0.3)',
@@ -631,10 +635,11 @@ export const LandingEcosystemDeepDive: React.FC<LandingEcosystemDeepDiveProps> =
         {/* SVG Diagram: Universal Real-Time CV-Matched Scraping */}
         <div
           style={{
+            minWidth: 0,
             borderRadius: '18px',
             background: '#05090e',
             border: '1px solid rgba(255,255,255,0.1)',
-            padding: '16px',
+            padding: 'clamp(10px, 2vw, 16px)',
           }}
         >
           <svg viewBox="0 0 520 330" style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label="Universal Real-Time CV-Matched Vacancies Scraping Diagram">
