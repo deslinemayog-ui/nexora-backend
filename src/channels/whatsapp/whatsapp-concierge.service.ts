@@ -349,16 +349,16 @@ export class WhatsAppConciergeService {
         : `Instant · Tap Account & Sync to link Web`;
 
     const introLine = nativeGreeting
-      ? `${nativeGreeting} Nexora AI builds your documents and works autonomously across jobs, visas, business growth, scholarships, and live AI video meetings.`
-      : 'Nexora AI builds your documents and works autonomously across jobs, visas, business growth, scholarships, and live AI video meetings.';
+      ? `${nativeGreeting} *Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`
+      : `*Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`;
 
     const body = waCardSections([
-      waCallout(introLine),
+      introLine,
       waBorderedRows([
+        ['Website', webBase],
         ['Account', accountSummary],
         ['Wallet', `\`$${wallet.balanceDollars}\``],
         ['Workspace', `\`${overview.documents.length} docs\`  ·  \`${overview.tasks.length} tasks\``],
-        ['Web App', webBase],
       ]),
       `_Chat or send voice notes in any language · Employer portals & assessments run on Web._`,
     ]);

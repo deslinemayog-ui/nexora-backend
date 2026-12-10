@@ -435,7 +435,6 @@ export class OrchestratorService {
             const receipt = await this.whatsappService.sendInteractive(
               incoming.senderJid,
               concierge.interactive,
-              incoming.externalMessageId,
             );
             lastExtId = receipt.externalMessageId;
           } else if (formattedReply && !concierge.mediaToSend?.length) {
@@ -444,7 +443,6 @@ export class OrchestratorService {
               const receipt = await this.whatsappService.sendText(
                 incoming.senderJid,
                 chunks[i]!,
-                i === 0 ? incoming.externalMessageId : undefined,
               );
               lastExtId = receipt.externalMessageId;
             }
@@ -936,7 +934,6 @@ export class OrchestratorService {
           const receipt = await this.whatsappService.sendText(
             incoming.senderJid,
             chunks[i]!,
-            i === 0 ? incoming.externalMessageId : undefined,
           );
           outboundExternalId = receipt.externalMessageId;
         }

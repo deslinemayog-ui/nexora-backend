@@ -957,7 +957,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       messageType: 'TEXT',
       textContent: 'hi',
     });
-    expect(hiIntro.responseText).toContain('Nexora AI builds your documents and works autonomously');
+    expect(hiIntro.responseText).toContain('Welcome to Nexora AI!');
     expect(hiIntro.responseText).toContain('https://nexora.empirelabs.digital');
     expect(hiIntro.responseText).toContain('──────────────');
 
