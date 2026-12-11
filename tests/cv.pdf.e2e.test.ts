@@ -87,6 +87,12 @@ describe('End-to-End CV PDF Generation', () => {
     expect(CV_EDIT_OR_REGEN_INTENT_RE.test('add my BSc Computer Science degree')).toBe(true);
     expect(CV_EDIT_OR_REGEN_INTENT_RE.test('please include Nexora AI project')).toBe(true);
     expect(CV_EDIT_OR_REGEN_INTENT_RE.test('update my role to Senior Developer')).toBe(true);
+
+    const renameCtx = parseCandidateContextFromMessages(
+      'change my name to Lameck Ndhlovu not Micky',
+      { candidateName: 'Micky' },
+    );
+    expect(renameCtx.candidateName).toBe('Lameck Ndhlovu');
   });
 
   it('generates a 2-page Executive CV in Montserrat with separate Work Experience and Key Projects sections', async () => {

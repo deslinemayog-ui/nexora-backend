@@ -98,9 +98,37 @@ export function parseCandidateContextFromMessages(
 ): CandidateCvContextInput {
   const clean = messagesText || '';
 
-  const myNameIsMatch = [...clean.matchAll(/\bmy\s+name\s+is\s+([A-Z][a-zA-Z'-]+(?:\s+(?!and\b|a\b|from\b|in\b)[A-Za-z'-]+){0,2})/gi)].pop();
+  const nameStopWords = /^(?:and|not|a|an|from|in|to|for|but|instead|rather|please|boss|bro)$/i;
+  const cleanCapturedName = (raw?: string): string => {
+    if (!raw) return '';
+    const words = raw
+      .replace(/\s+/g, ' ')
+      .trim()
+      .split(' ')
+      .filter(Boolean);
+    const kept: string[] = [];
+    for (const w of words) {
+      if (nameStopWords.test(w)) break;
+      kept.push(w.charAt(0).toUpperCase() + w.slice(1));
+    }
+    return kept.join(' ').trim();
+  };
+
+  const explicitNameChangeMatch = [
+    ...clean.matchAll(
+      /\b(?:change|update|set|use|correct)\s+(?:my\s+|the\s+)?name\s+(?:to|as)\s+([A-Za-z][a-zA-Z'-]*(?:\s+[A-Za-z][a-zA-Z'-]*){0,3})/gi,
+    ),
+  ].pop();
+  const myNameIsMatch = [
+    ...clean.matchAll(
+      /\bmy\s+name\s+is\s+(?:not\s+\S+\s*,?\s*(?:it(?:'s|\s+is)|but)\s+)?([A-Za-z][a-zA-Z'-]*(?:\s+[A-Za-z][a-zA-Z'-]*){0,3})/gi,
+    ),
+  ].pop();
+  const explicitName =
+    cleanCapturedName(explicitNameChangeMatch?.[1]) ||
+    cleanCapturedName(myNameIsMatch?.[1]);
   const nameMatch =
-    myNameIsMatch ||
+    (explicitName ? [explicitName, explicitName] : null) ||
     clean.match(/^([A-Z][A-Za-z\s.'-]{2,45})\s+wants\s+help\s+applying\s+for\s+a\s+job/im) ||
     clean.match(/(?:Candidate|Full|Applicant)\s*Name\s*[:=-]\s*([^\n|]+)/i);
   const jobParenMatch = clean.match(/applying\s+for\s+a\s+job\s*\(\s*([^)]+?)\s+in\s+([^)]+)\)/i);
@@ -403,6 +431,7 @@ ${ctx.uploadedCvText ? `\nEXISTING CV CONTENT:\n${ctx.uploadedCvText.slice(0, 50
 \nBACKGROUND, PROJECTS & USER EDIT INSTRUCTIONS (MUST INCLUDE ALL REQUESTED PROJECTS, NAME, AND DEPTH):\n${ctx.notes || 'Not provided'}
 
 CRITICAL RULES:
+- CANDIDATE NAME: The candidate's exact true name is "${ctx.candidateName}". Use ONLY "${ctx.candidateName}" everywhere (never use any old rejected name/nickname).
 - WORK EXPERIENCE vs KEY PROJECTS MUST BE SEPARATE SECTIONS: Put formal employment/company roles in "experienceItems", and put software products, platforms, and portfolio builds (such as Nexora AI, MrDocs, PlayMyJam, etc.) in "projects" with structured highlights, tech stack, and URL. Never omit requested projects!
 - Include EVERY project, technology, and edit the user explicitly asked to add or include in BACKGROUND & NOTES (even if it wasn't in the older CV).
 - TARGET PAGE COUNT: ${ctx.requestedPages ? `${ctx.requestedPages} full page(s)` : '1-2 executive pages'}. ${(ctx.requestedPages || 1) >= 2 ? 'Write thorough 4-5 measurable bullet highlights per work role and 2-4 crisp bullet highlights per project so the CV naturally spans 2 full, executive-grade pages.' : 'Keep bullets crisp and high-impact.'}
