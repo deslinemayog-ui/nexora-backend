@@ -13,6 +13,46 @@ export function getEmbeddedMontserratFontCss(): string {
     return cachedMontserratFontFaceCss;
   }
 
+  const staticWeights: Array<{ file: string; weight: number }> = [
+    { file: 'montserrat-latin-400.woff2', weight: 400 },
+    { file: 'montserrat-latin-500.woff2', weight: 500 },
+    { file: 'montserrat-latin-600.woff2', weight: 600 },
+    { file: 'montserrat-latin-700.woff2', weight: 700 },
+    { file: 'montserrat-latin-800.woff2', weight: 800 },
+  ];
+
+  const fontDirs = [
+    path.resolve(process.cwd(), 'assets', 'fonts'),
+    path.resolve(__dirname, '..', '..', 'assets', 'fonts'),
+  ];
+
+  for (const dir of fontDirs) {
+    try {
+      const rules: string[] = [];
+      for (const { file, weight } of staticWeights) {
+        const p = path.join(dir, file);
+        if (fs.existsSync(p)) {
+          const b64 = fs.readFileSync(p).toString('base64');
+          rules.push(`
+            @font-face {
+              font-family: 'Montserrat';
+              font-style: normal;
+              font-weight: ${weight};
+              font-display: block;
+              src: url('data:font/woff2;base64,${b64}') format('woff2');
+            }
+          `.trim());
+        }
+      }
+      if (rules.length > 0) {
+        cachedMontserratFontFaceCss = rules.join('\n');
+        return cachedMontserratFontFaceCss;
+      }
+    } catch {
+      // try next dir
+    }
+  }
+
   const candidatePaths = [
     path.resolve(process.cwd(), 'assets', 'fonts', 'montserrat-latin.woff2'),
     path.resolve(__dirname, '..', '..', 'assets', 'fonts', 'montserrat-latin.woff2'),

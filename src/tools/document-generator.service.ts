@@ -1787,8 +1787,9 @@ export class DocumentGeneratorService {
 
       const page = await browser.newPage();
       const embeddedFontCss = getEmbeddedMontserratFontCss();
+      const alreadyHasEmbeddedFont = htmlContent.includes('data:font/');
       const htmlWithFont =
-        embeddedFontCss && htmlContent.includes('</head>')
+        !alreadyHasEmbeddedFont && embeddedFontCss && htmlContent.includes('</head>')
           ? htmlContent.replace('</head>', `<style>${embeddedFontCss}</style></head>`)
           : htmlContent;
       await page.setContent(htmlWithFont, { waitUntil: 'load', timeout: 20000 }).catch(() =>
