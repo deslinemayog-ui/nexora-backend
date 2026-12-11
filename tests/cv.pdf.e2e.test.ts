@@ -124,6 +124,13 @@ describe('End-to-End CV PDF Generation', () => {
       'https://nexora.empirelabs.digital/',
       'https://mrdocs.empirelabs.digital/',
     ]);
+
+    expect(
+      CV_EDIT_OR_REGEN_INTENT_RE.test(
+        'Remove beMyPlus and valid from my project also PlayMyJam is my personal project not my professional work',
+      ),
+    ).toBe(true);
+    expect(CV_EDIT_OR_REGEN_INTENT_RE.test('Where is the CV, show me here')).toBe(true);
   });
 
   it('generates a 2-page Executive CV in Montserrat with separate Work Experience and Key Projects sections', async () => {

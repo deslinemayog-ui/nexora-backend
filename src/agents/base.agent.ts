@@ -147,7 +147,7 @@ const latestDraftedDocBySession = new Map<string, string>();
 const latestReviewedPdfBySession = new Map<string, GeneratedDocumentResult>();
 
 export const CV_EDIT_OR_REGEN_INTENT_RE =
-  /\b(?:regenerate|re-generate|recreate|rebuild|redesign|revamp|overhaul|rewrite|update|edit|change|modify|fix|polish|improve|expand|lengthen|shorten|redo|re-do|didn'?t\s+add|forgot\s+to\s+add|missed|missing|include|should\s+include|remove\s+(?:a|an|the|my|this|that)?\s*(?:qualification|project|skill|experience|role|job|section|education)|my\s+name\s+is|2\s*-?\s*page|two\s*-?\s*page|montserrat|font\s+is|looks\s+weak)\b|\badd\b[^\n]{0,45}\b(?:qualification|qualifications|degree|diploma|certificate|certification|certifications|project|projects|skill|skills|experience|role|job|section|summary|portfolio|education|award|honour|detail|details)\b/i;
+  /\b(?:regenerate|re-generate|recreate|rebuild|redesign|revamp|overhaul|rewrite|update|edit|change|modify|fix|polish|improve|expand|lengthen|shorten|redo|re-do|didn'?t\s+add|forgot\s+to\s+add|missed|missing|include|should\s+include|personal\s+project|not\s+(?:my\s+)?professional\s+work|my\s+name\s+is|2\s*-?\s*page|two\s*-?\s*page|montserrat|font\s+is|looks\s+weak)\b|\b(?:add|remove|delete|drop|exclude|omit|move)\b[^\n]{0,65}\b(?:qualification|qualifications|degree|diploma|certificate|certification|certifications|project|projects|skill|skills|experience|work|role|job|section|summary|portfolio|education|award|honour|detail|details|cv|resume)\b|\b(?:where\s+is|show\s+me|send\s+me|resend|re-send|attach|give\s+me)\b[^\n]{0,30}\b(?:the\s+|my\s+)?(?:cv|resume|pdf)\b/i;
 
 export abstract class BaseSpecialistAgent implements ISpecialistAgent {
   public abstract readonly agentType: AgentType;

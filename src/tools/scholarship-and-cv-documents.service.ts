@@ -548,7 +548,10 @@ ${ctx.latestEditInstruction ? `\nLATEST USER EDIT REQUEST (HIGHEST PRIORITY — 
 
 CRITICAL RULES:
 - CANDIDATE NAME: The candidate's exact true name is "${ctx.candidateName}". Use ONLY "${ctx.candidateName}" everywhere (never use any old rejected name/nickname).
-- APPLY EVERY REQUESTED EDIT: You MUST execute everything in LATEST USER EDIT REQUEST above. If the user asks to add Nexora AI as a project and describe its features, add "Nexora AI" as its own standalone project entry in "projects" using the verified Nexora AI platform features (do NOT mash it into PlayMyJam or music/social commerce).
+- APPLY EVERY REQUESTED EDIT: You MUST execute everything in LATEST USER EDIT REQUEST above:
+  - If the user asks to REMOVE/DELETE any project, employer, or item (e.g. "Remove beMyPlus and valid from my project"), completely OMIT it from both "projects" and "experienceItems".
+  - If the user says something is a "personal project, not professional work" (e.g. "PlayMyJam is my personal project not my professional work"), REMOVE it from "experienceItems" and place it ONLY in "projects" marked as a Personal Project / Creator.
+  - If the user asks to add Nexora AI as a project and describe its features, add "Nexora AI" as its own standalone project entry in "projects" using the verified Nexora AI platform features (do NOT mash it into PlayMyJam or music/social commerce).
 - WORK EXPERIENCE vs KEY PROJECTS MUST BE SEPARATE SECTIONS: Put formal employment/company roles in "experienceItems", and put software products, platforms, and portfolio builds (such as Nexora AI, MrDocs, PlayMyJam, etc.) in "projects" with structured highlights, tech stack, and URL. Never omit requested projects!
 - Include EVERY project, technology, and edit the user explicitly asked to add or include in BACKGROUND & NOTES (even if it wasn't in the older CV).
 - TARGET PAGE COUNT: ${ctx.requestedPages ? `${ctx.requestedPages} full page(s)` : '1-2 executive pages'}. ${(ctx.requestedPages || 1) >= 2 ? 'Write thorough 4-5 measurable bullet highlights per work role and 2-4 crisp bullet highlights per project so the CV naturally spans 2 full, executive-grade pages.' : 'Keep bullets crisp and high-impact.'}
