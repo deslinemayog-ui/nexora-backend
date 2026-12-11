@@ -436,11 +436,93 @@ Provide exactly 4 journeySteps and 4 rich sections (Academic Foundation, Achieve
   return { sop, academicCv, usedUploadedTranscript };
 }
 
+export function extractPublicUrlsForCv(text: string): string[] {
+  if (!text) return [];
+  const matches = [
+    ...text.matchAll(
+      /(?:^|[\s(,;:])((?:https?:\/\/|www\.)[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s),;\]]*)?|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:digital|dev|io|tech|ai|co\.za|com|org|net)(?:\/[^\s),;\]]*)?)/gi,
+    ),
+  ];
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  for (const m of matches) {
+    const raw = (m[1] || '').replace(/[.,;:!?]+$/, '').trim();
+    if (!raw || raw.includes('@')) continue;
+    const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    try {
+      const parsed = new URL(normalized);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host.startsWith('127.') ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.') ||
+        host.startsWith('169.254.') ||
+        /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) ||
+        /com[a-z]+\./i.test(host)
+      ) {
+        continue;
+      }
+      if (!seen.has(parsed.origin + parsed.pathname)) {
+        seen.add(parsed.origin + parsed.pathname);
+        urls.push(parsed.toString());
+        if (urls.length >= 3) break;
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return urls;
+}
+
+async function fetchWebsiteSummariesForCv(urls: string[]): Promise<string> {
+  if (urls.length === 0 || process.env.NODE_ENV === 'test' || process.env.VITEST) {
+    return '';
+  }
+  const results = await Promise.all(
+    urls.slice(0, 3).map(async (url) => {
+      try {
+        const res = await fetch(url, {
+          headers: { 'User-Agent': 'NexoraAI-CV-Builder/1.0' },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (!res.ok) return null;
+        const html = await res.text();
+        const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/\s+/g, ' ').trim() || '';
+        const metaDesc =
+          html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i)?.[1]?.trim() ||
+          html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i)?.[1]?.trim() ||
+          '';
+        const bodyText = html
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 1200);
+        if (!title && !metaDesc && !bodyText) return null;
+        return `- URL: ${url}\n  Title: ${title || 'N/A'}\n  Description: ${metaDesc || 'N/A'}\n  Page Content: ${bodyText}`;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const valid = results.filter((r): r is string => Boolean(r));
+  return valid.length > 0
+    ? `\nLIVE WEBSITE CONTENT READ FROM CANDIDATE LINKS (use these real product/portfolio facts):\n${valid.join('\n')}\n`
+    : '';
+}
+
 export async function generateStructuredCvOptionsWithAI(
   ctx: CandidateCvContextInput,
   customerId: string,
   isAcademic = false,
 ): Promise<CvPdfOptions> {
+  const candidateUrls = extractPublicUrlsForCv(
+    [ctx.latestEditInstruction, ctx.portfolioUrl, ctx.notes].filter(Boolean).join('\n'),
+  );
+  const websiteContentBlock = await fetchWebsiteSummariesForCv(candidateUrls);
   const mentionsNexora = /\bnexora\b/i.test(`${ctx.latestEditInstruction || ''} ${ctx.notes || ''}`);
   const nexoraReferenceBlock = mentionsNexora
     ? `\nVERIFIED NEXORA AI PROJECT REFERENCE (use ONLY if the candidate asked to include Nexora AI as their project — keep it strictly separate from PlayMyJam or other apps):
@@ -461,7 +543,7 @@ CANDIDATE PROFILE:
 - Phone: ${ctx.phone || ''}
 - Portfolio / LinkedIn: ${ctx.portfolioUrl || ''}
 ${ctx.uploadedCvText ? `\nEXISTING CV CONTENT:\n${ctx.uploadedCvText.slice(0, 5000)}` : ''}
-${ctx.latestEditInstruction ? `\nLATEST USER EDIT REQUEST (HIGHEST PRIORITY — MUST BE APPLIED IN THIS VERSION):\n${ctx.latestEditInstruction.slice(0, 2000)}\n` : ''}${nexoraReferenceBlock}
+${ctx.latestEditInstruction ? `\nLATEST USER EDIT REQUEST (HIGHEST PRIORITY — MUST BE APPLIED IN THIS VERSION):\n${ctx.latestEditInstruction.slice(0, 2000)}\n` : ''}${websiteContentBlock}${nexoraReferenceBlock}
 \nBACKGROUND, PROJECTS & USER EDIT INSTRUCTIONS (MUST INCLUDE ALL REQUESTED PROJECTS, NAME, AND DEPTH):\n${ctx.notes || 'Not provided'}
 
 CRITICAL RULES:

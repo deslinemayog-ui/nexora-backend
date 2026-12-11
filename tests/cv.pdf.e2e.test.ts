@@ -3,7 +3,10 @@ import fs from 'fs/promises';
 import pdfParse from 'pdf-parse';
 import { documentGeneratorService } from '../src/tools/document-generator.service';
 import { CV_EDIT_OR_REGEN_INTENT_RE } from '../src/agents/base.agent';
-import { parseCandidateContextFromMessages } from '../src/tools/scholarship-and-cv-documents.service';
+import {
+  extractPublicUrlsForCv,
+  parseCandidateContextFromMessages,
+} from '../src/tools/scholarship-and-cv-documents.service';
 
 const JAMES_PHIRI_CV_MARKDOWN = `# 📄 CURRICULUM VITAE — James Phiri
 
@@ -112,6 +115,15 @@ describe('End-to-End CV PDF Generation', () => {
     });
     expect(cleanContactCtx.email).toBe('mickylyricalkartel@gmail.com');
     expect(cleanContactCtx.portfolioUrl).toBeUndefined();
+
+    const extractedUrls = extractPublicUrlsForCv(
+      'My portfolio is www.empirelabs.digital and check https://nexora.empirelabs.digital and mrdocs.empirelabs.digital, email micky@gmail.com',
+    );
+    expect(extractedUrls).toEqual([
+      'https://www.empirelabs.digital/',
+      'https://nexora.empirelabs.digital/',
+      'https://mrdocs.empirelabs.digital/',
+    ]);
   });
 
   it('generates a 2-page Executive CV in Montserrat with separate Work Experience and Key Projects sections', async () => {
