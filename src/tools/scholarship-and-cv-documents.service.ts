@@ -141,19 +141,37 @@ export function parseCandidateContextFromMessages(
   const locMatch =
     jobParenMatch?.[2] ||
     clean.match(/(?:Target\s+)?Location\s*[:=-]\s*([^\n|]+)/i)?.[1];
-  const emailMatch =
-    clean.match(/Contact:\s*Email\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i) ||
-    clean.match(/\b([a-zA-Z0-9._%+-]+@(?!nexora\.ai\b)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/i);
-  const phoneMatch =
-    clean.match(/Phone\s*[:=]?\s*(\+?[\d\s\-()]{7,18}\d)/i) ||
-    clean.match(/(\+\d{1,3}[\s-]?\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4})/);
-  const portfolioMatch =
-    clean.match(/(?:Portfolio|LinkedIn|GitHub)[^:\n]*:\s*((?:https?:\/\/|www\.)[^\s)\],]+)/i) ||
-    clean.match(/\b((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+\.(?:digital|dev|io|tech|ai|co\.za|com)\b(?:\/[^\s)\],]*)?)/i);
-
   const withoutSavedDump = clean
     .replace(/\[Existing Saved Document Content[^\]]*\]:[\s\S]*?(?=\n\[(?:REDESIGN_WITH_AI|DRAFT_CV)|$)/gi, '')
     .trim();
+  const parseSource = withoutSavedDump || clean;
+  const emailCandidates = [
+    ...parseSource.matchAll(/Contact:\s*Email\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10})\b/gi),
+    ...parseSource.matchAll(/\b([a-zA-Z0-9._%+-]+@(?!nexora\.ai\b)[a-zA-Z0-9.-]+\.(?:com|co\.za|org|net|io|dev|ai|digital|edu|uk|ca|au))\b/gi),
+  ]
+    .map((m) => m[1]?.trim())
+    .filter((e): e is string => Boolean(e && !/remoteremote|com[a-z]+\./i.test(e)));
+  const cleanFallbackEmail =
+    fallback.email && /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}$/.test(fallback.email.trim())
+      ? fallback.email.trim()
+      : undefined;
+  const matchedEmail = emailCandidates[0] || cleanFallbackEmail;
+
+  const phoneMatch =
+    parseSource.match(/Phone\s*[:=]?\s*(\+?[\d\s\-()]{7,18}\d)/i) ||
+    parseSource.match(/(\+\d{1,3}[\s-]?\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4})/);
+  const portfolioCandidates = [
+    ...parseSource.matchAll(/(?:Portfolio|LinkedIn|GitHub)[^:\n]*:\s*((?:https?:\/\/|www\.)[^\s)\],]+)/gi),
+    ...parseSource.matchAll(/\b((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+\.(?:digital|dev|io|tech|ai|co\.za|com)\b(?:\/[^\s)\],]*)?)/gi),
+  ]
+    .map((m) => m[1]?.trim())
+    .filter(
+      (u): u is string =>
+        Boolean(u) &&
+        !/digitalcom|com[a-z]+\./i.test(u) &&
+        (!matchedEmail || !matchedEmail.toLowerCase().includes(u.toLowerCase())),
+    );
+  const matchedPortfolio = portfolioCandidates[0];
   const notesMatch = withoutSavedDump.match(
     /(?:Candidate\s+Background[^:\n]*|Additional\s+Notes[^:\n]*|Work\s+Experience[^:\n]*)\s*:\s*([\s\S]+)/i,
   );
@@ -172,10 +190,10 @@ export function parseCandidateContextFromMessages(
   return {
     candidateName: (nameMatch?.[1] || fallback.candidateName || 'Candidate').trim(),
     targetRole: (roleMatch || 'Skilled Professional').trim(),
-    email: emailMatch?.[1]?.trim() || fallback.email,
+    email: matchedEmail,
     phone: phoneMatch?.[1]?.trim() || fallback.phone,
     location: (locMatch || fallback.location || 'South Africa / Remote').trim(),
-    portfolioUrl: portfolioMatch?.[1]?.trim(),
+    portfolioUrl: matchedPortfolio,
     notes: boundedNotes,
     requestedPages,
   };
@@ -423,6 +441,15 @@ export async function generateStructuredCvOptionsWithAI(
   customerId: string,
   isAcademic = false,
 ): Promise<CvPdfOptions> {
+  const mentionsNexora = /\bnexora\b/i.test(`${ctx.latestEditInstruction || ''} ${ctx.notes || ''}`);
+  const nexoraReferenceBlock = mentionsNexora
+    ? `\nVERIFIED NEXORA AI PROJECT REFERENCE (use ONLY if the candidate asked to include Nexora AI as their project — keep it strictly separate from PlayMyJam or other apps):
+- Project Name: Nexora AI (https://nexora.empirelabs.digital)
+- What it is: Autonomous multi-agent AI workforce platform for end-to-end job applications, ATS-optimized CV synthesis, international visa/relocation dossiers, scholarship applications, and B2B lead discovery & outreach.
+- Key Features: Meta WhatsApp Cloud API + React/TypeScript web portal parity, multi-agent orchestration (Job, Visa, Education, Business Growth, and Live AI Video Sales/Interview Rooms), automated browser/form submission (Playwright/Puppeteer), email deliverability & bounce refund protection, and Firestore/PostgreSQL persistence.
+- Tech Stack: TypeScript, Node.js, Express, React, OpenClaw / Gemini AI, Playwright, Puppeteer, Firebase/Firestore, WhatsApp Cloud API.\n`
+    : '';
+
   const prompt = `Create a crisp, ATS-optimized ${isAcademic ? 'Academic CV' : 'Executive CV / Resume'} JSON for ${ctx.candidateName}.
 STRICT INTEGRITY RULE: Use ONLY real employers, roles, projects, education, dates, and skills from the candidate background below. NEVER invent fake companies, degrees, or employment dates!
 
@@ -434,12 +461,12 @@ CANDIDATE PROFILE:
 - Phone: ${ctx.phone || ''}
 - Portfolio / LinkedIn: ${ctx.portfolioUrl || ''}
 ${ctx.uploadedCvText ? `\nEXISTING CV CONTENT:\n${ctx.uploadedCvText.slice(0, 5000)}` : ''}
-${ctx.latestEditInstruction ? `\nLATEST USER EDIT REQUEST (HIGHEST PRIORITY — MUST BE APPLIED IN THIS VERSION):\n${ctx.latestEditInstruction.slice(0, 2000)}\n` : ''}
+${ctx.latestEditInstruction ? `\nLATEST USER EDIT REQUEST (HIGHEST PRIORITY — MUST BE APPLIED IN THIS VERSION):\n${ctx.latestEditInstruction.slice(0, 2000)}\n` : ''}${nexoraReferenceBlock}
 \nBACKGROUND, PROJECTS & USER EDIT INSTRUCTIONS (MUST INCLUDE ALL REQUESTED PROJECTS, NAME, AND DEPTH):\n${ctx.notes || 'Not provided'}
 
 CRITICAL RULES:
 - CANDIDATE NAME: The candidate's exact true name is "${ctx.candidateName}". Use ONLY "${ctx.candidateName}" everywhere (never use any old rejected name/nickname).
-- APPLY EVERY REQUESTED EDIT: You MUST execute everything in LATEST USER EDIT REQUEST above. If the user asks to add a project (e.g. "Add Nexora as my project and describe its functionality", "MrDocs", "PlayMyJam") and describe its functionality, you MUST include it in "projects" with a clear, well-written 1-2 sentence description, tech stack, and 2-4 concrete technical bullet highlights grounded in the conversation/portfolio/platform facts (never omit a requested project).
+- APPLY EVERY REQUESTED EDIT: You MUST execute everything in LATEST USER EDIT REQUEST above. If the user asks to add Nexora AI as a project and describe its features, add "Nexora AI" as its own standalone project entry in "projects" using the verified Nexora AI platform features (do NOT mash it into PlayMyJam or music/social commerce).
 - WORK EXPERIENCE vs KEY PROJECTS MUST BE SEPARATE SECTIONS: Put formal employment/company roles in "experienceItems", and put software products, platforms, and portfolio builds (such as Nexora AI, MrDocs, PlayMyJam, etc.) in "projects" with structured highlights, tech stack, and URL. Never omit requested projects!
 - Include EVERY project, technology, and edit the user explicitly asked to add or include in BACKGROUND & NOTES (even if it wasn't in the older CV).
 - TARGET PAGE COUNT: ${ctx.requestedPages ? `${ctx.requestedPages} full page(s)` : '1-2 executive pages'}. ${(ctx.requestedPages || 1) >= 2 ? 'Write thorough 4-5 measurable bullet highlights per work role and 2-4 crisp bullet highlights per project so the CV naturally spans 2 full, executive-grade pages.' : 'Keep bullets crisp and high-impact.'}

@@ -101,6 +101,17 @@ describe('End-to-End CV PDF Generation', () => {
     const longCtx = parseCandidateContextFromMessages(longHistoryWithDump, { candidateName: 'Lameck Ndhlovu' });
     expect(longCtx.notes).toContain('Add Nexora as my project and describe its functionality');
     expect(CV_EDIT_OR_REGEN_INTENT_RE.test('Add Nexora as my project and describe its functionality')).toBe(true);
+
+    const gluedDump = [
+      '[Existing Saved Document Content — OldCV.pdf]:\nSouth Africa / RemoteRemotemickylyricalkartel@gmail.comempirelabs.digitalcomempirelabs.digital digitalcomempirelabs.digital',
+      'Add Nexora AI as my project and describe its features',
+    ].join('\n\n');
+    const cleanContactCtx = parseCandidateContextFromMessages(gluedDump, {
+      candidateName: 'Lameck Ndhlovu',
+      email: 'mickylyricalkartel@gmail.com',
+    });
+    expect(cleanContactCtx.email).toBe('mickylyricalkartel@gmail.com');
+    expect(cleanContactCtx.portfolioUrl).toBeUndefined();
   });
 
   it('generates a 2-page Executive CV in Montserrat with separate Work Experience and Key Projects sections', async () => {

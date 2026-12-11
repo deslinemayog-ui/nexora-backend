@@ -1233,7 +1233,7 @@ export class DocumentGeneratorService {
         ${options.isAcademic ? 'ACADEMIC CV' : 'CURRICULUM VITAE'}
       </div>
     </div>
-    ${contactParts.length > 0 ? `<div class="contact-bar">${contactParts.map((p) => `<span>${this.escapeHtml(p)}</span>`).join('')}</div>` : ''}
+    ${contactParts.length > 0 ? `<div class="contact-bar">${contactParts.map((p) => `<span>${this.escapeHtml(p)}</span>`).join('<span style="opacity:0.55;"> • </span>')}</div>` : ''}
   </div>
 
   <div class="section-title">Professional Summary</div>
