@@ -819,6 +819,13 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
               email: context.profile.email || undefined,
               location: context.profile.targetCountries[0] || undefined,
             });
+            const recentEditLines = recentUserTurns
+              .map((m) => m.content.trim())
+              .filter((t) => t && !t.includes('[Existing Saved Document Content'));
+            if (context.userMessage?.trim() && !recentEditLines.includes(context.userMessage.trim())) {
+              recentEditLines.push(context.userMessage.trim());
+            }
+            candCtx.latestEditInstruction = recentEditLines.slice(-3).join('\n');
             const existingCvForJob = platformStore
               .getState()
               .supportingDocuments.find(

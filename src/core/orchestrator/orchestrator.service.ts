@@ -750,7 +750,10 @@ export class OrchestratorService {
           : undefined;
       const isNaturalDocEdit =
         CV_EDIT_OR_REGEN_INTENT_RE.test(effectiveText) &&
-        (detected.specialistAgent === AgentType.RESEARCH_AGENT ||
+        (pinnedAgent === AgentType.JOB_AGENT ||
+          pinnedAgent === AgentType.VISA_AGENT ||
+          pinnedAgent === AgentType.EDUCATION_AGENT ||
+          detected.specialistAgent === AgentType.RESEARCH_AGENT ||
           detected.specialistAgent === AgentType.JOB_AGENT ||
           /\b(?:cv|resume|qualification|degree|diploma|certificate|montserrat|2\s*-?\s*page)\b/i.test(
             effectiveText,

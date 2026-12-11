@@ -34,6 +34,7 @@ export interface CandidateCvContextInput {
   location?: string;
   portfolioUrl?: string;
   notes?: string;
+  latestEditInstruction?: string;
   uploadedCvText?: string;
   requestedPages?: number;
 }
@@ -150,12 +151,17 @@ export function parseCandidateContextFromMessages(
     clean.match(/(?:Portfolio|LinkedIn|GitHub)[^:\n]*:\s*((?:https?:\/\/|www\.)[^\s)\],]+)/i) ||
     clean.match(/\b((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+\.(?:digital|dev|io|tech|ai|co\.za|com)\b(?:\/[^\s)\],]*)?)/i);
 
-  const notesMatch = clean.match(
+  const withoutSavedDump = clean
+    .replace(/\[Existing Saved Document Content[^\]]*\]:[\s\S]*?(?=\n\[(?:REDESIGN_WITH_AI|DRAFT_CV)|$)/gi, '')
+    .trim();
+  const notesMatch = withoutSavedDump.match(
     /(?:Candidate\s+Background[^:\n]*|Additional\s+Notes[^:\n]*|Work\s+Experience[^:\n]*)\s*:\s*([\s\S]+)/i,
   );
-  const rawNotes = (notesMatch?.[1] || clean)
-    .replace(/\[(?:DRAFT_CV|INTERVIEW_FIRST|DO_NOT_DRAFT_NEW_DOCUMENT)\]/gi, '')
+  const rawNotes = (notesMatch?.[1] || withoutSavedDump || clean)
+    .replace(/\[(?:DRAFT_CV|REDESIGN_WITH_AI|INTERVIEW_FIRST|DO_NOT_DRAFT_NEW_DOCUMENT)\]/gi, '')
     .trim();
+  // Keep the most recent 5000 chars so latest user edit instructions at the end are NEVER truncated!
+  const boundedNotes = rawNotes.length > 5000 ? rawNotes.slice(-5000) : rawNotes;
 
   const pageMatch = clean.match(/\b(?:at\s+least\s+(?:a\s+)?)?(?:(1|2|3|4)|(one|two|three|four))\s*-?\s*pages?\b/i);
   const wordToNum: Record<string, number> = { one: 1, two: 2, three: 3, four: 4 };
@@ -170,7 +176,7 @@ export function parseCandidateContextFromMessages(
     phone: phoneMatch?.[1]?.trim() || fallback.phone,
     location: (locMatch || fallback.location || 'South Africa / Remote').trim(),
     portfolioUrl: portfolioMatch?.[1]?.trim(),
-    notes: rawNotes.slice(0, 5000),
+    notes: boundedNotes,
     requestedPages,
   };
 }
@@ -428,10 +434,12 @@ CANDIDATE PROFILE:
 - Phone: ${ctx.phone || ''}
 - Portfolio / LinkedIn: ${ctx.portfolioUrl || ''}
 ${ctx.uploadedCvText ? `\nEXISTING CV CONTENT:\n${ctx.uploadedCvText.slice(0, 5000)}` : ''}
+${ctx.latestEditInstruction ? `\nLATEST USER EDIT REQUEST (HIGHEST PRIORITY — MUST BE APPLIED IN THIS VERSION):\n${ctx.latestEditInstruction.slice(0, 2000)}\n` : ''}
 \nBACKGROUND, PROJECTS & USER EDIT INSTRUCTIONS (MUST INCLUDE ALL REQUESTED PROJECTS, NAME, AND DEPTH):\n${ctx.notes || 'Not provided'}
 
 CRITICAL RULES:
 - CANDIDATE NAME: The candidate's exact true name is "${ctx.candidateName}". Use ONLY "${ctx.candidateName}" everywhere (never use any old rejected name/nickname).
+- APPLY EVERY REQUESTED EDIT: You MUST execute everything in LATEST USER EDIT REQUEST above. If the user asks to add a project (e.g. "Add Nexora as my project and describe its functionality", "MrDocs", "PlayMyJam") and describe its functionality, you MUST include it in "projects" with a clear, well-written 1-2 sentence description, tech stack, and 2-4 concrete technical bullet highlights grounded in the conversation/portfolio/platform facts (never omit a requested project).
 - WORK EXPERIENCE vs KEY PROJECTS MUST BE SEPARATE SECTIONS: Put formal employment/company roles in "experienceItems", and put software products, platforms, and portfolio builds (such as Nexora AI, MrDocs, PlayMyJam, etc.) in "projects" with structured highlights, tech stack, and URL. Never omit requested projects!
 - Include EVERY project, technology, and edit the user explicitly asked to add or include in BACKGROUND & NOTES (even if it wasn't in the older CV).
 - TARGET PAGE COUNT: ${ctx.requestedPages ? `${ctx.requestedPages} full page(s)` : '1-2 executive pages'}. ${(ctx.requestedPages || 1) >= 2 ? 'Write thorough 4-5 measurable bullet highlights per work role and 2-4 crisp bullet highlights per project so the CV naturally spans 2 full, executive-grade pages.' : 'Keep bullets crisp and high-impact.'}

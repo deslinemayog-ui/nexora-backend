@@ -93,6 +93,14 @@ describe('End-to-End CV PDF Generation', () => {
       { candidateName: 'Micky' },
     );
     expect(renameCtx.candidateName).toBe('Lameck Ndhlovu');
+
+    const longHistoryWithDump = [
+      `[Existing Saved Document Content — OldCV.pdf]:\n${'Experience line '.repeat(450)}`,
+      'Add Nexora as my project and describe its functionality',
+    ].join('\n\n');
+    const longCtx = parseCandidateContextFromMessages(longHistoryWithDump, { candidateName: 'Lameck Ndhlovu' });
+    expect(longCtx.notes).toContain('Add Nexora as my project and describe its functionality');
+    expect(CV_EDIT_OR_REGEN_INTENT_RE.test('Add Nexora as my project and describe its functionality')).toBe(true);
   });
 
   it('generates a 2-page Executive CV in Montserrat with separate Work Experience and Key Projects sections', async () => {
