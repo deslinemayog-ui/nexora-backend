@@ -147,7 +147,7 @@ const latestDraftedDocBySession = new Map<string, string>();
 const latestReviewedPdfBySession = new Map<string, GeneratedDocumentResult>();
 
 export const CV_EDIT_OR_REGEN_INTENT_RE =
-  /\b(?:regenerate|re-generate|recreate|rebuild|redesign|revamp|overhaul|rewrite|update|edit|change|modify|fix|polish|improve|expand|lengthen|shorten|redo|re-do|didn'?t\s+add|forgot\s+to\s+add|missed|missing|include|should\s+include|personal\s+project|not\s+(?:my\s+)?professional\s+work|my\s+name\s+is|2\s*-?\s*page|two\s*-?\s*page|montserrat|font\s+is|looks\s+weak)\b|\b(?:add|remove|delete|drop|exclude|omit|move)\b[^\n]{0,65}\b(?:qualification|qualifications|degree|diploma|certificate|certification|certifications|project|projects|skill|skills|experience|work|role|job|section|summary|portfolio|education|award|honour|detail|details|cv|resume)\b|\b(?:where\s+is|show\s+me|send\s+me|resend|re-send|attach|give\s+me)\b[^\n]{0,30}\b(?:the\s+|my\s+)?(?:cv|resume|pdf)\b/i;
+  /\b(?:regenerate|re-generate|recreate|rebuild|redesign|revamp|overhaul|rewrite|update|edit|change|modify|fix|polish|improve|expand|lengthen|shorten|redo|re-do|didn'?t\s+add|forgot\s+to\s+add|missed|missing|include|should\s+include|personal\s+project|not\s+(?:my\s+)?professional\s+work|my\s+(?:full\s+)?name\s+is|my\s+address\s+is|2\s*-?\s*page|two\s*-?\s*page|montserrat|font\s+is|looks\s+weak)\b|\b(?:add|remove|delete|drop|exclude|omit|move|put|insert)\b[^\n]{0,65}\b(?:qualification|qualifications|degree|diploma|certificate|certification|certifications|project|projects|skill|skills|experience|work|role|job|section|summary|portfolio|education|award|honour|detail|details|address|contact|contacts|phone|mobile|number|email|personal|info|information|location|linkedin|github|name|cv|resume)\b|\b(?:where\s+is|show\s+me|send\s+me|resend|re-send|attach|give\s+me)\b[^\n]{0,30}\b(?:the\s+|my\s+)?(?:cv|resume|pdf)\b/i;
 
 export abstract class BaseSpecialistAgent implements ISpecialistAgent {
   public abstract readonly agentType: AgentType;
@@ -814,16 +814,22 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
               ...(context.conversationContext || []).map((m) => m.content),
               context.userMessage,
             ].join('\n');
+            const stripDocDump = (raw: string): string =>
+              raw
+                .replace(/\[Existing Saved Document Content[^\]]*\]:[\s\S]*/gi, '')
+                .replace(/\[(?:REDESIGN_WITH_AI|DRAFT_CV|INTERVIEW_FIRST|DO_NOT_DRAFT_NEW_DOCUMENT)\]/gi, '')
+                .trim();
             const candCtx = parseCandidateContextFromMessages(combinedJobText, {
               candidateName: context.profile.fullName || undefined,
               email: context.profile.email || undefined,
-              location: context.profile.targetCountries[0] || undefined,
+              location: context.profile.countryOfResidence || context.profile.targetCountries[0] || undefined,
             });
             const recentEditLines = recentUserTurns
-              .map((m) => m.content.trim())
-              .filter((t) => t && !t.includes('[Existing Saved Document Content'));
-            if (context.userMessage?.trim() && !recentEditLines.includes(context.userMessage.trim())) {
-              recentEditLines.push(context.userMessage.trim());
+              .map((m) => stripDocDump(m.content || ''))
+              .filter(Boolean);
+            const cleanedCurrentMsg = stripDocDump(context.userMessage || '');
+            if (cleanedCurrentMsg && !recentEditLines.includes(cleanedCurrentMsg)) {
+              recentEditLines.push(cleanedCurrentMsg);
             }
             candCtx.latestEditInstruction = recentEditLines.slice(-3).join('\n');
             const existingCvForJob = platformStore
@@ -862,11 +868,13 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
               context: candCtx,
             });
             latestReviewedPdfBySession.set(context.sessionKey, cvPdf);
+            const resolvedDisplayName = cvPdf.meta?.candidateName || candCtx.candidateName;
+            const resolvedDisplayRole = cvPdf.meta?.targetRole || candCtx.targetRole;
             return {
               runId: `job-cv-${Date.now()}`,
               sessionKey: context.sessionKey,
               responseText: [
-                `I have created your updated ATS-optimized **Executive CV PDF** (**${cvPdf.fileName}**) for **${candCtx.candidateName}** (${candCtx.targetRole}).`,
+                `I have created your updated ATS-optimized **Executive CV PDF** (**${cvPdf.fileName}**) for **${resolvedDisplayName}** (${resolvedDisplayRole}).`,
                 '',
                 `It is saved to your **Supporting Documents (Employment)** vault. Open and review the PDF below — let me know if you want any changes, or click **Approve & Submit** to autonomously match and apply to verified hiring companies.`,
               ].join('\n'),

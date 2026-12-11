@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs/promises';
+import path from 'path';
 import { platformStore } from '../modules/platform/platform.store';
 import { logger } from '../utils/logger';
 import { callOpenClawJson } from './cv-ai-matcher.service';
@@ -28,14 +30,17 @@ export interface ScholarshipContextInput {
 
 export interface CandidateCvContextInput {
   candidateName: string;
+  explicitNameFound?: boolean;
   targetRole: string;
   email?: string;
   phone?: string;
   location?: string;
+  address?: string;
   portfolioUrl?: string;
   notes?: string;
   latestEditInstruction?: string;
   uploadedCvText?: string;
+  previousCvState?: CvPdfOptions | null;
   requestedPages?: number;
 }
 
@@ -99,7 +104,7 @@ export function parseCandidateContextFromMessages(
 ): CandidateCvContextInput {
   const clean = messagesText || '';
 
-  const nameStopWords = /^(?:and|not|a|an|from|in|to|for|but|instead|rather|please|boss|bro)$/i;
+  const nameStopWords = /^(?:and|not|a|an|from|in|to|for|but|instead|rather|please|boss|bro|address|phone|email|location|my|also|with|add|remove)$/i;
   const cleanCapturedName = (raw?: string): string => {
     if (!raw) return '';
     const words = raw
@@ -117,16 +122,22 @@ export function parseCandidateContextFromMessages(
 
   const explicitNameChangeMatch = [
     ...clean.matchAll(
-      /\b(?:change|update|set|use|correct)\s+(?:my\s+|the\s+)?name\s+(?:to|as)\s+([A-Za-z][a-zA-Z'-]*(?:\s+[A-Za-z][a-zA-Z'-]*){0,3})/gi,
+      /\b(?:change|update|set|use|correct|rename)\s+(?:my\s+|the\s+)?(?:full\s+)?name\s+(?:from\s+[A-Za-z][a-zA-Z'-]*(?:[ \t]+[A-Za-z][a-zA-Z'-]*){0,2}\s+)?(?:to|as)[ \t]+([A-Za-z][a-zA-Z'-]*(?:[ \t]+[A-Za-z][a-zA-Z'-]*){0,3})/gi,
+    ),
+  ].pop();
+  const useInsteadMatch = [
+    ...clean.matchAll(
+      /\buse[ \t]+([A-Za-z][a-zA-Z'-]+(?:[ \t]+[A-Za-z][a-zA-Z'-]+){1,2})[ \t]+instead\s+of\s+[A-Za-z][a-zA-Z'-]+/gi,
     ),
   ].pop();
   const myNameIsMatch = [
     ...clean.matchAll(
-      /\bmy\s+name\s+is\s+(?:not\s+\S+\s*,?\s*(?:it(?:'s|\s+is)|but)\s+)?([A-Za-z][a-zA-Z'-]*(?:\s+[A-Za-z][a-zA-Z'-]*){0,3})/gi,
+      /\bmy\s+(?:full\s+)?name\s+is[ \t]+(?:not\s+\S+\s*,?\s*(?:it(?:'s|\s+is)|but)[ \t]+)?([A-Za-z][a-zA-Z'-]*(?:[ \t]+[A-Za-z][a-zA-Z'-]*){0,3})/gi,
     ),
   ].pop();
   const explicitName =
     cleanCapturedName(explicitNameChangeMatch?.[1]) ||
+    cleanCapturedName(useInsteadMatch?.[1]) ||
     cleanCapturedName(myNameIsMatch?.[1]);
   const nameMatch =
     (explicitName ? [explicitName, explicitName] : null) ||
@@ -145,6 +156,9 @@ export function parseCandidateContextFromMessages(
     .replace(/\[Existing Saved Document Content[^\]]*\]:[\s\S]*?(?=\n\[(?:REDESIGN_WITH_AI|DRAFT_CV)|$)/gi, '')
     .trim();
   const parseSource = withoutSavedDump || clean;
+  const addressMatch =
+    parseSource.match(/(?:Physical\s+|Residential\s+|Home\s+)?Address\s*[:=-]\s*([^\n|.;]{5,120})/i) ||
+    parseSource.match(/\bmy\s+address\s+is\s+([^\n.;]{5,120})/i);
   const emailCandidates = [
     ...parseSource.matchAll(/Contact:\s*Email\s+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10})\b/gi),
     ...parseSource.matchAll(/\b([a-zA-Z0-9._%+-]+@(?!nexora\.ai\b)[a-zA-Z0-9.-]+\.(?:com|co\.za|org|net|io|dev|ai|digital|edu|uk|ca|au))\b/gi),
@@ -189,10 +203,12 @@ export function parseCandidateContextFromMessages(
 
   return {
     candidateName: (nameMatch?.[1] || fallback.candidateName || 'Candidate').trim(),
+    explicitNameFound: Boolean(explicitName),
     targetRole: (roleMatch || 'Skilled Professional').trim(),
     email: matchedEmail,
     phone: phoneMatch?.[1]?.trim() || fallback.phone,
     location: (locMatch || fallback.location || 'South Africa / Remote').trim(),
+    address: addressMatch?.[1]?.trim(),
     portfolioUrl: matchedPortfolio,
     notes: boundedNotes,
     requestedPages,
@@ -532,33 +548,52 @@ export async function generateStructuredCvOptionsWithAI(
 - Tech Stack: TypeScript, Node.js, Express, React, OpenClaw / Gemini AI, Playwright, Puppeteer, Firebase/Firestore, WhatsApp Cloud API.\n`
     : '';
 
-  const prompt = `Create a crisp, ATS-optimized ${isAcademic ? 'Academic CV' : 'Executive CV / Resume'} JSON for ${ctx.candidateName}.
-STRICT INTEGRITY RULE: Use ONLY real employers, roles, projects, education, dates, and skills from the candidate background below. NEVER invent fake companies, degrees, or employment dates!
+  const prevState = ctx.previousCvState || null;
+  const previousCvJsonBlock = prevState
+    ? `\nCURRENT STRUCTURED CV JSON (SOURCE OF TRUTH — PRESERVE ALL UNCHANGED FIELDS & APPLY ONLY THE REQUESTED CHANGES):\n${JSON.stringify(prevState, null, 2).slice(0, 6500)}\n`
+    : '';
 
-CANDIDATE PROFILE:
-- Name: ${ctx.candidateName}
-- Target Role: ${ctx.targetRole}
-- Location: ${ctx.location || 'Remote / International'}
-- Email: ${ctx.email || ''}
-- Phone: ${ctx.phone || ''}
-- Portfolio / LinkedIn: ${ctx.portfolioUrl || ''}
-${ctx.uploadedCvText ? `\nEXISTING CV CONTENT:\n${ctx.uploadedCvText.slice(0, 5000)}` : ''}
-${ctx.latestEditInstruction ? `\nLATEST USER EDIT REQUEST (HIGHEST PRIORITY — MUST BE APPLIED IN THIS VERSION):\n${ctx.latestEditInstruction.slice(0, 2000)}\n` : ''}${websiteContentBlock}${nexoraReferenceBlock}
-\nBACKGROUND, PROJECTS & USER EDIT INSTRUCTIONS (MUST INCLUDE ALL REQUESTED PROJECTS, NAME, AND DEPTH):\n${ctx.notes || 'Not provided'}
+  const effectiveHintName = ctx.explicitNameFound
+    ? ctx.candidateName
+    : prevState?.candidateName || ctx.candidateName;
+
+  const prompt = `Create or update a crisp, ATS-optimized ${isAcademic ? 'Academic CV' : 'Executive CV / Resume'} JSON.
+STRICT INTEGRITY RULE: Use ONLY real employers, roles, projects, education, dates, contact details, personal info, and skills from the candidate's current CV, existing uploaded CV, or conversation below. NEVER invent fake companies, degrees, employment dates, phone numbers, or addresses!
+
+CANDIDATE PROFILE HINTS (use as fallback only — ALWAYS override with LATEST USER EDIT REQUEST or verified CV details):
+- Name Hint: ${effectiveHintName}${ctx.explicitNameFound ? ' (EXPLICITLY REQUESTED BY USER — MUST USE THIS EXACT NAME)' : ' (fallback only — if LATEST USER EDIT REQUEST or CV specifies a different full name, use THAT instead of a WhatsApp nickname)'}
+- Target Role Hint: ${prevState?.targetRole || ctx.targetRole}
+- Location Hint: ${prevState?.location || ctx.location || 'Remote / International'}
+- Address Hint: ${ctx.address || prevState?.address || ''}
+- Email Hint: ${ctx.email || prevState?.email || ''}
+- Phone Hint: ${ctx.phone || prevState?.phone || ''}
+- Portfolio / LinkedIn Hint: ${ctx.portfolioUrl || prevState?.portfolioUrl || ''}
+${previousCvJsonBlock}${ctx.uploadedCvText ? `\nEXISTING CV TEXT:\n${ctx.uploadedCvText.slice(0, 5000)}` : ''}
+${ctx.latestEditInstruction ? `\nLATEST USER EDIT REQUEST (HIGHEST PRIORITY — MUST BE APPLIED IN THIS VERSION):\n${ctx.latestEditInstruction.slice(0, 2500)}\n` : ''}${websiteContentBlock}${nexoraReferenceBlock}
+\nBACKGROUND, PROJECTS & USER EDIT INSTRUCTIONS (MUST INCLUDE ALL REQUESTED EDITS, CONTACT INFO, PROJECTS, NAME, AND DEPTH):\n${ctx.notes || 'Not provided'}
 
 CRITICAL RULES:
-- CANDIDATE NAME: The candidate's exact true name is "${ctx.candidateName}". Use ONLY "${ctx.candidateName}" everywhere (never use any old rejected name/nickname).
-- APPLY EVERY REQUESTED EDIT: You MUST execute everything in LATEST USER EDIT REQUEST above:
+- CANDIDATE NAME: If LATEST USER EDIT REQUEST changes or states the candidate's name (e.g. "change my name from Micky to Lameck Ndhlovu", "my name is Lameck Ndhlovu"), set "candidateName" to that exact requested name! Otherwise preserve the full name from CURRENT STRUCTURED CV JSON / EXISTING CV TEXT and NEVER revert a full name back to a nickname like "Micky".
+- CONTACT & PERSONAL DETAILS: Extract and preserve EVERY real address, phone number, email, location, portfolio/GitHub/LinkedIn URL, and personal detail (e.g. Address, Nationality, Availability, Languages, Driver's License, Work Authorization) provided in LATEST USER EDIT REQUEST, BACKGROUND, CURRENT STRUCTURED CV JSON, or EXISTING CV TEXT. Put the street/city address in "address", phone in "phone", email in "email", portfolio/LinkedIn in "portfolioUrl", and any additional personal info items as { "label", "value" } pairs in "personalDetails".
+- APPLY EVERY REQUESTED EDIT: You MUST execute everything in LATEST USER EDIT REQUEST above while preserving all other unchanged sections from CURRENT STRUCTURED CV JSON:
   - If the user asks to REMOVE/DELETE any project, employer, or item (e.g. "Remove beMyPlus and valid from my project"), completely OMIT it from both "projects" and "experienceItems".
   - If the user says something is a "personal project, not professional work" (e.g. "PlayMyJam is my personal project not my professional work"), REMOVE it from "experienceItems" and place it ONLY in "projects" marked as a Personal Project / Creator.
   - If the user asks to add Nexora AI as a project and describe its features, add "Nexora AI" as its own standalone project entry in "projects" using the verified Nexora AI platform features (do NOT mash it into PlayMyJam or music/social commerce).
 - WORK EXPERIENCE vs KEY PROJECTS MUST BE SEPARATE SECTIONS: Put formal employment/company roles in "experienceItems", and put software products, platforms, and portfolio builds (such as Nexora AI, MrDocs, PlayMyJam, etc.) in "projects" with structured highlights, tech stack, and URL. Never omit requested projects!
-- Include EVERY project, technology, and edit the user explicitly asked to add or include in BACKGROUND & NOTES (even if it wasn't in the older CV).
-- TARGET PAGE COUNT: ${ctx.requestedPages ? `${ctx.requestedPages} full page(s)` : '1-2 executive pages'}. ${(ctx.requestedPages || 1) >= 2 ? 'Write thorough 4-5 measurable bullet highlights per work role and 2-4 crisp bullet highlights per project so the CV naturally spans 2 full, executive-grade pages.' : 'Keep bullets crisp and high-impact.'}
+- TARGET PAGE COUNT: ${(ctx.requestedPages || prevState?.requestedPages) ? `${ctx.requestedPages || prevState?.requestedPages} full page(s)` : '1-2 executive pages'}. ${(ctx.requestedPages || prevState?.requestedPages || 1) >= 2 ? 'Write thorough 4-5 measurable bullet highlights per work role and 2-4 crisp bullet highlights per project so the CV naturally spans 2 full, executive-grade pages.' : 'Keep bullets crisp and high-impact.'}
 
 Return STRICT JSON ONLY:
 {
+  "candidateName": "exact full candidate name honoring any requested name change",
   "targetRole": "clear professional headline",
+  "email": "verified email address or empty string",
+  "phone": "verified phone number or empty string",
+  "location": "city/country or Remote",
+  "address": "full physical/residential address if provided, else empty string",
+  "portfolioUrl": "portfolio / LinkedIn / GitHub URL if provided, else empty string",
+  "personalDetails": [
+    { "label": "e.g. Address / Nationality / Availability / LinkedIn / Driver's License", "value": "verified value" }
+  ],
   "summary": "3-sentence impactful professional summary tailored to targetRole",
   "skills": ["8 to 18 concrete verified skills"],
   "experienceItems": [
@@ -606,14 +641,48 @@ Return STRICT JSON ONLY:
     GENERAL: ['Communication & Collaboration', 'Problem Solving', 'Quality & Compliance', 'Time Management', 'Stakeholder Coordination', 'Continuous Improvement'],
   };
 
+  const cleanField = (val: unknown): string | undefined => {
+    if (typeof val !== 'string') return undefined;
+    const t = val.trim();
+    if (!t || /^(?:n\/a|none|not provided|unknown|null|undefined)$/i.test(t)) return undefined;
+    return t;
+  };
+  const cleanEmailField = (val: unknown): string | undefined => {
+    const t = cleanField(val);
+    if (!t) return undefined;
+    return /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}$/.test(t) ? t : undefined;
+  };
+  const cleanUrlField = (val: unknown): string | undefined => {
+    const t = cleanField(val);
+    if (!t || /digitalcom|com[a-z]+\./i.test(t)) return undefined;
+    return t;
+  };
+  const resolvedRequestedPages = ctx.requestedPages || prevState?.requestedPages;
+
   if (ai && typeof ai.summary === 'string' && Array.isArray(ai.experienceItems) && ai.experienceItems.length > 0) {
+    const aiCandidateName = cleanField(ai.candidateName);
+    const resolvedName = ctx.explicitNameFound
+      ? ctx.candidateName
+      : aiCandidateName || prevState?.candidateName || ctx.candidateName;
+    const aiPersonalDetails = Array.isArray(ai.personalDetails)
+      ? ai.personalDetails
+          .filter((d: any) => cleanField(d?.label) && cleanField(d?.value))
+          .slice(0, 8)
+          .map((d: any) => ({ label: String(d.label).trim(), value: String(d.value).trim() }))
+      : undefined;
+
     return {
-      candidateName: ctx.candidateName,
-      targetRole: String(ai.targetRole || ctx.targetRole),
-      email: ctx.email,
-      phone: ctx.phone,
-      location: ctx.location,
-      portfolioUrl: ctx.portfolioUrl,
+      candidateName: resolvedName,
+      targetRole: cleanField(ai.targetRole) || prevState?.targetRole || ctx.targetRole,
+      email: cleanEmailField(ai.email) || ctx.email || prevState?.email,
+      phone: cleanField(ai.phone) || ctx.phone || prevState?.phone,
+      location: cleanField(ai.location) || prevState?.location || ctx.location,
+      address: cleanField(ai.address) || ctx.address || prevState?.address,
+      portfolioUrl: cleanUrlField(ai.portfolioUrl) || ctx.portfolioUrl || prevState?.portfolioUrl,
+      personalDetails:
+        aiPersonalDetails && aiPersonalDetails.length > 0
+          ? aiPersonalDetails
+          : prevState?.personalDetails,
       summary: String(ai.summary).trim(),
       skills: Array.isArray(ai.skills) && ai.skills.length > 0
         ? ai.skills.map(String).filter(Boolean).slice(0, 18)
@@ -653,7 +722,23 @@ Return STRICT JSON ONLY:
         ? ai.certifications.map(String).filter(Boolean).slice(0, 6)
         : undefined,
       isAcademic,
-      requestedPages: ctx.requestedPages,
+      requestedPages: resolvedRequestedPages,
+    };
+  }
+
+  // If AI call failed/timed out (or test mode) but we already have a verified previous CV JSON state,
+  // NEVER wipe out the user's real CV with placeholder text — preserve it and apply parsed edits!
+  if (prevState) {
+    return {
+      ...prevState,
+      candidateName: ctx.explicitNameFound ? ctx.candidateName : prevState.candidateName || ctx.candidateName,
+      email: ctx.email || prevState.email,
+      phone: ctx.phone || prevState.phone,
+      location: ctx.location && ctx.location !== 'South Africa / Remote' ? ctx.location : prevState.location || ctx.location,
+      address: ctx.address || prevState.address,
+      portfolioUrl: ctx.portfolioUrl || prevState.portfolioUrl,
+      isAcademic,
+      requestedPages: resolvedRequestedPages,
     };
   }
 
@@ -701,13 +786,77 @@ Return STRICT JSON ONLY:
   };
 }
 
+function getCvStateFilePath(userUid: string): string {
+  const safeUid = (userUid || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  return path.resolve(
+    process.cwd(),
+    'node_modules',
+    '.cache',
+    'nexora-documents',
+    `cv_state_${safeUid}.json`,
+  );
+}
+
+export async function loadLatestCvState(
+  userUid: string,
+): Promise<{ options: CvPdfOptions; savedAt: string } | null> {
+  try {
+    const raw = await fs.readFile(getCvStateFilePath(userUid), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed?.options && typeof parsed.options.candidateName === 'string') {
+      return { options: parsed.options as CvPdfOptions, savedAt: String(parsed.savedAt || '') };
+    }
+  } catch {
+    // no persisted state yet
+  }
+  return null;
+}
+
+export async function saveLatestCvState(userUid: string, options: CvPdfOptions): Promise<void> {
+  try {
+    const statePath = getCvStateFilePath(userUid);
+    await fs.mkdir(path.dirname(statePath), { recursive: true });
+    await fs.writeFile(
+      statePath,
+      JSON.stringify({ savedAt: new Date().toISOString(), options }, null, 2),
+      'utf8',
+    );
+  } catch (err) {
+    logger.warn({ err }, 'Failed to save structured CV JSON state');
+  }
+}
+
 export async function buildRecruitmentCvPackage(params: {
   customerId: string;
   userUid: string;
   context: CandidateCvContextInput;
 }): Promise<GeneratedDocumentResult> {
-  const cvOpts = await generateStructuredCvOptionsWithAI(params.context, params.customerId, false);
+  let enrichedContext = params.context;
+  if (!enrichedContext.previousCvState) {
+    const cached = await loadLatestCvState(params.userUid);
+    if (cached) {
+      // Only reuse cached structured state if the user hasn't uploaded a brand-new external CV after it
+      const currentDoc = platformStore
+        .getState()
+        .supportingDocuments.find(
+          (d) =>
+            (d.userUid === params.userUid || d.userUid === params.customerId) &&
+            d.docType === 'CV',
+        );
+      const isExternalNewerUpload =
+        currentDoc &&
+        !/^[a-z0-9_]+_(?:academic_)?cv_\d{13}\.pdf$/i.test(currentDoc.storedFileName || '') &&
+        cached.savedAt &&
+        new Date(currentDoc.createdAt).getTime() > new Date(cached.savedAt).getTime();
+      if (!isExternalNewerUpload) {
+        enrichedContext = { ...enrichedContext, previousCvState: cached.options };
+      }
+    }
+  }
+
+  const cvOpts = await generateStructuredCvOptionsWithAI(enrichedContext, params.customerId, false);
   const cvPdf = await documentGeneratorService.generateCvPdf(cvOpts);
+  await saveLatestCvState(params.userUid, cvOpts);
 
   try {
     const state = platformStore.getState();

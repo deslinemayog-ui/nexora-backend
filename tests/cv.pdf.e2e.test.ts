@@ -5,6 +5,7 @@ import { documentGeneratorService } from '../src/tools/document-generator.servic
 import { CV_EDIT_OR_REGEN_INTENT_RE } from '../src/agents/base.agent';
 import {
   extractPublicUrlsForCv,
+  generateStructuredCvOptionsWithAI,
   parseCandidateContextFromMessages,
 } from '../src/tools/scholarship-and-cv-documents.service';
 
@@ -131,6 +132,61 @@ describe('End-to-End CV PDF Generation', () => {
       ),
     ).toBe(true);
     expect(CV_EDIT_OR_REGEN_INTENT_RE.test('Where is the CV, show me here')).toBe(true);
+    expect(CV_EDIT_OR_REGEN_INTENT_RE.test('I said change my name from Micky to Lameck Ndhlovu')).toBe(true);
+    expect(CV_EDIT_OR_REGEN_INTENT_RE.test('add my address and personal info')).toBe(true);
+
+    const fromToRenameCtx = parseCandidateContextFromMessages(
+      'I said change my name from Micky to Lameck Ndhlovu\nAddress: 45 Rivonia Road, Sandton, Johannesburg',
+      { candidateName: 'Micky' },
+    );
+    expect(fromToRenameCtx.candidateName).toBe('Lameck Ndhlovu');
+    expect(fromToRenameCtx.explicitNameFound).toBe(true);
+    expect(fromToRenameCtx.address).toBe('45 Rivonia Road, Sandton, Johannesburg');
+  });
+
+  it('preserves previous structured CV JSON state and applies name/address updates cleanly', async () => {
+    const prev = {
+      candidateName: 'Micky',
+      targetRole: 'Senior Full-Stack & Mobile Software Architect',
+      email: 'mickylyricalkartel@gmail.com',
+      location: 'South Africa / Remote',
+      summary: 'Senior engineer with 7+ years building web, mobile, and AI platforms.',
+      skills: ['React Native', 'Node.js', 'TypeScript'],
+      experienceItems: [
+        {
+          role: 'Senior Frontend Developer',
+          company: 'Comviva / MTN Group',
+          period: 'July 2023 – March 2026',
+          highlights: ['Delivered MoMo financial mobile app in React Native and Redux Toolkit.'],
+        },
+      ],
+      projects: [
+        {
+          name: 'Nexora AI',
+          role: 'Lead Architect',
+          url: 'https://nexora.empirelabs.digital',
+          description: 'Autonomous multi-agent AI workforce platform.',
+        },
+      ],
+      educationItems: [{ qualification: 'IT Studies', institution: 'University of Zimbabwe', year: '2014-2016' }],
+      requestedPages: 2,
+    };
+
+    const parsedEdit = parseCandidateContextFromMessages(
+      'I said change my name from Micky to Lameck Ndhlovu. Address: 45 Rivonia Rd, Sandton, Johannesburg. Phone: +27 65 801 6132',
+      { candidateName: 'Micky' },
+    );
+    const updated = await generateStructuredCvOptionsWithAI(
+      { ...parsedEdit, previousCvState: prev },
+      'cust-test',
+      false,
+    );
+    expect(updated.candidateName).toBe('Lameck Ndhlovu');
+    expect(updated.address).toBe('45 Rivonia Rd, Sandton, Johannesburg');
+    expect(updated.phone).toBe('+27 65 801 6132');
+    expect(updated.requestedPages).toBe(2);
+    expect(updated.experienceItems[0]?.company).toBe('Comviva / MTN Group');
+    expect(updated.projects?.[0]?.name).toBe('Nexora AI');
   });
 
   it('generates a 2-page Executive CV in Montserrat with separate Work Experience and Key Projects sections', async () => {
@@ -138,8 +194,14 @@ describe('End-to-End CV PDF Generation', () => {
       candidateName: 'Lameck Ndhlovu',
       targetRole: 'Senior Full Stack & Mobile Developer',
       email: 'lameck@empirelabs.digital',
+      phone: '+27 65 801 6132',
+      address: '45 Rivonia Rd, Sandton, Johannesburg',
       location: 'South Africa (Remote / Hybrid)',
       portfolioUrl: 'https://www.empirelabs.digital',
+      personalDetails: [
+        { label: 'Nationality', value: 'Zimbabwean / South Africa Work Permit' },
+        { label: 'Availability', value: 'Immediate (Remote / Hybrid)' },
+      ],
       summary: 'Senior Full Stack and Mobile Software Developer specializing in React Native, Node.js, TypeScript, Google Cloud, AWS, and AI agent orchestration.',
       skills: ['TypeScript', 'React Native', 'Redux', 'Node.js', 'PostgreSQL', 'Google Cloud', 'AWS', 'OpenClaw'],
       experienceItems: [
@@ -182,6 +244,10 @@ describe('End-to-End CV PDF Generation', () => {
     const parsed = await pdfParse(buf);
     expect(parsed.numpages).toBeGreaterThanOrEqual(2);
     expect(res.estimatedPages).toBeGreaterThanOrEqual(2);
+    expect(res.meta?.candidateName).toBe('Lameck Ndhlovu');
+    expect(res.meta?.targetRole).toBe('Senior Full Stack & Mobile Developer');
+    expect(parsed.text).toContain('45 Rivonia Rd, Sandton, Johannesburg');
+    expect(parsed.text).toContain('PERSONAL INFORMATION');
     expect(parsed.text).toContain('WORK EXPERIENCE');
     expect(parsed.text).toContain('KEY PROJECTS & PORTFOLIO');
     expect(parsed.text).toContain('Nexora AI');

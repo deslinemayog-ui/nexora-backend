@@ -46,7 +46,12 @@ export interface CvPdfOptions {
   email?: string;
   phone?: string;
   location?: string;
+  address?: string;
   portfolioUrl?: string;
+  personalDetails?: Array<{
+    label: string;
+    value: string;
+  }>;
   summary: string;
   skills: string[];
   experienceItems: Array<{
@@ -172,6 +177,10 @@ export interface GeneratedDocumentResult {
   emailedTo?: string;
   smtpMessageId?: string;
   createdAt: string;
+  meta?: {
+    candidateName?: string;
+    targetRole?: string;
+  };
 }
 
 const DEFAULT_MAC_CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -1086,12 +1095,36 @@ export class DocumentGeneratorService {
       ? 'linear-gradient(135deg, #0f172a 0%, #312e81 60%, #5b21b6 100%)'
       : 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 65%, #1d4ed8 100%)';
 
-    const contactParts = [
-      options.location,
+    const rawContactParts = [
+      options.address,
+      options.location &&
+      (!options.address || !options.address.toLowerCase().includes(options.location.toLowerCase()))
+        ? options.location
+        : undefined,
       options.email,
       options.phone,
       options.portfolioUrl,
     ].filter((v): v is string => Boolean(v && v.trim() && v.trim() !== 'Not provided'));
+    const contactParts = Array.from(new Set(rawContactParts.map((s) => s.trim())));
+
+    const personalDetailsHtml =
+      options.personalDetails && options.personalDetails.length > 0
+        ? `
+      <div class="section-title">Personal Information</div>
+      <div class="personal-grid">
+        ${options.personalDetails
+          .filter((d) => d?.label && d?.value)
+          .slice(0, 8)
+          .map(
+            (d) => `
+          <div class="personal-item">
+            <span class="personal-label">${this.escapeHtml(d.label)}:</span>
+            <span class="personal-value">${this.escapeHtml(d.value)}</span>
+          </div>`,
+          )
+          .join('')}
+      </div>`
+        : '';
 
     const skillsHtml = options.skills
       .map(
@@ -1220,6 +1253,10 @@ export class DocumentGeneratorService {
     .project-tech { font-size: 9.2px; font-weight: 700; color: ${accent}; margin-top: 3px; }
     .edu-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 7px; font-size: ${bodyFontSize}; page-break-inside: avoid; }
     .edu-year { font-size: 9.6px; font-weight: 700; color: #64748b; white-space: nowrap; }
+    .personal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 9px 13px; margin-bottom: 10px; font-size: 9.6px; }
+    .personal-item { display: flex; gap: 5px; align-items: baseline; }
+    .personal-label { font-weight: 700; color: #0f172a; white-space: nowrap; }
+    .personal-value { color: #334155; }
   </style>
 </head>
 <body>
@@ -1235,6 +1272,8 @@ export class DocumentGeneratorService {
     </div>
     ${contactParts.length > 0 ? `<div class="contact-bar">${contactParts.map((p) => `<span>${this.escapeHtml(p)}</span>`).join('<span style="opacity:0.55;"> • </span>')}</div>` : ''}
   </div>
+
+  ${personalDetailsHtml}
 
   <div class="section-title">Professional Summary</div>
   <div class="summary-box">${this.escapeHtml(options.summary)}</div>
@@ -1275,6 +1314,10 @@ export class DocumentGeneratorService {
       docLabel: options.isAcademic
         ? `${options.candidateName} — Academic CV`
         : `${options.candidateName} — Executive CV`,
+      meta: {
+        candidateName: options.candidateName,
+        targetRole: options.targetRole,
+      },
     };
   }
 
