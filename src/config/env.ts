@@ -53,6 +53,13 @@ export const EnvSchema = z.object({
   META_WHATSAPP_APP_SECRET: z.string().optional().default(''),
   META_WHATSAPP_API_VERSION: z.string().optional().default('v21.0'),
 
+  // Vapi Voice Call Agent Credentials
+  VAPI_API_KEY: z.string().optional().default(''),
+  VAPI_WEBHOOK_SECRET: z.string().optional().default(''),
+  VAPI_ASSISTANT_ID: z.string().optional().default(''),
+  VAPI_PHONE_NUMBER_ID: z.string().optional().default(''),
+  VAPI_PUBLIC_BASE_URL: z.string().optional().default(''),
+
   // Object Storage
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   STORAGE_LOCAL_PATH: z.string().default('./storage/documents'),

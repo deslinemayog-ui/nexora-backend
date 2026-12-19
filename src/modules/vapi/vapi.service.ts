@@ -1,0 +1,1404 @@
+import crypto from 'crypto';
+import fs from 'fs/promises';
+import { AgentType } from '../../database/types';
+import type { NexoraRepository } from '../../database/repository';
+import type { CustomerService } from '../../core/customer/customer.service';
+import type { OrchestratorService } from '../../core/orchestrator/orchestrator.service';
+import type { WhatsAppService } from '../../channels/whatsapp/whatsapp.service';
+import {
+  getPublicWebBaseUrl,
+  whatsappAuthService,
+  type ResolvedWhatsAppIdentity,
+} from '../../channels/whatsapp/whatsapp-auth.service';
+import { whatsappAccountSyncService } from '../../channels/whatsapp/whatsapp-account-sync.service';
+import { formatWhatsAppFileName } from '../../channels/whatsapp/whatsapp.formatter';
+import { env } from '../../config/env';
+import { platformStore } from '../platform/platform.store';
+import { autonomousWorkerService } from '../../tools/autonomous-worker.service';
+import { sendMail } from '../../tools/email.service';
+import { jobSearchApiService } from '../../tools/job-search-api.service';
+import { paystackService } from '../../tools/paystack.service';
+import { buildRelocationDocumentPackage } from '../../tools/relocation-documents.service';
+import {
+  buildRecruitmentCvPackage,
+  buildScholarshipDocumentPackage,
+  parseCandidateContextFromMessages,
+  parseScholarshipContextFromMessages,
+} from '../../tools/scholarship-and-cv-documents.service';
+import { logger } from '../../utils/logger';
+import {
+  buildNexoraVapiAssistantConfig,
+  buildNexoraVapiSystemPrompt,
+} from './vapi.assistant-config';
+import { vapiStore } from './vapi.store';
+import type {
+  VapiApplicationJob,
+  VapiCallMeta,
+  VapiToolCall,
+  VapiToolResult,
+  VapiWebhookRequest,
+} from './vapi.types';
+
+export interface VapiServiceDependencies {
+  repository: NexoraRepository;
+  customerService: CustomerService;
+  orchestratorService: OrchestratorService;
+  whatsappService: WhatsAppService;
+}
+
+/**
+ * Normalizes SA & international phone numbers to digits-only E.164 (e.g. "065 801 6132" -> "27658016132",
+ * "+27 65 801 6132" -> "27658016132", "+44 7700 900123" -> "447700900123").
+ */
+export function normalizeVapiPhone(raw?: string): { digits: string; e164: string; last4: string } {
+  let digits = String(raw || '').split('@')[0]!.replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  // Convert South African local format 06x/07x/08x (10 digits) or 9-digit mobile to 27...
+  if (digits.length === 10 && digits.startsWith('0') && /^[6-8]/.test(digits[1] || '')) {
+    digits = `27${digits.slice(1)}`;
+  } else if (digits.length === 9 && /^[6-8]/.test(digits[0] || '')) {
+    digits = `27${digits}`;
+  }
+  const e164 = digits ? `+${digits}` : '';
+  const last4 = digits.slice(-4);
+  return { digits, e164, last4 };
+}
+
+export function normalizeAgencyType(raw?: unknown): AgentType {
+  const s = String(raw || '').trim().toUpperCase();
+  if (s === AgentType.EDUCATION_AGENT || /SCHOLAR|EDUCAT|STUDY|UNIV|DEGREE|BURSAR/.test(s)) {
+    return AgentType.EDUCATION_AGENT;
+  }
+  if (s === AgentType.VISA_AGENT || /VISA|RELOCAT|IMMIGR|SPONSOR/.test(s)) {
+    return AgentType.VISA_AGENT;
+  }
+  if (s === AgentType.BUSINESS_AGENT || /BUSINESS|GROW|LEAD|SALES|OUTREACH/.test(s)) {
+    return AgentType.BUSINESS_AGENT;
+  }
+  return AgentType.JOB_AGENT;
+}
+
+function agencyFriendlyLabel(agentType: AgentType): string {
+  switch (agentType) {
+    case AgentType.EDUCATION_AGENT:
+      return 'Scholarships & Education';
+    case AgentType.VISA_AGENT:
+      return 'International Visa & Relocation';
+    case AgentType.BUSINESS_AGENT:
+      return 'Business Growth & Outreach';
+    case AgentType.JOB_AGENT:
+    default:
+      return 'Job Applications';
+  }
+}
+
+function parseArgsObject(rawArgs: unknown): Record<string, unknown> {
+  if (typeof rawArgs === 'string') {
+    try {
+      const parsed = JSON.parse(rawArgs || '{}');
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+  if (rawArgs && typeof rawArgs === 'object') {
+    return rawArgs as Record<string, unknown>;
+  }
+  return {};
+}
+
+export function extractVapiToolCalls(body: VapiWebhookRequest): VapiToolCall[] {
+  const msg = body?.message;
+  if (!msg) return [];
+
+  if (Array.isArray(msg.toolCallList) && msg.toolCallList.length > 0) {
+    return msg.toolCallList;
+  }
+
+  if (Array.isArray(msg.toolWithToolCallList) && msg.toolWithToolCallList.length > 0) {
+    return msg.toolWithToolCallList
+      .map((entry) => entry?.toolCall)
+      .filter((tc): tc is VapiToolCall => Boolean(tc && tc.function?.name));
+  }
+
+  if (msg.functionCall?.name) {
+    return [
+      {
+        id: `fn-${crypto.randomUUID().slice(0, 8)}`,
+        type: 'function',
+        function: {
+          name: msg.functionCall.name,
+          arguments: msg.functionCall.parameters ?? {},
+        },
+      },
+    ];
+  }
+
+  return [];
+}
+
+export class VapiVoiceService {
+  private readonly deps: VapiServiceDependencies;
+
+  constructor(deps: VapiServiceDependencies) {
+    this.deps = deps;
+  }
+
+  /**
+   * Resolves the unified Nexora identity, customer record, and profile for a phone caller.
+   */
+  private async resolveCaller(params: {
+    phoneNumber?: string;
+    email?: string;
+    call?: VapiCallMeta;
+    fallbackName?: string;
+  }): Promise<{
+    identity: ResolvedWhatsAppIdentity;
+    customerId: string;
+    fullName: string;
+    email?: string;
+    phoneDigits: string;
+    phoneE164: string;
+    phoneLast4: string;
+    profile: Awaited<ReturnType<CustomerService['getProfileForTenant']>>;
+  }> {
+    const rawPhone =
+      (params.phoneNumber && String(params.phoneNumber).trim()) ||
+      (params.call?.customer?.number && String(params.call.customer.number).trim()) ||
+      '';
+    const rawEmail = (params.email && String(params.email).trim().toLowerCase()) || '';
+
+    let phone = normalizeVapiPhone(rawPhone);
+
+    // If caller only supplied email (e.g. private caller ID or web voice call), check linked accounts
+    if (!phone.digits && rawEmail) {
+      const linkByEmail = platformStore
+        .getState()
+        .whatsappLinks.find((l) => (l.email || '').toLowerCase() === rawEmail);
+      if (linkByEmail?.phoneDigits) {
+        phone = normalizeVapiPhone(linkByEmail.phoneDigits);
+      }
+    }
+
+    const effectivePhoneDigits =
+      phone.digits ||
+      (rawEmail
+        ? `email_${crypto.createHash('sha1').update(rawEmail).digest('hex').slice(0, 10)}`
+        : params.call?.id
+          ? `vapi_${params.call.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}`
+          : `vapi_${crypto.randomBytes(5).toString('hex')}`);
+
+    const displayNameHint =
+      params.fallbackName ||
+      params.call?.customer?.name ||
+      undefined;
+
+    const identity = whatsappAuthService.resolveIdentity(effectivePhoneDigits, displayNameHint);
+    if (rawEmail && !identity.email) {
+      whatsappAuthService.updateProfileForPhone(effectivePhoneDigits, { email: rawEmail });
+      identity.email = rawEmail;
+    }
+
+    const { customer, profile } = await this.deps.customerService.resolveCustomerFromWhatsApp({
+      senderNumberOrJid: phone.digits || effectivePhoneDigits,
+      displayName: identity.displayName || displayNameHint,
+    });
+
+    // Bind session userUid so autonomousWorkerService & CV builders share the exact userUid
+    autonomousWorkerService.registerSessionUserUid(customer.id, identity.userUid);
+
+    const resolvedName =
+      (profile.fullName && !/^guest|customer|applicant/i.test(profile.fullName) ? profile.fullName : '') ||
+      identity.displayName ||
+      displayNameHint ||
+      'Caller';
+    const resolvedEmail = rawEmail || profile.email || identity.email || undefined;
+
+    return {
+      identity,
+      customerId: customer.id,
+      fullName: resolvedName,
+      email: resolvedEmail,
+      phoneDigits: phone.digits || effectivePhoneDigits,
+      phoneE164: phone.e164 || identity.phoneE164,
+      phoneLast4: phone.last4,
+      profile,
+    };
+  }
+
+  private async getLiveAgencyPricing() {
+    const [jobCents, eduCents, visaCents, bizCents] = await Promise.all([
+      this.deps.repository.getAgentCostPerSubmissionCents(AgentType.JOB_AGENT),
+      this.deps.repository.getAgentCostPerSubmissionCents(AgentType.EDUCATION_AGENT),
+      this.deps.repository.getAgentCostPerSubmissionCents(AgentType.VISA_AGENT),
+      this.deps.repository.getAgentCostPerSubmissionCents(AgentType.BUSINESS_AGENT),
+    ]);
+    return {
+      JOB_AGENT: { cents: jobCents, usd: (jobCents / 100).toFixed(2) },
+      EDUCATION_AGENT: { cents: eduCents, usd: (eduCents / 100).toFixed(2) },
+      VISA_AGENT: { cents: visaCents, usd: (visaCents / 100).toFixed(2) },
+      BUSINESS_AGENT: { cents: bizCents, usd: (bizCents / 100).toFixed(2) },
+    };
+  }
+
+  private async notifyCallerChannels(params: {
+    phoneDigits: string;
+    email?: string;
+    subject: string;
+    whatsappMessage: string;
+    emailBody: string;
+    pdfPath?: string;
+    pdfFileName?: string;
+    pdfCaption?: string;
+  }): Promise<void> {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
+
+    // 1. WhatsApp notification if real digits & WhatsApp gateway connected
+    if (/^\d{9,15}$/.test(params.phoneDigits)) {
+      const jid = `${params.phoneDigits}@s.whatsapp.net`;
+      try {
+        await this.deps.whatsappService.sendText(jid, params.whatsappMessage);
+        if (params.pdfPath && params.pdfFileName) {
+          const buf = await fs.readFile(params.pdfPath).catch(() => null);
+          if (buf && buf.byteLength > 0) {
+            await this.deps.whatsappService.sendMedia(jid, {
+              buffer: buf,
+              mimeType: 'application/pdf',
+              fileName: formatWhatsAppFileName(params.pdfFileName),
+              caption: params.pdfCaption || params.pdfFileName,
+            });
+          }
+        }
+      } catch (err) {
+        logger.debug({ err, phoneDigits: params.phoneDigits }, 'Vapi WhatsApp follow-up notification skipped');
+      }
+    }
+
+    // 2. Email notification if email is on file
+    if (params.email && params.email.includes('@')) {
+      try {
+        let attachments: Array<{ filename: string; content: Buffer; contentType: string }> | undefined;
+        if (params.pdfPath && params.pdfFileName) {
+          const buf = await fs.readFile(params.pdfPath).catch(() => null);
+          if (buf && buf.byteLength > 0) {
+            attachments = [
+              {
+                filename: formatWhatsAppFileName(params.pdfFileName),
+                content: buf,
+                contentType: 'application/pdf',
+              },
+            ];
+          }
+        }
+        const escapedHtml = params.emailBody
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/\n/g, '<br/>');
+        await sendMail({
+          to: params.email,
+          subject: params.subject,
+          html: `<div style="font-family:Montserrat,Arial,sans-serif;font-size:14px;line-height:1.6;color:#0f172a;">${escapedHtml}</div>`,
+          attachments,
+        });
+      } catch (err) {
+        logger.debug({ err, email: params.email }, 'Vapi email follow-up notification skipped');
+      }
+    }
+  }
+
+  /**
+   * Executes a single Vapi tool call and returns Vapi's strict `{ toolCallId, result | error }` envelope.
+   */
+  public async executeToolCall(
+    toolCall: VapiToolCall,
+    call?: VapiCallMeta,
+  ): Promise<VapiToolResult> {
+    const toolCallId = toolCall.id || `tc-${crypto.randomUUID().slice(0, 8)}`;
+    const name = (toolCall.function?.name || '').trim();
+    const args = parseArgsObject(toolCall.function?.arguments);
+
+    if (call?.id) {
+      const callerPhone = call.customer?.number;
+      const norm = normalizeVapiPhone(callerPhone);
+      vapiStore.upsertCall(call.id, {
+        callerPhone: norm.e164 || callerPhone,
+        phoneDigits: norm.digits || undefined,
+        toolCallsUsed: [name || 'unknown'],
+      });
+    }
+
+    try {
+      switch (name) {
+        case 'get_caller_profile':
+        case 'get_user_by_phone': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          const [wallet, pricing, docs] = await Promise.all([
+            this.deps.repository.getCustomerWallet(caller.customerId, caller.identity.userUid),
+            this.getLiveAgencyPricing(),
+            whatsappAccountSyncService
+              .listUserDocuments({
+                userUid: caller.identity.userUid,
+                email: caller.email,
+                customerId: caller.customerId,
+                repository: this.deps.repository,
+              })
+              .catch(() => []),
+          ]);
+          const recentJobs = vapiStore.listJobsForCaller({
+            phoneDigits: caller.phoneDigits,
+            userUid: caller.identity.userUid,
+            limit: 5,
+          });
+
+          if (call?.id) {
+            vapiStore.upsertCall(call.id, {
+              userUid: caller.identity.userUid,
+              callerName: caller.fullName,
+            });
+          }
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              found: true,
+              customerId: caller.customerId,
+              userUid: caller.identity.userUid,
+              fullName: caller.fullName,
+              email: caller.email || null,
+              phoneLast4: caller.phoneLast4 || null,
+              isWebLinked: caller.identity.isWebLinked,
+              currentOccupation: caller.profile.currentOccupation || null,
+              countryOfResidence: caller.profile.countryOfResidence || null,
+              nationality: caller.profile.nationality || null,
+              targetCountries: caller.profile.targetCountries || [],
+              skills: (caller.profile.skills || []).slice(0, 12),
+              walletBalanceCents: wallet.balanceCents,
+              walletBalanceUsd: wallet.balanceDollars,
+              hasCvOnFile: docs.some((d) => d.docType === 'CV'),
+              documents: docs.slice(0, 8).map((d) => ({
+                docType: d.docType,
+                title: d.title,
+                fileName: formatWhatsAppFileName(d.fileName, d.title),
+              })),
+              recentVoiceJobsCount: recentJobs.length,
+              livePricingPerSubmissionUsd: {
+                jobs: pricing.JOB_AGENT.usd,
+                scholarships: pricing.EDUCATION_AGENT.usd,
+                visas: pricing.VISA_AGENT.usd,
+                businessGrowth: pricing.BUSINESS_AGENT.usd,
+              },
+            }),
+          };
+        }
+
+        case 'update_caller_profile': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+            fallbackName: typeof args.fullName === 'string' ? args.fullName : undefined,
+          });
+
+          const fullName = typeof args.fullName === 'string' ? args.fullName.trim() : undefined;
+          const email = typeof args.email === 'string' ? args.email.trim().toLowerCase() : undefined;
+          const targetRole = typeof args.targetRole === 'string' ? args.targetRole.trim() : undefined;
+          const targetCountry = typeof args.targetCountry === 'string' ? args.targetCountry.trim() : undefined;
+          const location = typeof args.location === 'string' ? args.location.trim() : undefined;
+          const address = typeof args.address === 'string' ? args.address.trim() : undefined;
+          const nationality = typeof args.nationality === 'string' ? args.nationality.trim() : undefined;
+          const yearsOfExperience =
+            typeof args.yearsOfExperience === 'number' && Number.isFinite(args.yearsOfExperience)
+              ? args.yearsOfExperience
+              : undefined;
+          const skills = Array.isArray(args.skills)
+            ? args.skills.map((s) => String(s).trim()).filter(Boolean)
+            : undefined;
+          const experienceSummary =
+            typeof args.experienceSummary === 'string' ? args.experienceSummary.trim() : undefined;
+          const educationSummaryText =
+            typeof args.educationSummary === 'string' ? args.educationSummary.trim() : undefined;
+          const studyLevel = typeof args.studyLevel === 'string' ? args.studyLevel.trim() : undefined;
+          const fieldOfStudy = typeof args.fieldOfStudy === 'string' ? args.fieldOfStudy.trim() : undefined;
+
+          if (fullName || email) {
+            whatsappAuthService.updateProfileForPhone(caller.phoneDigits, {
+              ...(fullName ? { displayName: fullName } : {}),
+              ...(email ? { email } : {}),
+            });
+          }
+
+          const updatedProfile = await this.deps.customerService.updateProfileFromExtractedData(
+            caller.customerId,
+            {
+              ...(fullName ? { fullName } : {}),
+              ...(email ? { email } : {}),
+              ...(location ? { countryOfResidence: location } : {}),
+              ...(nationality ? { nationality } : {}),
+              ...(targetCountry ? { targetCountries: [targetCountry] } : {}),
+              ...(targetRole ? { currentOccupation: targetRole } : {}),
+              ...(yearsOfExperience !== undefined ? { yearsOfExperience } : {}),
+              ...(skills && skills.length > 0 ? { skills } : {}),
+              ...(educationSummaryText || studyLevel || fieldOfStudy
+                ? {
+                    educationSummary: {
+                      summary: educationSummaryText,
+                      studyLevel,
+                      fieldOfStudy,
+                    },
+                  }
+                : {}),
+              ...(experienceSummary || address
+                ? {
+                    workExperience: {
+                      summary: experienceSummary,
+                      address,
+                    },
+                  }
+                : {}),
+            },
+          );
+
+          if (call?.id && fullName) {
+            vapiStore.upsertCall(call.id, { callerName: fullName, userUid: caller.identity.userUid });
+          }
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              updated: true,
+              fullName: updatedProfile.fullName || fullName || caller.fullName,
+              email: updatedProfile.email || email || caller.email || null,
+              currentOccupation: updatedProfile.currentOccupation || null,
+              targetCountries: updatedProfile.targetCountries || [],
+              skillsCount: (updatedProfile.skills || []).length,
+              message: 'Caller profile saved to Nexora AI.',
+            }),
+          };
+        }
+
+        case 'get_pricing_and_wallet': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          const [wallet, pricing] = await Promise.all([
+            this.deps.repository.getCustomerWallet(caller.customerId, caller.identity.userUid),
+            this.getLiveAgencyPricing(),
+          ]);
+
+          const calcMax = (unitCents: number) =>
+            unitCents > 0 ? Math.floor(wallet.balanceCents / unitCents) : 100;
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              callerName: caller.fullName,
+              walletBalanceCents: wallet.balanceCents,
+              walletBalanceUsd: wallet.balanceDollars,
+              pricing: {
+                JOB_AGENT: {
+                  label: 'Job Applications',
+                  unitPriceUsd: pricing.JOB_AGENT.usd,
+                  maxAffordableSubmissions: calcMax(pricing.JOB_AGENT.cents),
+                },
+                EDUCATION_AGENT: {
+                  label: 'Scholarships & Education',
+                  unitPriceUsd: pricing.EDUCATION_AGENT.usd,
+                  maxAffordableSubmissions: calcMax(pricing.EDUCATION_AGENT.cents),
+                },
+                VISA_AGENT: {
+                  label: 'International Visas & Relocation',
+                  unitPriceUsd: pricing.VISA_AGENT.usd,
+                  maxAffordableSubmissions: calcMax(pricing.VISA_AGENT.cents),
+                },
+                BUSINESS_AGENT: {
+                  label: 'Business Growth & Outreach',
+                  unitPriceUsd: pricing.BUSINESS_AGENT.usd,
+                  maxAffordableSubmissions: calcMax(pricing.BUSINESS_AGENT.cents),
+                },
+              },
+              bounceProtection:
+                'Any bounced or undelivered application emails are automatically refunded back to the caller credit wallet.',
+            }),
+          };
+        }
+
+        case 'list_user_documents': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          const docs = await whatsappAccountSyncService
+            .listUserDocuments({
+              userUid: caller.identity.userUid,
+              email: caller.email,
+              customerId: caller.customerId,
+              repository: this.deps.repository,
+            })
+            .catch(() => []);
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              count: docs.length,
+              hasCv: docs.some((d) => d.docType === 'CV'),
+              hasScholarshipDoc: docs.some(
+                (d) => d.docType === 'MOTIVATION_LETTER' || d.docType === 'ACADEMIC_DOC',
+              ),
+              hasRelocationDossier: docs.some((d) => d.docType === 'RELOCATION_DOSSIER'),
+              documents: docs.slice(0, 10).map((d) => ({
+                docType: d.docType,
+                agentType: d.agentType,
+                title: d.title,
+                fileName: formatWhatsAppFileName(d.fileName, d.title),
+                createdAt: d.createdAt,
+              })),
+            }),
+          };
+        }
+
+        case 'search_live_opportunities': {
+          const agency = normalizeAgencyType(args.agency);
+          const query = String(args.query || '').trim();
+          const country = String(args.country || 'South Africa').trim();
+          const limit = Math.max(1, Math.min(6, Number(args.limit || 4)));
+
+          if (!query || query.length < 2) {
+            return {
+              toolCallId,
+              error: 'query is required (e.g. target job role, scholarship field, or profession).',
+            };
+          }
+
+          if (agency === AgentType.JOB_AGENT) {
+            const searchRes = await jobSearchApiService.searchJobs({
+              role: query,
+              targetCountry: country,
+              limit,
+            });
+            const items = (searchRes.jobs || []).slice(0, limit).map((j) => ({
+              title: j.title,
+              company: j.company,
+              location: j.location,
+              salary: j.salary || null,
+              source: j.source,
+            }));
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                agency,
+                query,
+                country,
+                count: items.length,
+                opportunities: items,
+                message:
+                  items.length > 0
+                    ? `Found ${items.length} live job openings matching ${query} in ${country}.`
+                    : `No cached openings matched right now, but Nexora AI can run a deeper live web scan when you confirm submission.`,
+              }),
+            };
+          }
+
+          const webQuery =
+            agency === AgentType.EDUCATION_AGENT
+              ? `${query} scholarship ${country} fully funded apply`
+              : `${query} visa sponsorship jobs ${country} licensed sponsors`;
+          const hits = await autonomousWorkerService.searchLiveWeb(webQuery, limit).catch(() => []);
+          const items = hits.slice(0, limit).map((h) => ({
+            title: h.title,
+            url: h.url,
+            snippet: h.snippet?.slice(0, 180) || '',
+          }));
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              agency,
+              query,
+              country,
+              count: items.length,
+              opportunities: items,
+              message:
+                items.length > 0
+                  ? `Found ${items.length} verified ${agencyFriendlyLabel(agency)} opportunities for ${query} in ${country}.`
+                  : `Ready to run a deeper search for ${query} in ${country} as soon as the caller confirms.`,
+            }),
+          };
+        }
+
+        case 'generate_or_update_document': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          const docType = String(args.documentType || 'CV').trim().toUpperCase();
+          const instructions = String(args.instructions || '').trim();
+          if (instructions.length < 10) {
+            return {
+              toolCallId,
+              error: 'Please collect at least a brief summary of the caller background or edits in instructions.',
+            };
+          }
+
+          const targetRole = String(
+            args.targetRole || caller.profile.currentOccupation || 'Skilled Professional',
+          ).trim();
+          const targetCountry = String(
+            args.targetCountry || caller.profile.targetCountries?.[0] || 'South Africa / Remote',
+          ).trim();
+          const studyLevel = typeof args.studyLevel === 'string' ? args.studyLevel.trim() : undefined;
+          const fieldOfStudy = typeof args.fieldOfStudy === 'string' ? args.fieldOfStudy.trim() : undefined;
+
+          const agency =
+            docType === 'SCHOLARSHIP_SOP'
+              ? AgentType.EDUCATION_AGENT
+              : docType === 'RELOCATION_DOSSIER'
+                ? AgentType.VISA_AGENT
+                : AgentType.JOB_AGENT;
+
+          const jobId = `VAPI-DOC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+          const now = new Date().toISOString();
+          const job: VapiApplicationJob = vapiStore.saveJob({
+            jobId,
+            callId: call?.id,
+            customerId: caller.customerId,
+            userUid: caller.identity.userUid,
+            phoneDigits: caller.phoneDigits,
+            phoneE164: caller.phoneE164,
+            callerName: caller.fullName,
+            callerEmail: caller.email,
+            kind: 'DOCUMENT_BUILD',
+            agency,
+            targetRoleOrField: fieldOfStudy || targetRole,
+            targetCountry,
+            requestedSubmissions: 0,
+            status: 'IN_PROGRESS',
+            summary: `Building ${docType} PDF for ${caller.fullName}...`,
+            submittedCount: 0,
+            skippedCount: 0,
+            submissions: [],
+            createdAt: now,
+            updatedAt: now,
+          });
+
+          if (call?.id) {
+            vapiStore.upsertCall(call.id, { jobIds: [jobId] });
+          }
+
+          // Run PDF synthesis asynchronously so Vapi responds immediately without voice lag
+          void this.runDocumentBuildAsync({
+            job,
+            docType,
+            instructions,
+            targetRole,
+            targetCountry,
+            studyLevel,
+            fieldOfStudy,
+            nationality: caller.profile.nationality || undefined,
+          });
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              ok: true,
+              jobId,
+              status: 'IN_PROGRESS',
+              documentType: docType,
+              message: `I am generating your ${docType.replace(/_/g, ' ')} PDF now. It will be saved to your Nexora vault and sent directly to your WhatsApp${caller.email ? ` and email (${caller.email})` : ''} within 20 to 30 seconds.`,
+            }),
+          };
+        }
+
+        case 'submit_applications': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          const agency = normalizeAgencyType(args.agency);
+          const targetRoleOrField = String(
+            args.targetRoleOrField || caller.profile.currentOccupation || '',
+          ).trim();
+          const targetCountry = String(
+            args.targetCountry || caller.profile.targetCountries?.[0] || 'South Africa',
+          ).trim();
+          const maxSubmissions = Math.max(1, Math.min(50, Math.round(Number(args.maxSubmissions || 5))));
+          const additionalNotes = typeof args.additionalNotes === 'string' ? args.additionalNotes.trim() : '';
+          const confirmedByCaller = Boolean(args.confirmedByCaller);
+
+          if (!targetRoleOrField) {
+            return {
+              toolCallId,
+              error: 'targetRoleOrField is required (ask the caller what job role, scholarship field, or visa profession they want to apply for).',
+            };
+          }
+
+          const [wallet, unitCostCents, docs] = await Promise.all([
+            this.deps.repository.getCustomerWallet(caller.customerId, caller.identity.userUid),
+            this.deps.repository.getAgentCostPerSubmissionCents(agency),
+            whatsappAccountSyncService
+              .listUserDocuments({
+                userUid: caller.identity.userUid,
+                email: caller.email,
+                customerId: caller.customerId,
+                repository: this.deps.repository,
+              })
+              .catch(() => []),
+          ]);
+
+          const totalRequiredCents = unitCostCents * maxSubmissions;
+          const maxAffordable =
+            unitCostCents > 0 ? Math.floor(wallet.balanceCents / unitCostCents) : 50;
+
+          if (!confirmedByCaller) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                requiresConfirmation: true,
+                agency,
+                agencyLabel: agencyFriendlyLabel(agency),
+                targetRoleOrField,
+                targetCountry,
+                requestedSubmissions: maxSubmissions,
+                unitPriceUsd: (unitCostCents / 100).toFixed(2),
+                totalEstimatedUsd: (totalRequiredCents / 100).toFixed(2),
+                walletBalanceUsd: wallet.balanceDollars,
+                maxAffordable,
+                message: `Please read the exact count (${maxSubmissions} ${agencyFriendlyLabel(agency)}) and total cost ($${(totalRequiredCents / 100).toFixed(2)}) aloud and get explicit verbal approval from the caller before calling submit_applications with confirmedByCaller: true.`,
+              }),
+            };
+          }
+
+          if (wallet.balanceCents < totalRequiredCents) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                reason: 'INSUFFICIENT_CREDITS',
+                walletBalanceUsd: wallet.balanceDollars,
+                unitPriceUsd: (unitCostCents / 100).toFixed(2),
+                requestedSubmissions: maxSubmissions,
+                totalRequiredUsd: (totalRequiredCents / 100).toFixed(2),
+                maxAffordable,
+                message:
+                  maxAffordable > 0
+                    ? `Your current wallet balance is $${wallet.balanceDollars}, which covers up to ${maxAffordable} ${agencyFriendlyLabel(agency)} submission${maxAffordable === 1 ? '' : 's'} at $${(unitCostCents / 100).toFixed(2)} each. Would you like to apply to ${maxAffordable} now, or should I send you a Paystack top-up link?`
+                    : `Your current wallet balance is $${wallet.balanceDollars}, and each ${agencyFriendlyLabel(agency)} submission is $${(unitCostCents / 100).toFixed(2)}. Ask if the caller wants you to call send_topup_link to add credits right now.`,
+              }),
+            };
+          }
+
+          const hasCv = docs.some((d) => d.docType === 'CV');
+          const hasProfileBackground =
+            Boolean(caller.profile.workExperience) ||
+            (caller.profile.skills && caller.profile.skills.length >= 2) ||
+            additionalNotes.length >= 30;
+
+          if (agency === AgentType.JOB_AGENT && !hasCv && !hasProfileBackground) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                reason: 'CV_REQUIRED',
+                message:
+                  'This caller does not have a CV on file yet. Ask 2-3 quick questions about their recent job experience, skills, and education, save with update_caller_profile, and either call generate_or_update_document or include those details in additionalNotes so Nexora can generate an ATS CV first.',
+              }),
+            };
+          }
+
+          const jobId = `VAPI-JOB-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+          const now = new Date().toISOString();
+          const job: VapiApplicationJob = vapiStore.saveJob({
+            jobId,
+            callId: call?.id,
+            customerId: caller.customerId,
+            userUid: caller.identity.userUid,
+            phoneDigits: caller.phoneDigits,
+            phoneE164: caller.phoneE164,
+            callerName: caller.fullName,
+            callerEmail: caller.email,
+            kind: 'APPLICATION_RUN',
+            agency,
+            targetRoleOrField,
+            targetCountry,
+            requestedSubmissions: maxSubmissions,
+            status: 'QUEUED',
+            summary: `Queued ${maxSubmissions} ${agencyFriendlyLabel(agency)} applications for ${targetRoleOrField} in ${targetCountry}.`,
+            submittedCount: 0,
+            skippedCount: 0,
+            submissions: [],
+            createdAt: now,
+            updatedAt: now,
+          });
+
+          if (call?.id) {
+            vapiStore.upsertCall(call.id, { jobIds: [jobId] });
+          }
+
+          void this.runApplicationJobAsync({
+            job,
+            additionalNotes,
+            autoBuildCvFirst: agency === AgentType.JOB_AGENT && !hasCv,
+            profileSummary: [
+              caller.profile.currentOccupation ? `Role: ${caller.profile.currentOccupation}` : '',
+              caller.profile.skills?.length ? `Skills: ${caller.profile.skills.join(', ')}` : '',
+              caller.profile.workExperience ? `Experience: ${JSON.stringify(caller.profile.workExperience)}` : '',
+              caller.profile.educationSummary ? `Education: ${JSON.stringify(caller.profile.educationSummary)}` : '',
+              additionalNotes,
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          });
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              ok: true,
+              jobId,
+              status: 'QUEUED',
+              agency,
+              agencyLabel: agencyFriendlyLabel(agency),
+              targetRoleOrField,
+              targetCountry,
+              requestedSubmissions: maxSubmissions,
+              estimatedTotalUsd: (totalRequiredCents / 100).toFixed(2),
+              estimatedSeconds: 45,
+              message: `Your ${maxSubmissions} ${agencyFriendlyLabel(agency)} applications for ${targetRoleOrField} in ${targetCountry} are now running under reference ${jobId}. Every receipt and reply will be sent to your WhatsApp${caller.email ? ` and ${caller.email}` : ''}, and any bounced email is automatically refunded.`,
+            }),
+          };
+        }
+
+        case 'check_application_status': {
+          const jobId = typeof args.jobId === 'string' ? args.jobId.trim() : '';
+          if (jobId) {
+            const job = vapiStore.getJob(jobId);
+            if (!job) {
+              return {
+                toolCallId,
+                result: JSON.stringify({
+                  found: false,
+                  message: `No voice application job was found for reference ${jobId}.`,
+                }),
+              };
+            }
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                found: true,
+                jobId: job.jobId,
+                status: job.status,
+                agency: job.agency,
+                agencyLabel: agencyFriendlyLabel(job.agency),
+                targetRoleOrField: job.targetRoleOrField,
+                targetCountry: job.targetCountry,
+                requestedSubmissions: job.requestedSubmissions,
+                submittedCount: job.submittedCount,
+                skippedCount: job.skippedCount,
+                documentFileName: job.documentFileName || null,
+                remainingBalanceUsd: job.remainingBalanceUsd || null,
+                summary: job.summary,
+                submissions: job.submissions.slice(0, 8),
+                error: job.error || null,
+              }),
+            };
+          }
+
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          const jobs = vapiStore.listJobsForCaller({
+            phoneDigits: caller.phoneDigits,
+            userUid: caller.identity.userUid,
+            limit: 5,
+          });
+          const wallet = await this.deps.repository.getCustomerWallet(
+            caller.customerId,
+            caller.identity.userUid,
+          );
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              found: jobs.length > 0,
+              callerName: caller.fullName,
+              walletBalanceUsd: wallet.balanceDollars,
+              recentJobs: jobs.map((j) => ({
+                jobId: j.jobId,
+                status: j.status,
+                agencyLabel: agencyFriendlyLabel(j.agency),
+                targetRoleOrField: j.targetRoleOrField,
+                submittedCount: j.submittedCount,
+                requestedSubmissions: j.requestedSubmissions,
+                summary: j.summary,
+                createdAt: j.createdAt,
+              })),
+            }),
+          };
+        }
+
+        case 'send_topup_link': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          const packageId = String(args.packageId || 'pack_10').trim();
+          const pkg =
+            paystackService.getPackages().find((p) => p.id === packageId) ||
+            paystackService.getPackages()[1]!;
+          const targetEmail =
+            (typeof args.email === 'string' && args.email.includes('@') ? args.email.trim() : '') ||
+            caller.email ||
+            `${caller.phoneDigits}@nexora.empirelabs.digital`;
+          const webWalletUrl = `${getPublicWebBaseUrl()}/workspace?tab=wallet&topup=${encodeURIComponent(pkg.id)}`;
+
+          let checkoutUrl = webWalletUrl;
+          let paymentProvider = 'nexora_portal';
+          if (paystackService.isConfigured() && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+            try {
+              const tx = await paystackService.initializeTransaction({
+                customerId: caller.customerId,
+                email: targetEmail,
+                packageId: pkg.id,
+                callbackUrl: `${getPublicWebBaseUrl()}/workspace?payment=success`,
+              });
+              checkoutUrl = tx.authorizationUrl;
+              paymentProvider = 'paystack';
+            } catch (err) {
+              logger.warn({ err }, 'Paystack init failed during Vapi call; using Nexora wallet link');
+            }
+          }
+
+          await this.notifyCallerChannels({
+            phoneDigits: caller.phoneDigits,
+            email: caller.email,
+            subject: `Nexora AI Wallet Top-Up ($${pkg.creditDollars})`,
+            whatsappMessage: `💳 *Nexora AI Wallet Top-Up*\n\nPackage: *${pkg.name} ($${pkg.creditDollars})*\nComplete your secure top-up here:\n${checkoutUrl}\n\nAs soon as payment completes, your credits are available immediately on Phone, WhatsApp, and Web.`,
+            emailBody: `Hi ${caller.fullName},\n\nHere is your secure Nexora AI wallet top-up link for ${pkg.name} ($${pkg.creditDollars}):\n${checkoutUrl}\n\nOnce completed, your credits are available immediately across Phone, WhatsApp, and Web.\n\n— Nexora AI`,
+          });
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              ok: true,
+              packageName: pkg.name,
+              amountUsd: pkg.creditDollars,
+              paymentProvider,
+              checkoutUrl,
+              deliveredVia: [
+                /^\d{9,15}$/.test(caller.phoneDigits) ? 'WhatsApp' : null,
+                caller.email ? `Email (${caller.email})` : null,
+              ].filter(Boolean),
+              message: `Sent the $${pkg.creditDollars} ${pkg.name} payment link to your WhatsApp${caller.email ? ' and email' : ''}. As soon as you complete it, I can submit your applications right away.`,
+            }),
+          };
+        }
+
+        default:
+          return {
+            toolCallId,
+            error: `Unsupported Vapi tool: ${name || 'unknown'}`,
+          };
+      }
+    } catch (err) {
+      logger.error({ err, toolName: name }, 'Vapi tool execution failed');
+      return {
+        toolCallId,
+        error: err instanceof Error ? err.message : 'Nexora AI could not complete that tool call.',
+      };
+    }
+  }
+
+  private async runDocumentBuildAsync(params: {
+    job: VapiApplicationJob;
+    docType: string;
+    instructions: string;
+    targetRole: string;
+    targetCountry: string;
+    studyLevel?: string;
+    fieldOfStudy?: string;
+    nationality?: string;
+  }): Promise<void> {
+    const { job } = params;
+    try {
+      let generatedFileName: string | undefined;
+      let generatedFilePath: string | undefined;
+      let generatedDownloadUrl: string | undefined;
+
+      if (params.docType === 'SCHOLARSHIP_SOP') {
+        const schCtx = parseScholarshipContextFromMessages(
+          `Applicant Name: ${job.callerName}\nNationality: ${params.nationality || 'International'}\nStudy Level: ${params.studyLevel || "Master's Degree"}\nField of Study: ${params.fieldOfStudy || params.targetRole}\nTarget Country: ${params.targetCountry}\nAdditional Notes: ${params.instructions}`,
+          {
+            applicantName: job.callerName,
+            email: job.callerEmail,
+            phone: job.phoneE164,
+            targetCountry: params.targetCountry,
+          },
+        );
+        const pkg = await buildScholarshipDocumentPackage({
+          customerId: job.customerId,
+          userUid: job.userUid,
+          context: schCtx,
+          generateSop: true,
+          generateAcademicCv: true,
+        });
+        const primary = pkg.sop || pkg.academicCv;
+        generatedFileName = primary?.fileName;
+        generatedFilePath = primary?.filePath;
+        generatedDownloadUrl = primary?.downloadUrl;
+      } else if (params.docType === 'RELOCATION_DOSSIER') {
+        const pkg = await buildRelocationDocumentPackage({
+          customerId: job.customerId,
+          userUid: job.userUid,
+          context: {
+            applicantName: job.callerName,
+            profession: params.targetRole,
+            nationality: params.nationality || 'South African / International',
+            destinationCountry: params.targetCountry,
+            relocationPurpose: 'Work Visa & International Sponsorship',
+            email: job.callerEmail,
+            phone: job.phoneE164,
+            notes: params.instructions,
+          },
+          generateDossier: true,
+          generateRelocationCv: false,
+        });
+        generatedFileName = pkg.dossier?.fileName;
+        generatedFilePath = pkg.dossier?.filePath;
+        generatedDownloadUrl = pkg.dossier?.downloadUrl;
+      } else {
+        const candCtx = parseCandidateContextFromMessages(
+          `Candidate Name: ${job.callerName}\nTarget Role: ${params.targetRole}\nTarget Location: ${params.targetCountry}\nCandidate Background: ${params.instructions}`,
+          {
+            candidateName: job.callerName,
+            email: job.callerEmail,
+            phone: job.phoneE164,
+            location: params.targetCountry,
+          },
+        );
+        candCtx.latestEditInstruction = params.instructions;
+        const cvPdf = await buildRecruitmentCvPackage({
+          customerId: job.customerId,
+          userUid: job.userUid,
+          context: candCtx,
+        });
+        generatedFileName = cvPdf.fileName;
+        generatedFilePath = cvPdf.filePath;
+        generatedDownloadUrl = cvPdf.downloadUrl;
+      }
+
+      vapiStore.saveJob({
+        ...job,
+        status: 'COMPLETED',
+        documentFileName: generatedFileName,
+        documentDownloadUrl: generatedDownloadUrl,
+        summary: `Generated ${params.docType.replace(/_/g, ' ')} PDF (${generatedFileName || 'document.pdf'}) and saved to your vault.`,
+        completedAt: new Date().toISOString(),
+      });
+
+      await this.notifyCallerChannels({
+        phoneDigits: job.phoneDigits,
+        email: job.callerEmail,
+        subject: `Your Nexora AI ${params.docType.replace(/_/g, ' ')} PDF is Ready`,
+        whatsappMessage: `📄 *Your ${params.docType.replace(/_/g, ' ')} PDF is Ready!*\n\nPrepared from your Nexora AI phone call and saved to your Supporting Documents vault. Open the attached PDF to review it or reply with any edits.`,
+        emailBody: `Hi ${job.callerName},\n\nYour ${params.docType.replace(/_/g, ' ')} PDF from your Nexora AI voice call is ready and attached.\n\nReference: ${job.jobId}\n\n— Nexora AI`,
+        pdfPath: generatedFilePath,
+        pdfFileName: generatedFileName,
+        pdfCaption: `${job.callerName} — ${params.docType.replace(/_/g, ' ')}`,
+      });
+    } catch (err) {
+      logger.error({ err, jobId: job.jobId }, 'Vapi async document build failed');
+      vapiStore.saveJob({
+        ...job,
+        status: 'FAILED',
+        error: err instanceof Error ? err.message : 'Document generation failed',
+        summary: 'Document generation encountered an error.',
+        completedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  private async runApplicationJobAsync(params: {
+    job: VapiApplicationJob;
+    additionalNotes: string;
+    autoBuildCvFirst: boolean;
+    profileSummary: string;
+  }): Promise<void> {
+    const { job } = params;
+    vapiStore.saveJob({
+      ...job,
+      status: 'IN_PROGRESS',
+      summary: `Running ${job.requestedSubmissions} ${agencyFriendlyLabel(job.agency)} applications for ${job.targetRoleOrField}...`,
+    });
+
+    try {
+      let generatedCvName: string | undefined;
+      let generatedCvPath: string | undefined;
+
+      if (params.autoBuildCvFirst) {
+        const candCtx = parseCandidateContextFromMessages(
+          `Candidate Name: ${job.callerName}\nTarget Role: ${job.targetRoleOrField}\nTarget Location: ${job.targetCountry || 'South Africa'}\nCandidate Background: ${params.profileSummary}`,
+          {
+            candidateName: job.callerName,
+            email: job.callerEmail,
+            phone: job.phoneE164,
+            location: job.targetCountry,
+          },
+        );
+        const cvPdf = await buildRecruitmentCvPackage({
+          customerId: job.customerId,
+          userUid: job.userUid,
+          context: candCtx,
+        });
+        generatedCvName = cvPdf.fileName;
+        generatedCvPath = cvPdf.filePath;
+      }
+
+      const approvalPrompt = [
+        `APPROVE ${job.requestedSubmissions}`,
+        `Apply on candidate behalf via Nexora AI Voice Agent (${job.jobId}).`,
+        `Applicant Name: ${job.callerName}`,
+        job.callerEmail ? `Applicant Email: ${job.callerEmail}` : '',
+        job.phoneE164 ? `Applicant Phone: ${job.phoneE164}` : '',
+        `Target Role / Field: ${job.targetRoleOrField}`,
+        job.targetCountry ? `Target Country: ${job.targetCountry}` : '',
+        generatedCvName ? `[APPROVED PDF: ${generatedCvName}]` : '',
+        params.profileSummary ? `Background & Preferences:\n${params.profileSummary}` : '',
+        'Yes, proceed and submit the applications now.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const result = await this.deps.orchestratorService.handleIncomingWhatsAppMessage(
+        {
+          externalMessageId: `vapi-${job.jobId}`,
+          senderJid: `${job.phoneDigits}@s.whatsapp.net`,
+          senderPhoneNumber: job.phoneDigits,
+          pushName: job.callerName,
+          messageType: 'TEXT',
+          textContent: approvalPrompt,
+          timestamp: new Date(),
+        },
+        {
+          skipWhatsAppSend: true,
+          preferredAgent: job.agency,
+          maxSubmissions: job.requestedSubmissions,
+        },
+      );
+
+      const submitted = (result.submittedApplications || []).map((s) => ({
+        receiptId: s.receiptId,
+        targetName: s.targetName,
+        status: s.status,
+        contactEmail: s.contactEmail,
+        applicationUrl: s.applicationUrl,
+        submittedAt: s.submittedAt,
+      }));
+      const wallet = await this.deps.repository.getCustomerWallet(job.customerId, job.userUid);
+      const docName = result.generatedDocument?.fileName || generatedCvName;
+      const docPath = result.generatedDocument?.filePath || generatedCvPath;
+
+      const summaryText =
+        submitted.length > 0
+          ? `Submitted ${submitted.length} ${agencyFriendlyLabel(job.agency)} application${submitted.length === 1 ? '' : 's'} for ${job.targetRoleOrField} in ${job.targetCountry || 'target region'}. Remaining balance: $${wallet.balanceDollars}.`
+          : result.responseText?.slice(0, 320) ||
+            `Completed processing for ${job.targetRoleOrField}. Remaining balance: $${wallet.balanceDollars}.`;
+
+      vapiStore.saveJob({
+        ...job,
+        status: 'COMPLETED',
+        submittedCount: submitted.length,
+        skippedCount: result.submissionTelemetry?.skippedCount || 0,
+        submissions: submitted,
+        documentFileName: docName,
+        documentDownloadUrl: result.generatedDocument?.downloadUrl,
+        remainingBalanceUsd: wallet.balanceDollars,
+        summary: summaryText,
+        completedAt: new Date().toISOString(),
+      });
+
+      const receiptLines = submitted
+        .slice(0, 10)
+        .map(
+          (s, idx) =>
+            `${idx + 1}. ${s.targetName}${s.contactEmail ? ` (${s.contactEmail})` : ''} — ${s.receiptId}`,
+        )
+        .join('\n');
+
+      await this.notifyCallerChannels({
+        phoneDigits: job.phoneDigits,
+        email: job.callerEmail,
+        subject: `Nexora AI Voice Applications Update (${job.jobId})`,
+        whatsappMessage: [
+          `✅ *Nexora AI Voice Call Applications Complete*`,
+          `Ref: \`${job.jobId}\` · ${agencyFriendlyLabel(job.agency)}`,
+          '',
+          summaryText,
+          receiptLines ? `\n*Submitted Targets:*\n${receiptLines}` : '',
+          `\nRemaining Wallet Balance: *$${wallet.balanceDollars}*`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        emailBody: `Hi ${job.callerName},\n\nHere is the summary of the applications you requested on your Nexora AI phone call (${job.jobId}):\n\n${summaryText}\n\n${receiptLines || 'See your Nexora AI portal for full details.'}\n\nRemaining Balance: $${wallet.balanceDollars}\nPortal: ${getPublicWebBaseUrl()}/workspace\n\n— Nexora AI`,
+        pdfPath: docPath,
+        pdfFileName: docName,
+        pdfCaption: docName ? `${job.callerName} — Application Document` : undefined,
+      });
+    } catch (err) {
+      logger.error({ err, jobId: job.jobId }, 'Vapi async application job failed');
+      vapiStore.saveJob({
+        ...job,
+        status: 'FAILED',
+        error: err instanceof Error ? err.message : 'Autonomous application run failed',
+        summary: 'Application run encountered an error; no unverified submissions were charged.',
+        completedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  /**
+   * Handles Vapi tool-calls endpoint (`POST /api/v1/vapi/tools`).
+   * Always returns `{ results: [...] }` with HTTP 200 per Vapi contract.
+   */
+  public async handleToolCalls(body: VapiWebhookRequest): Promise<{
+    results: VapiToolResult[];
+    error?: string;
+  }> {
+    const toolCalls = extractVapiToolCalls(body);
+    if (toolCalls.length === 0) {
+      return {
+        results: [],
+        error: 'No tool calls were included in the request.',
+      };
+    }
+
+    const results = await Promise.all(
+      toolCalls.map((tc) => this.executeToolCall(tc, body?.message?.call)),
+    );
+    return { results };
+  }
+
+  /**
+   * Unified Vapi Server URL handler (`POST /api/v1/vapi/webhook`):
+   * - `tool-calls` / `function-call`
+   * - `assistant-request` (dynamic inbound caller recognition & personalized prompt!)
+   * - `status-update`
+   * - `end-of-call-report`
+   */
+  public async handleServerWebhook(body: VapiWebhookRequest): Promise<Record<string, unknown>> {
+    const msg = body?.message;
+    const type = (msg?.type || '').trim();
+
+    if (type === 'tool-calls' || type === 'function-call' || extractVapiToolCalls(body).length > 0) {
+      return this.handleToolCalls(body);
+    }
+
+    if (type === 'assistant-request') {
+      const call = msg?.call;
+      const callerPhone = call?.customer?.number;
+      let callerHints: Parameters<typeof buildNexoraVapiSystemPrompt>[0] | undefined;
+
+      if (callerPhone) {
+        try {
+          const caller = await this.resolveCaller({ phoneNumber: callerPhone, call });
+          const [wallet, pricing, docs] = await Promise.all([
+            this.deps.repository.getCustomerWallet(caller.customerId, caller.identity.userUid),
+            this.getLiveAgencyPricing(),
+            whatsappAccountSyncService
+              .listUserDocuments({
+                userUid: caller.identity.userUid,
+                email: caller.email,
+                customerId: caller.customerId,
+                repository: this.deps.repository,
+              })
+              .catch(() => []),
+          ]);
+          callerHints = {
+            callerName: caller.fullName !== 'Caller' ? caller.fullName : undefined,
+            walletBalanceUsd: wallet.balanceDollars,
+            hasCv: docs.some((d) => d.docType === 'CV'),
+            jobPriceUsd: pricing.JOB_AGENT.usd,
+            scholarshipPriceUsd: pricing.EDUCATION_AGENT.usd,
+            visaPriceUsd: pricing.VISA_AGENT.usd,
+            businessPriceUsd: pricing.BUSINESS_AGENT.usd,
+          };
+          if (call?.id) {
+            vapiStore.upsertCall(call.id, {
+              callerPhone: caller.phoneE164,
+              phoneDigits: caller.phoneDigits,
+              userUid: caller.identity.userUid,
+              callerName: caller.fullName,
+              status: 'ringing',
+            });
+          }
+        } catch (err) {
+          logger.debug({ err }, 'Could not preload inbound Vapi caller hints');
+        }
+      }
+
+      if (env.VAPI_ASSISTANT_ID) {
+        const assistantCfg = buildNexoraVapiAssistantConfig({ callerHints });
+        return {
+          assistantId: env.VAPI_ASSISTANT_ID,
+          assistantOverrides: {
+            firstMessage: assistantCfg.firstMessage,
+            model: assistantCfg.model,
+          },
+        };
+      }
+
+      return {
+        assistant: buildNexoraVapiAssistantConfig({ callerHints }),
+      };
+    }
+
+    if (type === 'status-update') {
+      const callId = msg?.call?.id;
+      if (callId) {
+        const norm = normalizeVapiPhone(msg?.call?.customer?.number);
+        vapiStore.upsertCall(callId, {
+          callerPhone: norm.e164 || msg?.call?.customer?.number,
+          phoneDigits: norm.digits || undefined,
+          status: msg?.status || msg?.call?.status || 'updated',
+        });
+      }
+      return { ok: true };
+    }
+
+    if (type === 'end-of-call-report') {
+      const callId = msg?.call?.id || `call-${crypto.randomUUID().slice(0, 8)}`;
+      const norm = normalizeVapiPhone(msg?.call?.customer?.number);
+      const transcript = msg?.transcript || msg?.artifact?.transcript || undefined;
+      const summary = msg?.summary || msg?.analysis?.summary || undefined;
+      const recordingUrl = msg?.recordingUrl || msg?.artifact?.recordingUrl || undefined;
+
+      vapiStore.upsertCall(callId, {
+        callerPhone: norm.e164 || msg?.call?.customer?.number,
+        phoneDigits: norm.digits || undefined,
+        status: 'ended',
+        endedReason: msg?.endedReason,
+        durationSeconds: msg?.durationSeconds,
+        summary,
+        transcript: transcript?.slice(0, 12000),
+        recordingUrl,
+        endedAt: msg?.call?.endedAt || new Date().toISOString(),
+      });
+
+      return { ok: true, recorded: true, callId };
+    }
+
+    return { ok: true, ignoredType: type || 'unknown' };
+  }
+}

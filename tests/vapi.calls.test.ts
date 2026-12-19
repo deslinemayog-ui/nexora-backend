@@ -1,0 +1,336 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { env } from '../src/config/env';
+import { AgentType } from '../src/database/types';
+import { createNexoraApplication } from '../src/main';
+import { normalizeAgencyType, normalizeVapiPhone } from '../src/modules/vapi/vapi.service';
+import { vapiStore } from '../src/modules/vapi/vapi.store';
+
+describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applications', () => {
+  beforeEach(() => {
+    vapiStore.clearForTests();
+    delete process.env.VAPI_WEBHOOK_SECRET;
+  });
+
+  it('normalizes South African and international phone numbers and spoken agency aliases', () => {
+    expect(normalizeVapiPhone('065 801 6132')).toEqual({
+      digits: '27658016132',
+      e164: '+27658016132',
+      last4: '6132',
+    });
+    expect(normalizeVapiPhone('+27 65 801 6132').digits).toBe('27658016132');
+    expect(normalizeVapiPhone('0027658016132').digits).toBe('27658016132');
+    expect(normalizeVapiPhone('+44 7700 900123')).toEqual({
+      digits: '447700900123',
+      e164: '+447700900123',
+      last4: '0123',
+    });
+
+    expect(normalizeAgencyType('scholarships')).toBe(AgentType.EDUCATION_AGENT);
+    expect(normalizeAgencyType('visa relocation')).toBe(AgentType.VISA_AGENT);
+    expect(normalizeAgencyType('grow business')).toBe(AgentType.BUSINESS_AGENT);
+    expect(normalizeAgencyType('jobs')).toBe(AgentType.JOB_AGENT);
+  });
+
+  it('serves health & blueprint, resolves callers via caller ID, updates profile, checks wallet/pricing, enforces confirmation & credit guards, and dispatches voice applications', async () => {
+    const app = await createNexoraApplication({
+      useInMemoryStores: true,
+      openclawExecutor: async (input) => ({
+        runId: 'run-vapi-test',
+        sessionKey: input.sessionKey,
+        responseText: `[${input.agentType}] Completed voice request: ${input.userMessage.slice(0, 80)}`,
+        tokensUsed: 120,
+        toolCallsCount: 1,
+        durationMs: 15,
+        status: 'COMPLETED',
+      }),
+    });
+
+    // 1. Health & Blueprint endpoints
+    const healthRes = await app.apiServer.inject({ method: 'GET', url: '/api/v1/vapi/health' });
+    expect(healthRes.statusCode).toBe(200);
+    expect(healthRes.json().ok).toBe(true);
+
+    const compatHealthRes = await app.apiServer.inject({ method: 'GET', url: '/api/vapi/health' });
+    expect(compatHealthRes.statusCode).toBe(200);
+
+    const blueprintRes = await app.apiServer.inject({
+      method: 'GET',
+      url: '/api/v1/vapi/blueprint?baseUrl=https://nexora.empirelabs.digital',
+    });
+    expect(blueprintRes.statusCode).toBe(200);
+    const bp = blueprintRes.json().data;
+    expect(bp.endpoints.tools).toBe('https://nexora.empirelabs.digital/api/v1/vapi/tools');
+    expect(bp.tools.length).toBeGreaterThanOrEqual(9);
+
+    // 2. Multi-tool call with both JSON-string args & object args + caller ID fallback
+    const multiToolRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: {
+            id: 'call_vapi_001',
+            customer: { number: '0658016132' },
+          },
+          toolCallList: [
+            {
+              id: 'tc_update',
+              type: 'function',
+              function: {
+                name: 'update_caller_profile',
+                arguments: JSON.stringify({
+                  fullName: 'Lameck Ndhlovu',
+                  email: 'lameck@empirelabs.digital',
+                  targetRole: 'Senior Full Stack Developer',
+                  targetCountry: 'United Kingdom',
+                  skills: ['TypeScript', 'React Native', 'Node.js'],
+                  studyLevel: "Master's Degree",
+                  fieldOfStudy: 'Artificial Intelligence',
+                }),
+              },
+            },
+            {
+              id: 'tc_pricing',
+              type: 'function',
+              function: {
+                name: 'get_pricing_and_wallet',
+                arguments: {},
+              },
+            },
+          ],
+        },
+      },
+    });
+    expect(multiToolRes.statusCode).toBe(200);
+    const multiBody = multiToolRes.json();
+    expect(multiBody.results).toHaveLength(2);
+    const updateParsed = JSON.parse(multiBody.results[0].result);
+    expect(updateParsed.updated).toBe(true);
+    expect(updateParsed.fullName).toBe('Lameck Ndhlovu');
+    const pricingParsed = JSON.parse(multiBody.results[1].result);
+    expect(pricingParsed.pricing.JOB_AGENT.unitPriceUsd).toBeTruthy();
+    expect(pricingParsed.pricing.EDUCATION_AGENT.unitPriceUsd).toBeTruthy();
+
+    // 3. Compatibility alias `/api/vapi/users/phone` with `get_user_by_phone`
+    const profileAliasRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/vapi/users/phone',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          toolCallList: [
+            {
+              id: 'tc_alias',
+              type: 'function',
+              function: {
+                name: 'get_user_by_phone',
+                arguments: { phoneNumber: '+27 65 801 6132' },
+              },
+            },
+          ],
+        },
+      },
+    });
+    expect(profileAliasRes.statusCode).toBe(200);
+    const callerData = JSON.parse(profileAliasRes.json().results[0].result);
+    expect(callerData.found).toBe(true);
+    expect(callerData.fullName).toBe('Lameck Ndhlovu');
+    expect(callerData.email).toBe('lameck@empirelabs.digital');
+
+    // 4. Unconfirmed submit_applications must return requiresConfirmation: true
+    const unconfirmedRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_vapi_001', customer: { number: '+27658016132' } },
+          toolCallList: [
+            {
+              id: 'tc_unconf',
+              type: 'function',
+              function: {
+                name: 'submit_applications',
+                arguments: {
+                  agency: 'EDUCATION_AGENT',
+                  targetRoleOrField: 'Masters in Artificial Intelligence',
+                  targetCountry: 'United Kingdom',
+                  maxSubmissions: 3,
+                  confirmedByCaller: false,
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+    const unconfData = JSON.parse(unconfirmedRes.json().results[0].result);
+    expect(unconfData.ok).toBe(false);
+    expect(unconfData.requiresConfirmation).toBe(true);
+
+    // 5. Confirmed submission when wallet has insufficient credits -> INSUFFICIENT_CREDITS + send_topup_link
+    const lowWalletRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_vapi_001', customer: { number: '+27658016132' } },
+          toolCallList: [
+            {
+              id: 'tc_low',
+              type: 'function',
+              function: {
+                name: 'submit_applications',
+                arguments: {
+                  agency: 'EDUCATION_AGENT',
+                  targetRoleOrField: 'Masters in Artificial Intelligence',
+                  targetCountry: 'United Kingdom',
+                  maxSubmissions: 40,
+                  confirmedByCaller: true,
+                },
+              },
+            },
+            {
+              id: 'tc_topup',
+              type: 'function',
+              function: {
+                name: 'send_topup_link',
+                arguments: { packageId: 'pack_10' },
+              },
+            },
+          ],
+        },
+      },
+    });
+    const lowData = JSON.parse(lowWalletRes.json().results[0].result);
+    expect(lowData.ok).toBe(false);
+    expect(lowData.reason).toBe('INSUFFICIENT_CREDITS');
+    const topupData = JSON.parse(lowWalletRes.json().results[1].result);
+    expect(topupData.ok).toBe(true);
+    expect(topupData.checkoutUrl).toContain('http');
+
+    // 6. Fund wallet and launch confirmed scholarship application run
+    await app.repository.addWalletCredits(
+      callerData.customerId,
+      2000,
+      `vapi-test-topup-${Date.now()}`,
+      callerData.userUid,
+    );
+
+    const launchRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_vapi_001', customer: { number: '+27658016132' } },
+          toolCallList: [
+            {
+              id: 'tc_go',
+              type: 'function',
+              function: {
+                name: 'submit_applications',
+                arguments: {
+                  agency: 'EDUCATION_AGENT',
+                  targetRoleOrField: 'Masters in Artificial Intelligence',
+                  targetCountry: 'United Kingdom',
+                  maxSubmissions: 2,
+                  confirmedByCaller: true,
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+    const launchData = JSON.parse(launchRes.json().results[0].result);
+    expect(launchData.ok).toBe(true);
+    expect(launchData.jobId).toMatch(/^VAPI-JOB-/);
+
+    // Wait briefly for async job to finish in test mode
+    await new Promise((r) => setTimeout(r, 150));
+
+    const statusRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_vapi_001', customer: { number: '+27658016132' } },
+          toolCallList: [
+            {
+              id: 'tc_status',
+              type: 'function',
+              function: {
+                name: 'check_application_status',
+                arguments: { jobId: launchData.jobId },
+              },
+            },
+          ],
+        },
+      },
+    });
+    const statusData = JSON.parse(statusRes.json().results[0].result);
+    expect(statusData.found).toBe(true);
+    expect(['QUEUED', 'IN_PROGRESS', 'COMPLETED']).toContain(statusData.status);
+
+    // 7. Dynamic inbound `assistant-request` + `end-of-call-report` + Admin logs
+    const inboundRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/webhook',
+      payload: {
+        message: {
+          type: 'assistant-request',
+          call: { id: 'call_vapi_002', customer: { number: '+27658016132' } },
+        },
+      },
+    });
+    expect(inboundRes.statusCode).toBe(200);
+    expect(inboundRes.json().assistant.firstMessage).toContain('Lameck');
+
+    const reportRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/webhook',
+      payload: {
+        message: {
+          type: 'end-of-call-report',
+          call: { id: 'call_vapi_001', customer: { number: '+27658016132' } },
+          endedReason: 'customer-ended-call',
+          durationSeconds: 142,
+          summary: 'Caller requested 2 UK AI scholarship applications.',
+          transcript: 'User: Please apply for UK AI scholarships for me.',
+        },
+      },
+    });
+    expect(reportRes.statusCode).toBe(200);
+    expect(reportRes.json().recorded).toBe(true);
+
+    const callsAdminRes = await app.apiServer.inject({
+      method: 'GET',
+      url: '/api/v1/vapi/calls',
+      headers: { 'x-admin-api-key': env.ADMIN_API_KEY },
+    });
+    expect(callsAdminRes.statusCode).toBe(200);
+    expect(callsAdminRes.json().data.some((c: any) => c.callId === 'call_vapi_001' && c.status === 'ended')).toBe(true);
+
+    // 8. Enforce x-vapi-secret header when VAPI_WEBHOOK_SECRET is configured
+    process.env.VAPI_WEBHOOK_SECRET = 'super-secret-vapi-token';
+    const badSecretRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: { message: { type: 'tool-calls', toolCallList: [] } },
+    });
+    expect(badSecretRes.statusCode).toBe(401);
+
+    const goodSecretRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      headers: { 'x-vapi-secret': 'super-secret-vapi-token' },
+      payload: { message: { type: 'tool-calls', toolCallList: [] } },
+    });
+    expect(goodSecretRes.statusCode).toBe(200);
+    delete process.env.VAPI_WEBHOOK_SECRET;
+  });
+});
