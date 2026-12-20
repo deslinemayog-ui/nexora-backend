@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
+import pdfParse from 'pdf-parse';
 import { AgentType } from '../../database/types';
 import type { NexoraRepository } from '../../database/repository';
 import type { CustomerService } from '../../core/customer/customer.service';
@@ -262,6 +263,84 @@ export class VapiVoiceService {
     };
   }
 
+  private async resolveVaultDocumentBuffer(doc: {
+    storedFileName?: string;
+    fileName: string;
+    downloadUrl?: string;
+  }): Promise<Buffer | null> {
+    const candidateNames = [doc.storedFileName, doc.fileName].filter(
+      (n): n is string => Boolean(n && n.trim()),
+    );
+    for (const candidate of candidateNames) {
+      const safeBase = path.basename(candidate);
+      const localPaths = [
+        path.resolve(process.cwd(), 'generated-documents', safeBase),
+        path.resolve(process.cwd(), 'uploads/supporting-documents', safeBase),
+      ];
+      for (const p of localPaths) {
+        const buf = await fs.readFile(p).catch(() => null);
+        if (buf && buf.byteLength > 0) return buf;
+      }
+    }
+    if (doc.downloadUrl && /^https?:\/\//i.test(doc.downloadUrl)) {
+      try {
+        const res = await fetch(doc.downloadUrl);
+        if (res.ok) {
+          const ab = await res.arrayBuffer();
+          if (ab.byteLength > 0) return Buffer.from(ab);
+        }
+      } catch (err) {
+        logger.warn({ err, url: doc.downloadUrl }, 'Failed to fetch remote document URL');
+      }
+    }
+    return null;
+  }
+
+  private matchVaultDocument<T extends { docType: string; title: string; fileName: string }>(
+    docs: T[],
+    rawQuery: string,
+    rawType: string,
+  ): { matched: T | undefined; inferredType: string } {
+    const inferredType =
+      rawType ||
+      (/pitch\s*deck|slide\s*deck|\bdeck\b/i.test(rawQuery)
+        ? 'PITCH_DECK'
+        : /business\s*plan/i.test(rawQuery)
+          ? 'BUSINESS_PLAN'
+          : /motivation|sop|statement\s*of\s*purpose|scholarship/i.test(rawQuery)
+            ? 'MOTIVATION_LETTER'
+            : /relocat|visa\s*dossier/i.test(rawQuery)
+              ? 'RELOCATION_DOSSIER'
+              : /\bcv\b|resume|curriculum\s*vitae/i.test(rawQuery)
+                ? 'CV'
+                : '');
+
+    const queryTokens = rawQuery
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2);
+
+    let matched = docs.find((d) => {
+      if (inferredType && d.docType !== inferredType) return false;
+      if (queryTokens.length === 0) return Boolean(inferredType);
+      const hay = `${d.title} ${d.fileName} ${d.docType}`.toLowerCase();
+      return queryTokens.every((t) => hay.includes(t));
+    });
+
+    if (!matched && inferredType) {
+      matched = docs.find((d) => d.docType === inferredType);
+    }
+
+    if (!matched && queryTokens.length > 0 && !inferredType) {
+      matched = docs.find((d) => {
+        const hay = `${d.title} ${d.fileName}`.toLowerCase();
+        return queryTokens.some((t) => hay.includes(t));
+      });
+    }
+
+    return { matched, inferredType };
+  }
+
   private async notifyCallerChannels(params: {
     phoneDigits: string;
     email?: string;
@@ -272,8 +351,13 @@ export class VapiVoiceService {
     pdfBuffer?: Buffer;
     pdfFileName?: string;
     pdfCaption?: string;
+    deliveryChannel?: 'whatsapp' | 'email' | 'both';
   }): Promise<void> {
     if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
+
+    const channel = params.deliveryChannel || 'both';
+    const sendWa = channel === 'both' || channel === 'whatsapp';
+    const sendEmail = channel === 'both' || channel === 'email';
 
     const resolvedPdfBuffer =
       params.pdfBuffer && params.pdfBuffer.byteLength > 0
@@ -283,7 +367,7 @@ export class VapiVoiceService {
           : null;
 
     // 1. WhatsApp notification if real digits & WhatsApp gateway connected
-    if (/^\d{9,15}$/.test(params.phoneDigits)) {
+    if (sendWa && /^\d{9,15}$/.test(params.phoneDigits)) {
       const jid = `${params.phoneDigits}@s.whatsapp.net`;
       try {
         await this.deps.whatsappService.sendText(jid, params.whatsappMessage);
@@ -301,7 +385,7 @@ export class VapiVoiceService {
     }
 
     // 2. Email notification if email is on file
-    if (params.email && params.email.includes('@')) {
+    if (sendEmail && params.email && params.email.includes('@')) {
       try {
         let attachments: Array<{ filename: string; content: Buffer; contentType: string }> | undefined;
         if (resolvedPdfBuffer && resolvedPdfBuffer.byteLength > 0 && params.pdfFileName) {
@@ -692,6 +776,16 @@ export class VapiVoiceService {
             args.documentQuery || args.documentType || args.fileName || args.title || '',
           ).trim();
           const rawType = String(args.documentType || '').trim().toUpperCase();
+          const rawChannel = String(args.deliveryChannel || args.channel || 'both').trim().toLowerCase();
+          const deliveryChannel: 'whatsapp' | 'email' | 'both' =
+            rawChannel === 'whatsapp' || rawChannel === 'wa'
+              ? 'whatsapp'
+              : rawChannel === 'email' || rawChannel === 'mail'
+                ? 'email'
+                : 'both';
+          const sendAll =
+            Boolean(args.sendAll) ||
+            /^(all|everything|all\s+documents|all\s+my\s+documents|all\s+files)$/i.test(rawQuery);
 
           const docs = await whatsappAccountSyncService
             .listUserDocuments({
@@ -702,43 +796,70 @@ export class VapiVoiceService {
             })
             .catch(() => []);
 
-          const inferredType =
-            rawType ||
-            (/pitch\s*deck|slide\s*deck|\bdeck\b/i.test(rawQuery)
-              ? 'PITCH_DECK'
-              : /business\s*plan/i.test(rawQuery)
-                ? 'BUSINESS_PLAN'
-                : /motivation|sop|statement\s*of\s*purpose|scholarship/i.test(rawQuery)
-                  ? 'MOTIVATION_LETTER'
-                  : /relocat|visa\s*dossier/i.test(rawQuery)
-                    ? 'RELOCATION_DOSSIER'
-                    : /\bcv\b|resume|curriculum\s*vitae/i.test(rawQuery)
-                      ? 'CV'
-                      : '');
-
-          const queryTokens = rawQuery
-            .toLowerCase()
-            .split(/[^a-z0-9]+/)
-            .filter((t) => t.length >= 2);
-
-          let matched = docs.find((d) => {
-            if (inferredType && d.docType !== inferredType) return false;
-            if (queryTokens.length === 0) return Boolean(inferredType);
-            const hay = `${d.title} ${d.fileName} ${d.docType}`.toLowerCase();
-            return queryTokens.every((t) => hay.includes(t));
-          });
-
-          if (!matched && inferredType) {
-            matched = docs.find((d) => d.docType === inferredType);
+          if (deliveryChannel === 'email' && (!caller.email || !caller.email.includes('@'))) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                message: 'No email address is saved on this account. Ask for their email and save it with update_caller_profile, or send via WhatsApp instead.',
+              }),
+            };
           }
 
-          if (!matched && queryTokens.length > 0 && !inferredType) {
-            matched = docs.find((d) => {
-              const hay = `${d.title} ${d.fileName}`.toLowerCase();
-              return queryTokens.some((t) => hay.includes(t));
-            });
+          if (sendAll) {
+            const targets = rawType ? docs.filter((d) => d.docType === rawType) : docs;
+            if (targets.length === 0) {
+              return {
+                toolCallId,
+                result: JSON.stringify({
+                  ok: false,
+                  found: false,
+                  sentCount: 0,
+                  message: 'Your Nexora AI vault currently has no saved documents to send.',
+                }),
+              };
+            }
+            const sentItems: Array<{ title: string; fileName: string; docType: string }> = [];
+            for (const doc of targets.slice(0, 15)) {
+              const buf = await this.resolveVaultDocumentBuffer(doc);
+              if (!buf || buf.byteLength === 0) continue;
+              const displayFileName = formatWhatsAppFileName(doc.fileName, doc.title);
+              await this.notifyCallerChannels({
+                phoneDigits: caller.phoneDigits,
+                email: caller.email,
+                deliveryChannel,
+                subject: `Your Nexora AI Document — ${doc.title}`,
+                whatsappMessage: `📄 *${doc.title}* (${doc.docType.replace(/_/g, ' ')})`,
+                emailBody: `Hi ${caller.fullName},\n\nAttached is your saved document "${doc.title}" (${displayFileName}) from your Nexora AI vault.\n\n— Nexora AI`,
+                pdfBuffer: buf,
+                pdfFileName: displayFileName,
+                pdfCaption: doc.title,
+              });
+              sentItems.push({ title: doc.title, fileName: displayFileName, docType: doc.docType });
+            }
+            const destLabel =
+              deliveryChannel === 'whatsapp'
+                ? 'your WhatsApp'
+                : deliveryChannel === 'email'
+                  ? `your email (${caller.email})`
+                  : `your WhatsApp${caller.email ? ` and email (${caller.email})` : ''}`;
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: sentItems.length > 0,
+                sent: sentItems.length > 0,
+                sentCount: sentItems.length,
+                deliveryChannel,
+                documents: sentItems,
+                message:
+                  sentItems.length > 0
+                    ? `Sent ${sentItems.length} saved document(s) (${sentItems.map((s) => s.title).join(', ')}) to ${destLabel}.`
+                    : 'Found documents in your vault, but their PDF files could not be loaded.',
+              }),
+            };
           }
 
+          const { matched, inferredType } = this.matchVaultDocument(docs, rawQuery, rawType);
           if (!matched) {
             return {
               toolCallId,
@@ -756,41 +877,7 @@ export class VapiVoiceService {
             };
           }
 
-          // Resolve PDF bytes from local generated-documents / uploads or remote downloadUrl
-          let pdfBuffer: Buffer | null = null;
-          const candidateNames = [matched.storedFileName, matched.fileName].filter(
-            (n): n is string => Boolean(n && n.trim()),
-          );
-          for (const candidate of candidateNames) {
-            const safeBase = path.basename(candidate);
-            const localPaths = [
-              path.resolve(process.cwd(), 'generated-documents', safeBase),
-              path.resolve(process.cwd(), 'uploads/supporting-documents', safeBase),
-            ];
-            for (const p of localPaths) {
-              const buf = await fs.readFile(p).catch(() => null);
-              if (buf && buf.byteLength > 0) {
-                pdfBuffer = buf;
-                break;
-              }
-            }
-            if (pdfBuffer) break;
-          }
-
-          if (!pdfBuffer && matched.downloadUrl && /^https?:\/\//i.test(matched.downloadUrl)) {
-            try {
-              const res = await fetch(matched.downloadUrl);
-              if (res.ok) {
-                const ab = await res.arrayBuffer();
-                if (ab.byteLength > 0) {
-                  pdfBuffer = Buffer.from(ab);
-                }
-              }
-            } catch (err) {
-              logger.warn({ err, url: matched.downloadUrl }, 'Failed to fetch remote document URL for Vapi send');
-            }
-          }
-
+          const pdfBuffer = await this.resolveVaultDocumentBuffer(matched);
           const displayFileName = formatWhatsAppFileName(matched.fileName, matched.title);
           if (!pdfBuffer || pdfBuffer.byteLength === 0) {
             return {
@@ -809,6 +896,7 @@ export class VapiVoiceService {
           await this.notifyCallerChannels({
             phoneDigits: caller.phoneDigits,
             email: caller.email,
+            deliveryChannel,
             subject: `Your Nexora AI Document — ${matched.title}`,
             whatsappMessage: `📄 *${matched.title}*\n\nHere is your saved ${matched.docType.replace(/_/g, ' ')} from your Nexora AI vault, sent from your phone call.`,
             emailBody: `Hi ${caller.fullName},\n\nAttached is your saved document "${matched.title}" (${displayFileName}) from your Nexora AI vault.\n\n— Nexora AI`,
@@ -817,17 +905,125 @@ export class VapiVoiceService {
             pdfCaption: matched.title,
           });
 
+          const destLabel =
+            deliveryChannel === 'whatsapp'
+              ? 'your WhatsApp'
+              : deliveryChannel === 'email'
+                ? `your email (${caller.email})`
+                : `your WhatsApp${caller.email ? ` and email (${caller.email})` : ''}`;
+
           return {
             toolCallId,
             result: JSON.stringify({
               ok: true,
               sent: true,
+              deliveryChannel,
               docType: matched.docType,
               title: matched.title,
               fileName: displayFileName,
-              sentToWhatsApp: /^\d{9,15}$/.test(caller.phoneDigits),
-              sentToEmail: Boolean(caller.email && caller.email.includes('@')),
-              message: `Sent "${matched.title}" (${displayFileName}) to your WhatsApp${caller.email ? ` and email (${caller.email})` : ''}.`,
+              sentToWhatsApp:
+                (deliveryChannel === 'both' || deliveryChannel === 'whatsapp') &&
+                /^\d{9,15}$/.test(caller.phoneDigits),
+              sentToEmail:
+                (deliveryChannel === 'both' || deliveryChannel === 'email') &&
+                Boolean(caller.email && caller.email.includes('@')),
+              message: `Sent "${matched.title}" (${displayFileName}) to ${destLabel}.`,
+            }),
+          };
+        }
+
+        case 'read_user_document': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                message: 'No registered Nexora AI account found in users.',
+              }),
+            };
+          }
+
+          const rawQuery = String(
+            args.documentQuery || args.documentType || args.fileName || args.title || '',
+          ).trim();
+          const rawType = String(args.documentType || '').trim().toUpperCase();
+
+          const docs = await whatsappAccountSyncService
+            .listUserDocuments({
+              userUid: caller.identity.userUid,
+              email: caller.email,
+              customerId: caller.customerId,
+              repository: this.deps.repository,
+            })
+            .catch(() => []);
+
+          const { matched, inferredType } = this.matchVaultDocument(docs, rawQuery, rawType);
+          if (!matched) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                availableDocuments: docs.slice(0, 10).map((d) => ({
+                  docType: d.docType,
+                  title: d.title,
+                  fileName: formatWhatsAppFileName(d.fileName, d.title),
+                })),
+                message: `No matching ${inferredType ? inferredType.replace(/_/g, ' ') : rawQuery || 'document'} found in the vault.`,
+              }),
+            };
+          }
+
+          const buf = await this.resolveVaultDocumentBuffer(matched);
+          const displayFileName = formatWhatsAppFileName(matched.fileName, matched.title);
+          if (!buf || buf.byteLength === 0) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: true,
+                title: matched.title,
+                fileName: displayFileName,
+                message: `Found "${matched.title}", but its file contents could not be loaded.`,
+              }),
+            };
+          }
+
+          let extractedText = '';
+          let pageCount = 1;
+          if (/\.pdf$/i.test(matched.fileName) || buf.subarray(0, 4).toString('ascii') === '%PDF') {
+            try {
+              const parsed = await pdfParse(buf);
+              extractedText = String(parsed?.text || '').replace(/\s+/g, ' ').trim();
+              pageCount = Number(parsed?.numpages || 1);
+            } catch {
+              extractedText = '';
+            }
+          } else {
+            extractedText = buf.toString('utf8').replace(/\s+/g, ' ').trim();
+          }
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              ok: Boolean(extractedText),
+              found: true,
+              docType: matched.docType,
+              title: matched.title,
+              fileName: displayFileName,
+              pageCount,
+              contentPreview: extractedText.slice(0, 6000),
+              truncated: extractedText.length > 6000,
+              message: extractedText
+                ? `Loaded "${matched.title}" (${pageCount} page(s)). Summarize or answer the caller's questions from contentPreview.`
+                : `Found "${matched.title}", but it appears to be a scanned/image-only PDF with no extractable text.`,
             }),
           };
         }

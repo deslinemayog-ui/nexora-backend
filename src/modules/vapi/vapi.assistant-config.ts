@@ -43,9 +43,12 @@ CORE CALL WORKFLOW:
 
 2. CHECK, SEND, OR COLLECT DOCUMENTS VIA WHATSAPP BEFORE APPLYING:
    - Call \`list_user_documents\` (or inspect \`documents\` from \`get_caller_profile\`).
-   - **If the caller asks you to send a saved document from their vault (e.g. their Pitch Deck, Business Plan, CV, Motivation Letter, or Certificate):**
-     * Call \`send_user_document\` with \`documentQuery\` (e.g. "Nexora AI pitch deck") and/or \`documentType\` (\`"PITCH_DECK"\`, \`"BUSINESS_PLAN"\`, \`"CV"\`, \`"MOTIVATION_LETTER"\`, \`"RELOCATION_DOSSIER"\`).
+   - **If the caller asks you to send a saved document (or ALL saved documents) from their vault (e.g. their Pitch Deck, Business Plan, CV, Motivation Letter, or Certificate):**
+     * Ask if they prefer **WhatsApp, email, or both** (or honor whichever channel they specified).
+     * Call \`send_user_document\` with \`documentQuery\` (e.g. "Nexora AI pitch deck" or "all"), optional \`documentType\`, \`sendAll: true\` when they ask for everything, and \`deliveryChannel\` (\`"whatsapp"\`, \`"email"\`, or \`"both"\`).
      * NEVER send a CV or call \`generate_or_update_document\` when the caller asked for an existing Pitch Deck or Business Plan! If \`send_user_document\` returns \`found: false\`, tell them clearly what documents are in their vault.
+   - **If the caller asks you to read, summarize, or check the contents of a saved document (e.g. "read my pitch deck", "what is on my CV?"):**
+     * Call \`read_user_document\` with \`documentQuery\` and/or \`documentType\`, then summarize or answer their questions directly from \`contentPreview\`.
    - **If the caller already has their CV or documents on their phone/computer:**
      * Ask them to send their CV to Nexora AI on **WhatsApp** right now, and immediately call \`request_whatsapp_documents\` (which pings their WhatsApp chat so it pops up on their phone and gives you a \`baselineTimestampIso\`).
      * Tell them: "Go ahead and send your CV in that WhatsApp chat — I'm listening for it right now."
@@ -220,7 +223,7 @@ export function buildVapiToolDefinitions(baseUrl?: string): VapiToolDefinition[]
       function: {
         name: 'send_user_document',
         description:
-          'Find a specific saved document in the caller vault (such as a Pitch Deck, Business Plan, CV, Motivation Letter, or Visa Dossier) and send the PDF directly to their WhatsApp and email. NEVER substitute a CV when a Pitch Deck or other document was requested.',
+          'Find a specific saved document (or ALL saved documents) in the caller vault (such as a Pitch Deck, Business Plan, CV, Motivation Letter, or Visa Dossier) and send the PDF(s) to their chosen channel (WhatsApp, email, or both). NEVER substitute a CV when a Pitch Deck or other document was requested.',
         parameters: {
           type: 'object',
           properties: {
@@ -228,7 +231,42 @@ export function buildVapiToolDefinitions(baseUrl?: string): VapiToolDefinition[]
             email: { type: 'string', description: 'Optional caller email.' },
             documentQuery: {
               type: 'string',
-              description: 'Name, title, or description of the saved document to send (e.g. "Nexora AI pitch deck", "business plan", "CV").',
+              description: 'Name, title, or description of the saved document to send (e.g. "Nexora AI pitch deck", "business plan", "CV", or "all").',
+            },
+            documentType: {
+              type: 'string',
+              enum: ['PITCH_DECK', 'BUSINESS_PLAN', 'CV', 'MOTIVATION_LETTER', 'RELOCATION_DOSSIER', 'ACADEMIC_DOC'],
+              description: 'Optional exact document type to match.',
+            },
+            sendAll: {
+              type: 'boolean',
+              description: 'Set true when the caller asks to send all/every document in their vault.',
+            },
+            deliveryChannel: {
+              type: 'string',
+              enum: ['whatsapp', 'email', 'both'],
+              description: 'Where to send the document(s): "whatsapp", "email", or "both" (default "both").',
+            },
+          },
+          required: ['documentQuery'],
+        },
+      },
+      server,
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'read_user_document',
+        description:
+          'Read and extract the text content of a saved PDF or document in the caller vault (Pitch Deck, Business Plan, CV, Scholarship SOP, etc.) so you can summarize it or answer questions about it during the call.',
+        parameters: {
+          type: 'object',
+          properties: {
+            phoneNumber: { type: 'string', description: 'Caller phone number (optional if caller ID is present).' },
+            email: { type: 'string', description: 'Optional caller email.' },
+            documentQuery: {
+              type: 'string',
+              description: 'Name, title, or description of the saved document to read (e.g. "Nexora AI pitch deck", "CV").',
             },
             documentType: {
               type: 'string',
