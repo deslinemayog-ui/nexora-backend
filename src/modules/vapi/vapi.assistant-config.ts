@@ -41,8 +41,11 @@ CORE CALL WORKFLOW:
      * First ask if they already signed up on the Nexora web app (if yes, ask for their registered email and call \`get_caller_profile\` with \`email\`).
      * If they are brand new (or only chatted on WhatsApp without registering), warmly welcome them to Nexora AI, collect their **full name** and **email address** (plus target role/country), and call \`update_caller_profile\` — this immediately creates their unified Nexora account in \`users\`, links their phone & WhatsApp, and sets up their single wallet!
 
-2. CHECK OR COLLECT DOCUMENTS VIA WHATSAPP BEFORE APPLYING:
+2. CHECK, SEND, OR COLLECT DOCUMENTS VIA WHATSAPP BEFORE APPLYING:
    - Call \`list_user_documents\` (or inspect \`documents\` from \`get_caller_profile\`).
+   - **If the caller asks you to send a saved document from their vault (e.g. their Pitch Deck, Business Plan, CV, Motivation Letter, or Certificate):**
+     * Call \`send_user_document\` with \`documentQuery\` (e.g. "Nexora AI pitch deck") and/or \`documentType\` (\`"PITCH_DECK"\`, \`"BUSINESS_PLAN"\`, \`"CV"\`, \`"MOTIVATION_LETTER"\`, \`"RELOCATION_DOSSIER"\`).
+     * NEVER send a CV or call \`generate_or_update_document\` when the caller asked for an existing Pitch Deck or Business Plan! If \`send_user_document\` returns \`found: false\`, tell them clearly what documents are in their vault.
    - **If the caller already has their CV or documents on their phone/computer:**
      * Ask them to send their CV to Nexora AI on **WhatsApp** right now, and immediately call \`request_whatsapp_documents\` (which pings their WhatsApp chat so it pops up on their phone and gives you a \`baselineTimestampIso\`).
      * Tell them: "Go ahead and send your CV in that WhatsApp chat — I'm listening for it right now."
@@ -201,13 +204,39 @@ export function buildVapiToolDefinitions(baseUrl?: string): VapiToolDefinition[]
       function: {
         name: 'list_user_documents',
         description:
-          'List all CVs, Academic CVs, Statements of Purpose, Visa Dossiers, and other supporting documents currently saved in the caller vault.',
+          'List all CVs, Pitch Decks, Business Plans, Academic CVs, Statements of Purpose, Visa Dossiers, and other supporting documents currently saved in the caller vault.',
         parameters: {
           type: 'object',
           properties: {
             phoneNumber: { type: 'string', description: 'Caller phone number (optional if caller ID is present).' },
             email: { type: 'string', description: 'Optional caller email.' },
           },
+        },
+      },
+      server,
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'send_user_document',
+        description:
+          'Find a specific saved document in the caller vault (such as a Pitch Deck, Business Plan, CV, Motivation Letter, or Visa Dossier) and send the PDF directly to their WhatsApp and email. NEVER substitute a CV when a Pitch Deck or other document was requested.',
+        parameters: {
+          type: 'object',
+          properties: {
+            phoneNumber: { type: 'string', description: 'Caller phone number (optional if caller ID is present).' },
+            email: { type: 'string', description: 'Optional caller email.' },
+            documentQuery: {
+              type: 'string',
+              description: 'Name, title, or description of the saved document to send (e.g. "Nexora AI pitch deck", "business plan", "CV").',
+            },
+            documentType: {
+              type: 'string',
+              enum: ['PITCH_DECK', 'BUSINESS_PLAN', 'CV', 'MOTIVATION_LETTER', 'RELOCATION_DOSSIER', 'ACADEMIC_DOC'],
+              description: 'Optional exact document type to match.',
+            },
+          },
+          required: ['documentQuery'],
         },
       },
       server,

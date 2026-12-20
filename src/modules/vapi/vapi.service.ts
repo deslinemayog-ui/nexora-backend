@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs/promises';
+import path from 'path';
 import { AgentType } from '../../database/types';
 import type { NexoraRepository } from '../../database/repository';
 import type { CustomerService } from '../../core/customer/customer.service';
@@ -268,26 +269,31 @@ export class VapiVoiceService {
     whatsappMessage: string;
     emailBody: string;
     pdfPath?: string;
+    pdfBuffer?: Buffer;
     pdfFileName?: string;
     pdfCaption?: string;
   }): Promise<void> {
     if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
+
+    const resolvedPdfBuffer =
+      params.pdfBuffer && params.pdfBuffer.byteLength > 0
+        ? params.pdfBuffer
+        : params.pdfPath
+          ? await fs.readFile(params.pdfPath).catch(() => null)
+          : null;
 
     // 1. WhatsApp notification if real digits & WhatsApp gateway connected
     if (/^\d{9,15}$/.test(params.phoneDigits)) {
       const jid = `${params.phoneDigits}@s.whatsapp.net`;
       try {
         await this.deps.whatsappService.sendText(jid, params.whatsappMessage);
-        if (params.pdfPath && params.pdfFileName) {
-          const buf = await fs.readFile(params.pdfPath).catch(() => null);
-          if (buf && buf.byteLength > 0) {
-            await this.deps.whatsappService.sendMedia(jid, {
-              buffer: buf,
-              mimeType: 'application/pdf',
-              fileName: formatWhatsAppFileName(params.pdfFileName),
-              caption: params.pdfCaption || params.pdfFileName,
-            });
-          }
+        if (resolvedPdfBuffer && resolvedPdfBuffer.byteLength > 0 && params.pdfFileName) {
+          await this.deps.whatsappService.sendMedia(jid, {
+            buffer: resolvedPdfBuffer,
+            mimeType: 'application/pdf',
+            fileName: formatWhatsAppFileName(params.pdfFileName),
+            caption: params.pdfCaption || params.pdfFileName,
+          });
         }
       } catch (err) {
         logger.warn({ err, phoneDigits: params.phoneDigits }, 'Vapi WhatsApp follow-up notification failed');
@@ -298,17 +304,14 @@ export class VapiVoiceService {
     if (params.email && params.email.includes('@')) {
       try {
         let attachments: Array<{ filename: string; content: Buffer; contentType: string }> | undefined;
-        if (params.pdfPath && params.pdfFileName) {
-          const buf = await fs.readFile(params.pdfPath).catch(() => null);
-          if (buf && buf.byteLength > 0) {
-            attachments = [
-              {
-                filename: formatWhatsAppFileName(params.pdfFileName),
-                content: buf,
-                contentType: 'application/pdf',
-              },
-            ];
-          }
+        if (resolvedPdfBuffer && resolvedPdfBuffer.byteLength > 0 && params.pdfFileName) {
+          attachments = [
+            {
+              filename: formatWhatsAppFileName(params.pdfFileName),
+              content: resolvedPdfBuffer,
+              contentType: 'application/pdf',
+            },
+          ];
         }
         const escapedHtml = params.emailBody
           .replace(/&/g, '&amp;')
@@ -649,17 +652,182 @@ export class VapiVoiceService {
             result: JSON.stringify({
               count: docs.length,
               hasCv: docs.some((d) => d.docType === 'CV'),
+              hasPitchDeck: docs.some((d) => d.docType === 'PITCH_DECK'),
+              hasBusinessPlan: docs.some((d) => d.docType === 'BUSINESS_PLAN'),
               hasScholarshipDoc: docs.some(
                 (d) => d.docType === 'MOTIVATION_LETTER' || d.docType === 'ACADEMIC_DOC',
               ),
               hasRelocationDossier: docs.some((d) => d.docType === 'RELOCATION_DOSSIER'),
-              documents: docs.slice(0, 10).map((d) => ({
+              documents: docs.slice(0, 20).map((d) => ({
+                id: d.id,
                 docType: d.docType,
                 agentType: d.agentType,
                 title: d.title,
                 fileName: formatWhatsAppFileName(d.fileName, d.title),
                 createdAt: d.createdAt,
               })),
+            }),
+          };
+        }
+
+        case 'send_user_document': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                message: 'No registered Nexora AI account found in users. Register or link the caller account first.',
+              }),
+            };
+          }
+
+          const rawQuery = String(
+            args.documentQuery || args.documentType || args.fileName || args.title || '',
+          ).trim();
+          const rawType = String(args.documentType || '').trim().toUpperCase();
+
+          const docs = await whatsappAccountSyncService
+            .listUserDocuments({
+              userUid: caller.identity.userUid,
+              email: caller.email,
+              customerId: caller.customerId,
+              repository: this.deps.repository,
+            })
+            .catch(() => []);
+
+          const inferredType =
+            rawType ||
+            (/pitch\s*deck|slide\s*deck|\bdeck\b/i.test(rawQuery)
+              ? 'PITCH_DECK'
+              : /business\s*plan/i.test(rawQuery)
+                ? 'BUSINESS_PLAN'
+                : /motivation|sop|statement\s*of\s*purpose|scholarship/i.test(rawQuery)
+                  ? 'MOTIVATION_LETTER'
+                  : /relocat|visa\s*dossier/i.test(rawQuery)
+                    ? 'RELOCATION_DOSSIER'
+                    : /\bcv\b|resume|curriculum\s*vitae/i.test(rawQuery)
+                      ? 'CV'
+                      : '');
+
+          const queryTokens = rawQuery
+            .toLowerCase()
+            .split(/[^a-z0-9]+/)
+            .filter((t) => t.length >= 2);
+
+          let matched = docs.find((d) => {
+            if (inferredType && d.docType !== inferredType) return false;
+            if (queryTokens.length === 0) return Boolean(inferredType);
+            const hay = `${d.title} ${d.fileName} ${d.docType}`.toLowerCase();
+            return queryTokens.every((t) => hay.includes(t));
+          });
+
+          if (!matched && inferredType) {
+            matched = docs.find((d) => d.docType === inferredType);
+          }
+
+          if (!matched && queryTokens.length > 0 && !inferredType) {
+            matched = docs.find((d) => {
+              const hay = `${d.title} ${d.fileName}`.toLowerCase();
+              return queryTokens.some((t) => hay.includes(t));
+            });
+          }
+
+          if (!matched) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requested: rawQuery || inferredType || 'document',
+                availableDocuments: docs.slice(0, 10).map((d) => ({
+                  docType: d.docType,
+                  title: d.title,
+                  fileName: formatWhatsAppFileName(d.fileName, d.title),
+                })),
+                message: `No matching ${inferredType ? inferredType.replace(/_/g, ' ') : rawQuery || 'document'} was found in the caller vault. Do NOT send a different document type like a CV instead.`,
+              }),
+            };
+          }
+
+          // Resolve PDF bytes from local generated-documents / uploads or remote downloadUrl
+          let pdfBuffer: Buffer | null = null;
+          const candidateNames = [matched.storedFileName, matched.fileName].filter(
+            (n): n is string => Boolean(n && n.trim()),
+          );
+          for (const candidate of candidateNames) {
+            const safeBase = path.basename(candidate);
+            const localPaths = [
+              path.resolve(process.cwd(), 'generated-documents', safeBase),
+              path.resolve(process.cwd(), 'uploads/supporting-documents', safeBase),
+            ];
+            for (const p of localPaths) {
+              const buf = await fs.readFile(p).catch(() => null);
+              if (buf && buf.byteLength > 0) {
+                pdfBuffer = buf;
+                break;
+              }
+            }
+            if (pdfBuffer) break;
+          }
+
+          if (!pdfBuffer && matched.downloadUrl && /^https?:\/\//i.test(matched.downloadUrl)) {
+            try {
+              const res = await fetch(matched.downloadUrl);
+              if (res.ok) {
+                const ab = await res.arrayBuffer();
+                if (ab.byteLength > 0) {
+                  pdfBuffer = Buffer.from(ab);
+                }
+              }
+            } catch (err) {
+              logger.warn({ err, url: matched.downloadUrl }, 'Failed to fetch remote document URL for Vapi send');
+            }
+          }
+
+          const displayFileName = formatWhatsAppFileName(matched.fileName, matched.title);
+          if (!pdfBuffer || pdfBuffer.byteLength === 0) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: true,
+                title: matched.title,
+                fileName: displayFileName,
+                downloadUrl: matched.downloadUrl || null,
+                message: `Found "${matched.title}" (${displayFileName}) in the vault, but the PDF file could not be loaded for attachment.`,
+              }),
+            };
+          }
+
+          await this.notifyCallerChannels({
+            phoneDigits: caller.phoneDigits,
+            email: caller.email,
+            subject: `Your Nexora AI Document — ${matched.title}`,
+            whatsappMessage: `📄 *${matched.title}*\n\nHere is your saved ${matched.docType.replace(/_/g, ' ')} from your Nexora AI vault, sent from your phone call.`,
+            emailBody: `Hi ${caller.fullName},\n\nAttached is your saved document "${matched.title}" (${displayFileName}) from your Nexora AI vault.\n\n— Nexora AI`,
+            pdfBuffer,
+            pdfFileName: displayFileName,
+            pdfCaption: matched.title,
+          });
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              ok: true,
+              sent: true,
+              docType: matched.docType,
+              title: matched.title,
+              fileName: displayFileName,
+              sentToWhatsApp: /^\d{9,15}$/.test(caller.phoneDigits),
+              sentToEmail: Boolean(caller.email && caller.email.includes('@')),
+              message: `Sent "${matched.title}" (${displayFileName}) to your WhatsApp${caller.email ? ` and email (${caller.email})` : ''}.`,
             }),
           };
         }
