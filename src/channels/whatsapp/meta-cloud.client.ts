@@ -216,6 +216,18 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
   private readonly incomingHandlers: IncomingMessageHandler[] = [];
   private readonly deliveryHandlers: DeliveryUpdateHandler[] = [];
   private readonly connectionHandlers: ConnectionUpdateHandler[] = [];
+  private readonly callHandlers: Array<
+    (evt: {
+      callId: string;
+      fromDigits: string;
+      toDigits?: string;
+      phoneNumberId: string;
+      event: string;
+      direction?: string;
+      sdp?: string;
+      sdpType?: string;
+    }) => void | Promise<void>
+  > = [];
 
   private state: ConnectionStateSnapshot = {
     status: 'DISCONNECTED',
@@ -231,6 +243,21 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
     this.apiVersion = (options.apiVersion ?? process.env.META_WHATSAPP_API_VERSION ?? env.META_WHATSAPP_API_VERSION ?? 'v21.0').trim();
     this.businessNumber = (options.businessNumber ?? process.env.WHATSAPP_BUSINESS_NUMBER ?? env.WHATSAPP_BUSINESS_NUMBER ?? '').trim();
     this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  public onCallEvent(
+    handler: (evt: {
+      callId: string;
+      fromDigits: string;
+      toDigits?: string;
+      phoneNumberId: string;
+      event: string;
+      direction?: string;
+      sdp?: string;
+      sdpType?: string;
+    }) => void | Promise<void>,
+  ): void {
+    this.callHandlers.push(handler);
   }
 
   private get graphBase(): string {
@@ -721,6 +748,32 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
             };
             for (const h of this.deliveryHandlers) {
               await h(update);
+            }
+          }
+        }
+
+        // 1.5. WhatsApp Business Calling API Events (WebRTC SDP offer / terminate)
+        const calls = Array.isArray(value.calls) ? value.calls : [];
+        if (calls.length > 0 && this.callHandlers.length > 0) {
+          const callPhoneNumberId = String(value.metadata?.phone_number_id || this.phoneNumberId || '').trim();
+          for (const c of calls) {
+            const callId = String(c?.id || '').trim();
+            const fromDigits = String(c?.from || '').replace(/\D/g, '');
+            const eventName = String(c?.event || '').trim().toLowerCase();
+            if (!callId || !eventName) continue;
+            processedMessages += 1;
+            const callEvt = {
+              callId,
+              fromDigits,
+              toDigits: c?.to ? String(c.to).replace(/\D/g, '') : undefined,
+              phoneNumberId: callPhoneNumberId,
+              event: eventName,
+              direction: c?.direction ? String(c.direction) : undefined,
+              sdp: c?.session?.sdp ? String(c.session.sdp) : undefined,
+              sdpType: c?.session?.sdp_type ? String(c.session.sdp_type) : undefined,
+            };
+            for (const h of this.callHandlers) {
+              await h(callEvt);
             }
           }
         }

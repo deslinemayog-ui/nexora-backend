@@ -70,6 +70,21 @@ export class WhatsAppService {
     return this.metaWebhookHelper.ingestWebhookPayload(payload);
   }
 
+  public onMetaCallEvent(
+    handler: (evt: {
+      callId: string;
+      fromDigits: string;
+      toDigits?: string;
+      phoneNumberId: string;
+      event: string;
+      direction?: string;
+      sdp?: string;
+      sdpType?: string;
+    }) => void | Promise<void>,
+  ): void {
+    this.metaWebhookHelper.onCallEvent(handler);
+  }
+
   public getProviderName(): string {
     return this.provider.providerName;
   }

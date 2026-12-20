@@ -8,6 +8,7 @@ import { env } from './config/env';
 import { ConversationService } from './core/conversation/conversation.service';
 import { CustomerService } from './core/customer/customer.service';
 import { OrchestratorService } from './core/orchestrator/orchestrator.service';
+import { whatsappVapiCallBridge } from './modules/vapi/whatsapp-calling.bridge';
 import { NexoraRepository } from './database/repository';
 import { DocumentService } from './documents/document.service';
 import { MemoryService } from './memory/memory.service';
@@ -71,6 +72,9 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
   );
 
   orchestratorService.bindToWhatsAppGateway();
+  whatsappService.onMetaCallEvent(async (evt) => {
+    await whatsappVapiCallBridge.handleMetaCallEvent(evt);
+  });
 
   const apiServer = await buildApiServer({
     repository,

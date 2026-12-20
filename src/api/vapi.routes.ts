@@ -10,6 +10,7 @@ import {
   syncNexoraVapiAssistant,
 } from '../modules/vapi/vapi.assistant-config';
 import { VapiVoiceService, type VapiServiceDependencies } from '../modules/vapi/vapi.service';
+import { whatsappVapiCallBridge } from '../modules/vapi/whatsapp-calling.bridge';
 import { vapiStore } from '../modules/vapi/vapi.store';
 import type { VapiWebhookRequest } from '../modules/vapi/vapi.types';
 
@@ -39,6 +40,7 @@ export function registerVapiRoutes(
     service: 'nexora-vapi-voice-agent',
     assistantConfigured: Boolean(process.env.VAPI_ASSISTANT_ID || env.VAPI_ASSISTANT_ID),
     vapiApiConfigured: Boolean(process.env.VAPI_API_KEY || env.VAPI_API_KEY),
+    whatsappCallingBridge: whatsappVapiCallBridge.getStatus(),
     timestamp: new Date().toISOString(),
   });
 
