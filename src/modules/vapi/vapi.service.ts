@@ -285,7 +285,7 @@ export class VapiVoiceService {
           }
         }
       } catch (err) {
-        logger.debug({ err, phoneDigits: params.phoneDigits }, 'Vapi WhatsApp follow-up notification skipped');
+        logger.warn({ err, phoneDigits: params.phoneDigits }, 'Vapi WhatsApp follow-up notification failed');
       }
     }
 
@@ -1128,6 +1128,22 @@ export class VapiVoiceService {
           if (call?.id) {
             vapiStore.upsertCall(call.id, { jobIds: [jobId] });
           }
+
+          // Send immediate WhatsApp + Email confirmation so caller gets instant receipt while autonomous run executes
+          void this.notifyCallerChannels({
+            phoneDigits: caller.phoneDigits,
+            email: caller.email,
+            subject: `Nexora AI Voice Call — Applications Started (${jobId})`,
+            whatsappMessage: [
+              `🚀 *Nexora AI — Applications Started*`,
+              `Ref: \`${jobId}\` · ${agencyFriendlyLabel(agency)}`,
+              `Target: *${targetRoleOrField}* (${targetCountry})`,
+              `Requested: *${maxSubmissions} submission${maxSubmissions === 1 ? '' : 's'}* (Est. $${(totalRequiredCents / 100).toFixed(2)})`,
+              '',
+              `Our autonomous AI workforce is matching verified targets and submitting now. You will receive your full itemized receipts here and by email as soon as the batch completes.`,
+            ].join('\n'),
+            emailBody: `Hi ${caller.fullName},\n\nYour Nexora AI phone call request has started!\n\nReference: ${jobId}\nAgency: ${agencyFriendlyLabel(agency)}\nTarget: ${targetRoleOrField} (${targetCountry})\nRequested Submissions: ${maxSubmissions} (Est. $${(totalRequiredCents / 100).toFixed(2)})\n\nOur autonomous AI workforce is matching verified targets and submitting on your behalf now. Your full itemized receipts will follow automatically once the batch completes, and any bounced emails are refunded to your credit wallet.\n\n— Nexora AI\n${getPublicWebBaseUrl()}/workspace`,
+          });
 
           void this.runApplicationJobAsync({
             job,

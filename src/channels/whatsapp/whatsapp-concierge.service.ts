@@ -374,11 +374,12 @@ export class WhatsAppConciergeService {
       introLine,
       waBorderedRows([
         ['🔗 Website', webBase],
+        ['📞 Phone Call', '+27 (87) 723 9507'],
         ['👤 Account', accountSummary],
         ['💰 Wallet', `\`$${wallet.balanceDollars}\``],
         ['📁 Workspace', `\`${overview.documents.length} docs\`  ·  \`${overview.tasks.length} tasks\``],
       ]),
-      `✅ *How to start:*\n📄 Send your CV (PDF or photo)\n🎙️ Send a voice note with your goal\n📋 Or tap *Open Nexora Menu* below`,
+      `✅ *How to start:*\n📄 Send your CV (PDF or photo)\n🎙️ Send a voice note with your goal\n📞 Or call *+27 (87) 723 9507* to speak live with our AI Voice Specialist\n📋 Or tap *Open Nexora Menu* below`,
     ]);
 
     return {
