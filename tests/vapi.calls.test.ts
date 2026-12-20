@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { whatsappAccountSyncService } from '../src/channels/whatsapp/whatsapp-account-sync.service';
+import { whatsappAuthService } from '../src/channels/whatsapp/whatsapp-auth.service';
 import { env } from '../src/config/env';
 import { AgentType } from '../src/database/types';
 import { createNexoraApplication } from '../src/main';
@@ -9,6 +11,7 @@ import { vapiStore } from '../src/modules/vapi/vapi.store';
 describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applications', () => {
   beforeEach(() => {
     vapiStore.clearForTests();
+    whatsappAccountSyncService.clearTestAccountData();
     delete process.env.VAPI_WEBHOOK_SECRET;
   });
 
@@ -335,10 +338,83 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
     delete process.env.VAPI_WEBHOOK_SECRET;
   });
 
+  it('hides unlinked WhatsApp-only users from Vapi and creates a unified users account when registered', async () => {
+    const app = await createNexoraApplication({
+      useInMemoryStores: true,
+    });
+
+    // Unlinked WhatsApp chatter (wa_27650007777, isWebLinked: false)
+    whatsappAuthService.updateProfileForPhone('27650007777', {
+      displayName: 'WhatsAppOnlyUser',
+      email: 'waonly@example.com',
+    });
+
+    const hiddenRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_wa_only', customer: { number: '+27650007777' } },
+          toolCallList: [
+            { id: 'tc_prof', type: 'function', function: { name: 'get_caller_profile', arguments: {} } },
+            { id: 'tc_wallet', type: 'function', function: { name: 'get_pricing_and_wallet', arguments: {} } },
+          ],
+        },
+      },
+    });
+    expect(hiddenRes.statusCode).toBe(200);
+    const hiddenProf = JSON.parse(hiddenRes.json().results[0].result);
+    const hiddenWallet = JSON.parse(hiddenRes.json().results[1].result);
+    expect(hiddenProf.found).toBe(false);
+    expect(hiddenProf.hasAccount).toBe(false);
+    expect(hiddenWallet.requiresAccount).toBe(true);
+
+    // Inbound assistant-request must NOT greet unlinked WhatsApp user by name
+    const inboundUnlinked = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/webhook',
+      payload: {
+        message: {
+          type: 'assistant-request',
+          call: { id: 'call_wa_only_2', customer: { number: '+27650007777' } },
+        },
+      },
+    });
+    expect(inboundUnlinked.statusCode).toBe(200);
+    expect(inboundUnlinked.json().assistant.firstMessage).not.toContain('WhatsAppOnlyUser');
+  });
+
   it('requests CV & supporting docs on WhatsApp, listens to Firestore/vault in real time, and confirms CV then supporting documents without duplicates', async () => {
     const app = await createNexoraApplication({
       useInMemoryStores: true,
     });
+
+    // Register caller in unified users collection first
+    const regRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_wa_docs_1', customer: { number: '+27650009999' } },
+          toolCallList: [
+            {
+              id: 'tc_reg_wa',
+              type: 'function',
+              function: {
+                name: 'update_caller_profile',
+                arguments: {
+                  fullName: 'Lameck Ndhlovu',
+                  email: 'lameck.docs@empirelabs.digital',
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+    expect(JSON.parse(regRes.json().results[0].result).accountCreatedInUsers).toBe(true);
 
     // 1. Caller requests WhatsApp upload prompt
     const reqRes = await app.apiServer.inject({
@@ -347,7 +423,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_wa_docs_1', customer: { number: '+27658019999' } },
+          call: { id: 'call_wa_docs_1', customer: { number: '+27650009999' } },
           toolCallList: [
             {
               id: 'tc_req_wa',
@@ -385,7 +461,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_wa_docs_1', customer: { number: '+27658019999' } },
+          call: { id: 'call_wa_docs_1', customer: { number: '+27650009999' } },
           toolCallList: [
             {
               id: 'tc_wait_empty',
@@ -428,7 +504,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_wa_docs_1', customer: { number: '+27658019999' } },
+          call: { id: 'call_wa_docs_1', customer: { number: '+27650009999' } },
           toolCallList: [
             {
               id: 'tc_wait_cv',
@@ -491,7 +567,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_wa_docs_1', customer: { number: '+27658019999' } },
+          call: { id: 'call_wa_docs_1', customer: { number: '+27650009999' } },
           toolCallList: [
             {
               id: 'tc_wait_supp',

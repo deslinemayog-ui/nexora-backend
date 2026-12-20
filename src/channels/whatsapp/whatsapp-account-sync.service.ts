@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import type { NexoraRepository } from '../../database/repository';
@@ -6,7 +7,7 @@ import { hireAgentService } from '../../modules/hire-agent/hire-agent.service';
 import { downloadFromFirebaseStorage } from '../../tools/firebase-storage.service';
 import { pitchRoomService } from '../../tools/pitch-room.service';
 import { logger } from '../../utils/logger';
-import type { ResolvedWhatsAppIdentity } from './whatsapp-auth.service';
+import { whatsappAuthService, type ResolvedWhatsAppIdentity } from './whatsapp-auth.service';
 
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'nexora-d7346';
 const FIREBASE_API_KEY = process.env.FIREBASE_API_KEY || 'AIzaSyBjRi92-GpP71HcBUUXknw3vPhX3lSh7dk';
@@ -267,14 +268,14 @@ export class WhatsAppAccountSyncService {
         userUid,
         displayName: data.displayName || data.fullName || undefined,
         email: data.email || undefined,
-        phone: data.phone || undefined,
+        phone: data.phone || data.phoneE164 || data.whatsappPhone || undefined,
         location: data.location || visaP.targetLocation || undefined,
         targetRole: jobP.targetRole || data.targetRole || undefined,
         cvFileName: jobP.cvFileName || data.cvFileName || undefined,
         cvFileSize: typeof jobP.cvFileSize === 'number' ? jobP.cvFileSize : undefined,
         portfolioUrl: jobP.portfolioUrl || undefined,
         notes: jobP.notes || undefined,
-        nationality: visaP.nationality || undefined,
+        nationality: visaP.nationality || data.nationality || undefined,
         relocationPurpose: visaP.relocationPurpose || undefined,
         studyLevel: eduP.studyLevel || undefined,
         fieldOfStudy: eduP.fieldOfStudy || undefined,
@@ -290,6 +291,207 @@ export class WhatsAppAccountSyncService {
       logger.debug({ err, userUid }, 'Could not load Firestore user profile for WhatsApp sync');
       return null;
     }
+  }
+
+  /**
+   * Finds a REGISTERED account in Firestore `users` (never unlinked `wa_*` chatters in `nexora_whatsapp_links`).
+   * Matches by:
+   * 1) `nexora_whatsapp_links` ONLY where `isWebLinked === true` and `userUid` does not start with `wa_`
+   * 2) Firestore `users` by `phoneDigits`, `whatsappPhone`, `phoneE164`, `phone`, or `email`
+   */
+  public async findRegisteredUserByPhoneOrEmail(params: {
+    phoneDigits?: string;
+    phoneE164?: string;
+    email?: string;
+  }): Promise<SyncedUserProfile | null> {
+    const cleanDigits = String(params.phoneDigits || '').replace(/\D/g, '');
+    const cleanE164 = params.phoneE164 || (cleanDigits ? `+${cleanDigits}` : '');
+    const cleanEmail = String(params.email || '').trim().toLowerCase();
+
+    // 1. Check test seed store first (for Vitest integration tests)
+    for (const [uid, prof] of this.testFirestoreProfiles.entries()) {
+      if (uid.startsWith('wa_')) continue;
+      const profDigits = String(prof.phone || '').replace(/\D/g, '');
+      const profEmail = String(prof.email || '').trim().toLowerCase();
+      if ((cleanDigits && profDigits === cleanDigits) || (cleanEmail && profEmail === cleanEmail)) {
+        return { ...prof, userUid: uid };
+      }
+    }
+
+    // 2. Check ONLY explicitly web-linked records in `nexora_whatsapp_links` (never unlinked `wa_*`)
+    await platformStore.ensureFresh(10_000).catch(() => undefined);
+    const links = platformStore.getState().whatsappLinks;
+    const linkedMatch = links.find(
+      (l) =>
+        l.isWebLinked === true &&
+        Boolean(l.userUid) &&
+        !l.userUid.startsWith('wa_') &&
+        ((cleanDigits && (l.phoneDigits === cleanDigits || l.id === cleanDigits)) ||
+          (cleanEmail && (l.email || '').trim().toLowerCase() === cleanEmail)),
+    );
+    if (linkedMatch) {
+      const profile = await this.fetchUserProfile(linkedMatch.userUid);
+      if (profile) return profile;
+      return {
+        userUid: linkedMatch.userUid,
+        displayName: linkedMatch.displayName,
+        email: linkedMatch.email,
+        phone: linkedMatch.phoneE164 || cleanE164 || undefined,
+      };
+    }
+
+    if (this.isTestEnv()) return null;
+
+    // 3. Query Firestore `users` directly by phone variants or email
+    const queries: Array<[string, string]> = [];
+    if (cleanDigits) {
+      queries.push(['phoneDigits', cleanDigits]);
+      queries.push(['whatsappPhone', cleanDigits]);
+      queries.push(['phone', cleanDigits]);
+    }
+    if (cleanE164) {
+      queries.push(['phoneE164', cleanE164]);
+      queries.push(['phone', cleanE164]);
+      queries.push(['whatsappPhone', cleanE164]);
+    }
+    if (cleanEmail && cleanEmail.includes('@')) {
+      queries.push(['email', cleanEmail]);
+    }
+
+    for (const [field, val] of queries) {
+      const rows = await this.runFirestoreEqualsQuery('users', field, val, 3);
+      const hit = rows.find((r) => r.id && !String(r.id).startsWith('wa_'));
+      if (hit) {
+        const uid = String(hit.id);
+        const profile = (await this.fetchUserProfile(uid)) || {
+          userUid: uid,
+          displayName: hit.displayName || hit.fullName || undefined,
+          email: hit.email || undefined,
+          phone: hit.phone || hit.phoneE164 || cleanE164 || undefined,
+          creditBalanceCents:
+            typeof hit.creditBalanceCents === 'number' ? hit.creditBalanceCents : undefined,
+        };
+        if (cleanDigits) {
+          whatsappAuthService.bindPhoneToWebAccount({
+            phoneOrJid: cleanDigits,
+            userUid: uid,
+            email: profile.email || cleanEmail || undefined,
+            displayName: profile.displayName,
+          });
+        }
+        return profile;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Creates or updates a unified user record in Firestore `users/{uid}` (single source of truth + 1 wallet),
+   * and binds `nexora_whatsapp_links` (`isWebLinked: true`) when a phone number is present.
+   */
+  public async registerOrUpdateUserInFirestore(params: {
+    userUid?: string;
+    fullName?: string;
+    email?: string;
+    phoneDigits?: string;
+    phoneE164?: string;
+    targetRole?: string;
+    targetCountry?: string;
+    location?: string;
+    nationality?: string;
+    source?: string;
+  }): Promise<SyncedUserProfile> {
+    const cleanDigits = String(params.phoneDigits || '').replace(/\D/g, '');
+    const cleanE164 = params.phoneE164 || (cleanDigits ? `+${cleanDigits}` : '');
+    const cleanEmail = String(params.email || '').trim().toLowerCase();
+    const cleanName = String(params.fullName || '').trim();
+
+    let existing: SyncedUserProfile | null = null;
+    if (params.userUid && !params.userUid.startsWith('wa_')) {
+      existing = await this.fetchUserProfile(params.userUid);
+    }
+    if (!existing) {
+      existing = await this.findRegisteredUserByPhoneOrEmail({
+        phoneDigits: cleanDigits,
+        phoneE164: cleanE164,
+        email: cleanEmail,
+      });
+    }
+
+    const isNew = !existing;
+    const uid =
+      existing?.userUid ||
+      (params.userUid && !params.userUid.startsWith('wa_') ? params.userUid : '') ||
+      (cleanDigits ? `usr_${cleanDigits}` : `usr_${crypto.randomBytes(8).toString('hex')}`);
+
+    const nowIso = new Date().toISOString();
+    const merged: SyncedUserProfile = {
+      ...(existing || {}),
+      userUid: uid,
+      displayName: cleanName || existing?.displayName,
+      email: cleanEmail || existing?.email,
+      phone: cleanE164 || existing?.phone,
+      location: params.location || existing?.location,
+      targetRole: params.targetRole || existing?.targetRole,
+      nationality: params.nationality || existing?.nationality,
+      creditBalanceCents: existing?.creditBalanceCents ?? 0,
+    };
+
+    if (this.isTestEnv()) {
+      this.testFirestoreProfiles.set(uid, merged);
+    } else {
+      const fields: Record<string, any> = {
+        uid: toFirestoreVal(uid),
+        updatedAt: toFirestoreVal(nowIso),
+      };
+      if (isNew) {
+        fields.createdAt = toFirestoreVal(nowIso);
+        fields.creditBalanceCents = toFirestoreVal(0);
+        fields.role = toFirestoreVal('candidate');
+        fields.source = toFirestoreVal(params.source || 'vapi');
+      }
+      if (merged.displayName) {
+        fields.displayName = toFirestoreVal(merged.displayName);
+        fields.fullName = toFirestoreVal(merged.displayName);
+      }
+      if (merged.email) fields.email = toFirestoreVal(merged.email);
+      if (cleanDigits) {
+        fields.phoneDigits = toFirestoreVal(cleanDigits);
+        fields.whatsappPhone = toFirestoreVal(cleanDigits);
+      }
+      if (cleanE164) {
+        fields.phoneE164 = toFirestoreVal(cleanE164);
+        fields.phone = toFirestoreVal(cleanE164);
+      }
+      if (merged.location) fields.location = toFirestoreVal(merged.location);
+      if (merged.targetRole) fields.targetRole = toFirestoreVal(merged.targetRole);
+      if (merged.nationality) fields.nationality = toFirestoreVal(merged.nationality);
+
+      const mask = Object.keys(fields)
+        .map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`)
+        .join('&');
+      const url = `${FIRESTORE_BASE}/users/${encodeURIComponent(uid)}?${mask}&key=${FIREBASE_API_KEY}`;
+      await fetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields }),
+        signal: AbortSignal.timeout(6000),
+      }).catch((err) => {
+        logger.warn({ err, uid }, 'Failed to persist unified user to Firestore users collection');
+      });
+    }
+
+    if (cleanDigits) {
+      whatsappAuthService.bindPhoneToWebAccount({
+        phoneOrJid: cleanDigits,
+        userUid: uid,
+        email: merged.email,
+        displayName: merged.displayName,
+      });
+    }
+
+    return merged;
   }
 
   private async fetchRawFirestoreTasks(userUid: string): Promise<Array<Record<string, any>>> {

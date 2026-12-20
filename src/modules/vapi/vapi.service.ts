@@ -147,83 +147,96 @@ export class VapiVoiceService {
   }
 
   /**
-   * Resolves the unified Nexora identity, customer record, and profile for a phone caller.
+   * Resolves ONLY registered Nexora accounts from `users` (or web-linked `nexora_whatsapp_links`).
+   * Unlinked WhatsApp-only chatters (`wa_*`) are NEVER exposed to Vapi.
    */
   private async resolveCaller(params: {
     phoneNumber?: string;
     email?: string;
     call?: VapiCallMeta;
     fallbackName?: string;
-  }): Promise<{
-    identity: ResolvedWhatsAppIdentity;
-    customerId: string;
-    fullName: string;
-    email?: string;
-    phoneDigits: string;
-    phoneE164: string;
-    phoneLast4: string;
-    profile: Awaited<ReturnType<CustomerService['getProfileForTenant']>>;
-  }> {
+  }): Promise<
+    | {
+        found: true;
+        identity: ResolvedWhatsAppIdentity;
+        customerId: string;
+        fullName: string;
+        email?: string;
+        phoneDigits: string;
+        phoneE164: string;
+        phoneLast4: string;
+        profile: Awaited<ReturnType<CustomerService['getProfileForTenant']>>;
+      }
+    | {
+        found: false;
+        phoneDigits: string;
+        phoneE164: string;
+        phoneLast4: string;
+        email?: string;
+      }
+  > {
     const rawPhone =
       (params.phoneNumber && String(params.phoneNumber).trim()) ||
       (params.call?.customer?.number && String(params.call.customer.number).trim()) ||
       '';
     const rawEmail = (params.email && String(params.email).trim().toLowerCase()) || '';
 
-    let phone = normalizeVapiPhone(rawPhone);
-
-    // If caller only supplied email (e.g. private caller ID or web voice call), check linked accounts
-    if (!phone.digits && rawEmail) {
-      const linkByEmail = platformStore
-        .getState()
-        .whatsappLinks.find((l) => (l.email || '').toLowerCase() === rawEmail);
-      if (linkByEmail?.phoneDigits) {
-        phone = normalizeVapiPhone(linkByEmail.phoneDigits);
-      }
-    }
-
-    const effectivePhoneDigits =
-      phone.digits ||
-      (rawEmail
-        ? `email_${crypto.createHash('sha1').update(rawEmail).digest('hex').slice(0, 10)}`
-        : params.call?.id
-          ? `vapi_${params.call.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}`
-          : `vapi_${crypto.randomBytes(5).toString('hex')}`);
-
-    const displayNameHint =
-      params.fallbackName ||
-      params.call?.customer?.name ||
-      undefined;
-
-    const identity = whatsappAuthService.resolveIdentity(effectivePhoneDigits, displayNameHint);
-    if (rawEmail && !identity.email) {
-      whatsappAuthService.updateProfileForPhone(effectivePhoneDigits, { email: rawEmail });
-      identity.email = rawEmail;
-    }
-
-    const { customer, profile } = await this.deps.customerService.resolveCustomerFromWhatsApp({
-      senderNumberOrJid: phone.digits || effectivePhoneDigits,
-      displayName: identity.displayName || displayNameHint,
+    const phone = normalizeVapiPhone(rawPhone);
+    const registered = await whatsappAccountSyncService.findRegisteredUserByPhoneOrEmail({
+      phoneDigits: phone.digits,
+      phoneE164: phone.e164,
+      email: rawEmail,
     });
 
-    // Bind session userUid so autonomousWorkerService & CV builders share the exact userUid
-    autonomousWorkerService.registerSessionUserUid(customer.id, identity.userUid);
+    if (!registered) {
+      return {
+        found: false,
+        phoneDigits: phone.digits,
+        phoneE164: phone.e164,
+        phoneLast4: phone.last4,
+        email: rawEmail || undefined,
+      };
+    }
+
+    const effectiveDigits =
+      phone.digits || String(registered.phone || '').replace(/\D/g, '') || registered.userUid;
+    const effectiveE164 = phone.e164 || registered.phone || (effectiveDigits ? `+${effectiveDigits}` : '');
+    const displayNameHint =
+      registered.displayName || params.fallbackName || params.call?.customer?.name || undefined;
+
+    const identity: ResolvedWhatsAppIdentity = {
+      phoneDigits: effectiveDigits,
+      phoneE164: effectiveE164,
+      userUid: registered.userUid,
+      isWebLinked: true,
+      email: registered.email || rawEmail || undefined,
+      displayName: displayNameHint,
+    };
+
+    const { customer, profile } = await this.deps.customerService.resolveCustomerFromWhatsApp({
+      senderNumberOrJid: effectiveDigits,
+      displayName: displayNameHint,
+    });
+
+    // Bind session userUid so autonomousWorkerService & CV builders share the exact unified users/{uid}
+    autonomousWorkerService.registerSessionUserUid(customer.id, registered.userUid);
 
     const resolvedName =
+      registered.displayName ||
       (profile.fullName && !/^guest|customer|applicant/i.test(profile.fullName) ? profile.fullName : '') ||
-      identity.displayName ||
       displayNameHint ||
       'Caller';
-    const resolvedEmail = rawEmail || profile.email || identity.email || undefined;
+    const resolvedEmail = registered.email || rawEmail || profile.email || undefined;
 
     return {
+      found: true,
       identity,
       customerId: customer.id,
       fullName: resolvedName,
       email: resolvedEmail,
-      phoneDigits: phone.digits || effectivePhoneDigits,
-      phoneE164: phone.e164 || identity.phoneE164,
-      phoneLast4: phone.last4,
+      phoneDigits: effectiveDigits,
+      phoneE164: effectiveE164,
+      phoneLast4: phone.last4 || effectiveDigits.slice(-4),
       profile,
     };
   }
@@ -339,9 +352,27 @@ export class VapiVoiceService {
             email: typeof args.email === 'string' ? args.email : undefined,
             call,
           });
-          const [wallet, pricing, docs] = await Promise.all([
+          const pricing = await this.getLiveAgencyPricing();
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                found: false,
+                hasAccount: false,
+                phoneLast4: caller.phoneLast4 || null,
+                livePricingPerSubmissionUsd: {
+                  jobs: pricing.JOB_AGENT.usd,
+                  scholarships: pricing.EDUCATION_AGENT.usd,
+                  visas: pricing.VISA_AGENT.usd,
+                  businessGrowth: pricing.BUSINESS_AGENT.usd,
+                },
+                message:
+                  'No registered Nexora AI account found in users for this caller (unlinked WhatsApp-only chats are not connected to Vapi). Ask if they already have a web account (check by email), or collect their full name and email and call update_caller_profile to create their unified account in users.',
+              }),
+            };
+          }
+          const [wallet, docs] = await Promise.all([
             this.deps.repository.getCustomerWallet(caller.customerId, caller.identity.userUid),
-            this.getLiveAgencyPricing(),
             whatsappAccountSyncService
               .listUserDocuments({
                 userUid: caller.identity.userUid,
@@ -399,7 +430,7 @@ export class VapiVoiceService {
         }
 
         case 'update_caller_profile': {
-          const caller = await this.resolveCaller({
+          const existingCaller = await this.resolveCaller({
             phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
             email: typeof args.email === 'string' ? args.email : undefined,
             call,
@@ -427,11 +458,41 @@ export class VapiVoiceService {
           const studyLevel = typeof args.studyLevel === 'string' ? args.studyLevel.trim() : undefined;
           const fieldOfStudy = typeof args.fieldOfStudy === 'string' ? args.fieldOfStudy.trim() : undefined;
 
-          if (fullName || email) {
-            whatsappAuthService.updateProfileForPhone(caller.phoneDigits, {
-              ...(fullName ? { displayName: fullName } : {}),
-              ...(email ? { email } : {}),
-            });
+          if (!existingCaller.found && !fullName && !email) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                updated: false,
+                requiresAccount: true,
+                message: 'Please collect at least the caller full name and email address before creating their account in users.',
+              }),
+            };
+          }
+
+          const unifiedUser = await whatsappAccountSyncService.registerOrUpdateUserInFirestore({
+            userUid: existingCaller.found ? existingCaller.identity.userUid : undefined,
+            fullName: fullName || (existingCaller.found ? existingCaller.fullName : undefined),
+            email: email || existingCaller.email,
+            phoneDigits: existingCaller.phoneDigits,
+            phoneE164: existingCaller.phoneE164,
+            targetRole,
+            targetCountry,
+            location,
+            nationality,
+            source: 'vapi',
+          });
+
+          const caller = await this.resolveCaller({
+            phoneNumber: existingCaller.phoneDigits || (typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined),
+            email: unifiedUser.email || email,
+            call,
+            fallbackName: unifiedUser.displayName || fullName,
+          });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              error: 'Could not persist unified user account.',
+            };
           }
 
           const updatedProfile = await this.deps.customerService.updateProfileFromExtractedData(
@@ -473,12 +534,16 @@ export class VapiVoiceService {
             toolCallId,
             result: JSON.stringify({
               updated: true,
+              accountCreatedInUsers: !existingCaller.found,
+              userUid: caller.identity.userUid,
               fullName: updatedProfile.fullName || fullName || caller.fullName,
               email: updatedProfile.email || email || caller.email || null,
               currentOccupation: updatedProfile.currentOccupation || null,
               targetCountries: updatedProfile.targetCountries || [],
               skillsCount: (updatedProfile.skills || []).length,
-              message: 'Caller profile saved to Nexora AI.',
+              message: !existingCaller.found
+                ? 'Created unified Nexora AI account in users and linked phone/wallet.'
+                : 'Caller profile saved to unified Nexora AI users account.',
             }),
           };
         }
@@ -489,6 +554,17 @@ export class VapiVoiceService {
             email: typeof args.email === 'string' ? args.email : undefined,
             call,
           });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                message: 'No registered Nexora AI account found in users. Ask for their registered email or create their account via update_caller_profile first.',
+              }),
+            };
+          }
           const [wallet, pricing] = await Promise.all([
             this.deps.repository.getCustomerWallet(caller.customerId, caller.identity.userUid),
             this.getLiveAgencyPricing(),
@@ -537,6 +613,19 @@ export class VapiVoiceService {
             email: typeof args.email === 'string' ? args.email : undefined,
             call,
           });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                count: 0,
+                documents: [],
+                message: 'No registered Nexora AI account found in users. Register or link the caller account first.',
+              }),
+            };
+          }
           const docs = await whatsappAccountSyncService
             .listUserDocuments({
               userUid: caller.identity.userUid,
@@ -572,6 +661,17 @@ export class VapiVoiceService {
             email: typeof args.email === 'string' ? args.email : undefined,
             call,
           });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                message: 'No registered Nexora AI account found in users. Register or link the caller account with update_caller_profile before requesting WhatsApp documents.',
+              }),
+            };
+          }
           const requestedList = Array.isArray(args.documentTypes)
             ? args.documentTypes.map((x) => String(x).trim()).filter(Boolean)
             : ['CV', 'Supporting Documents (Certificates, Work Permit, ID or Passport)'];
@@ -634,6 +734,18 @@ export class VapiVoiceService {
             email: typeof args.email === 'string' ? args.email : undefined,
             call,
           });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                received: false,
+                message: 'No registered Nexora AI account found in users.',
+              }),
+            };
+          }
           const sinceRaw = typeof args.sinceIso === 'string' ? args.sinceIso.trim() : '';
           const parsedSince = sinceRaw ? Date.parse(sinceRaw) : Number.NaN;
           const sinceMs = Number.isFinite(parsedSince) ? parsedSince : Date.now() - 120_000;
@@ -790,6 +902,17 @@ export class VapiVoiceService {
             email: typeof args.email === 'string' ? args.email : undefined,
             call,
           });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                message: 'No registered Nexora AI account found in users. Register the caller via update_caller_profile first.',
+              }),
+            };
+          }
           const docType = String(args.documentType || 'CV').trim().toUpperCase();
           const instructions = String(args.instructions || '').trim();
           if (instructions.length < 10) {
@@ -874,6 +997,17 @@ export class VapiVoiceService {
             email: typeof args.email === 'string' ? args.email : undefined,
             call,
           });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                message: 'No registered Nexora AI account found in users. Register or link the caller account first.',
+              }),
+            };
+          }
           const agency = normalizeAgencyType(args.agency);
           const targetRoleOrField = String(
             args.targetRoleOrField || caller.profile.currentOccupation || '',
@@ -1068,6 +1202,16 @@ export class VapiVoiceService {
             email: typeof args.email === 'string' ? args.email : undefined,
             call,
           });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                found: false,
+                requiresAccount: true,
+                recentJobs: [],
+              }),
+            };
+          }
           const jobs = vapiStore.listJobsForCaller({
             phoneDigits: caller.phoneDigits,
             userUid: caller.identity.userUid,
@@ -1104,6 +1248,17 @@ export class VapiVoiceService {
             email: typeof args.email === 'string' ? args.email : undefined,
             call,
           });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                message: 'No registered Nexora AI account found in users. Register or link the caller account first before sending a top-up link.',
+              }),
+            };
+          }
           const packageId = String(args.packageId || 'pack_10').trim();
           const pkg =
             paystackService.getPackages().find((p) => p.id === packageId) ||
@@ -1434,9 +1589,10 @@ export class VapiVoiceService {
       };
     }
 
-    const results = await Promise.all(
-      toolCalls.map((tc) => this.executeToolCall(tc, body?.message?.call)),
-    );
+    const results: VapiToolResult[] = [];
+    for (const tc of toolCalls) {
+      results.push(await this.executeToolCall(tc, body?.message?.call));
+    }
     return { results };
   }
 
@@ -1463,35 +1619,37 @@ export class VapiVoiceService {
       if (callerPhone) {
         try {
           const caller = await this.resolveCaller({ phoneNumber: callerPhone, call });
-          const [wallet, pricing, docs] = await Promise.all([
-            this.deps.repository.getCustomerWallet(caller.customerId, caller.identity.userUid),
-            this.getLiveAgencyPricing(),
-            whatsappAccountSyncService
-              .listUserDocuments({
+          if (caller.found) {
+            const [wallet, pricing, docs] = await Promise.all([
+              this.deps.repository.getCustomerWallet(caller.customerId, caller.identity.userUid),
+              this.getLiveAgencyPricing(),
+              whatsappAccountSyncService
+                .listUserDocuments({
+                  userUid: caller.identity.userUid,
+                  email: caller.email,
+                  customerId: caller.customerId,
+                  repository: this.deps.repository,
+                })
+                .catch(() => []),
+            ]);
+            callerHints = {
+              callerName: caller.fullName !== 'Caller' ? caller.fullName : undefined,
+              walletBalanceUsd: wallet.balanceDollars,
+              hasCv: docs.some((d) => d.docType === 'CV'),
+              jobPriceUsd: pricing.JOB_AGENT.usd,
+              scholarshipPriceUsd: pricing.EDUCATION_AGENT.usd,
+              visaPriceUsd: pricing.VISA_AGENT.usd,
+              businessPriceUsd: pricing.BUSINESS_AGENT.usd,
+            };
+            if (call?.id) {
+              vapiStore.upsertCall(call.id, {
+                callerPhone: caller.phoneE164,
+                phoneDigits: caller.phoneDigits,
                 userUid: caller.identity.userUid,
-                email: caller.email,
-                customerId: caller.customerId,
-                repository: this.deps.repository,
-              })
-              .catch(() => []),
-          ]);
-          callerHints = {
-            callerName: caller.fullName !== 'Caller' ? caller.fullName : undefined,
-            walletBalanceUsd: wallet.balanceDollars,
-            hasCv: docs.some((d) => d.docType === 'CV'),
-            jobPriceUsd: pricing.JOB_AGENT.usd,
-            scholarshipPriceUsd: pricing.EDUCATION_AGENT.usd,
-            visaPriceUsd: pricing.VISA_AGENT.usd,
-            businessPriceUsd: pricing.BUSINESS_AGENT.usd,
-          };
-          if (call?.id) {
-            vapiStore.upsertCall(call.id, {
-              callerPhone: caller.phoneE164,
-              phoneDigits: caller.phoneDigits,
-              userUid: caller.identity.userUid,
-              callerName: caller.fullName,
-              status: 'ringing',
-            });
+                callerName: caller.fullName,
+                status: 'ringing',
+              });
+            }
           }
         } catch (err) {
           logger.debug({ err }, 'Could not preload inbound Vapi caller hints');

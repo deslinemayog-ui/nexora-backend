@@ -1535,7 +1535,7 @@ export class NexoraRepository {
 
     // For signed-in users, users/<userUid>.creditBalanceCents is the single authoritative source of truth.
     // Never allow stale nexora_wallets docs to override users/<userUid>.
-    if (userUid && userUid !== 'guest-user') {
+    if (userUid && userUid !== 'guest-user' && !userUid.startsWith('wa_')) {
       try {
         const res = await fetch(`${base}/users/${encodeURIComponent(userUid)}?key=${apiKey}`, {
           signal: AbortSignal.timeout(5000),
