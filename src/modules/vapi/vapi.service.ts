@@ -580,6 +580,10 @@ export class VapiVoiceService {
               walletBalanceCents: wallet.balanceCents,
               walletBalanceUsd: wallet.balanceDollars,
               pricing: {
+                GENERATED_CV_CONFIRMATION: {
+                  label: 'Generated CV Confirmation',
+                  unitPriceUsd: '0.50',
+                },
                 JOB_AGENT: {
                   label: 'Job Applications',
                   unitPriceUsd: pricing.JOB_AGENT.usd,
@@ -996,7 +1000,121 @@ export class VapiVoiceService {
               jobId,
               status: 'IN_PROGRESS',
               documentType: docType,
-              message: `I am generating your ${docType.replace(/_/g, ' ')} PDF now. It will be saved to your Nexora vault and sent directly to your WhatsApp${caller.email ? ` and email (${caller.email})` : ''} within 20 to 30 seconds.`,
+              cvConfirmationFeeUsd: docType === 'CV' ? '0.50' : '0.00',
+              message: `I am generating your ${docType.replace(/_/g, ' ')} PDF now. It will be saved to your Nexora vault and sent directly to your WhatsApp${caller.email ? ` and email (${caller.email})` : ''} within 20 to 30 seconds so you can review and confirm it.${docType === 'CV' ? ' Once you confirm you are happy with the generated CV, $0.50 is charged from your wallet.' : ''}`,
+            }),
+          };
+        }
+
+        case 'confirm_generated_cv': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                message: 'No registered Nexora AI account found in users. Register or link the caller account first.',
+              }),
+            };
+          }
+
+          const confirmedByCaller = Boolean(args.confirmedByCaller);
+          const requestedJobId = typeof args.jobId === 'string' ? args.jobId.trim() : '';
+          const docJob = requestedJobId
+            ? vapiStore.getJob(requestedJobId)
+            : vapiStore
+                .listJobsForCaller({
+                  phoneDigits: caller.phoneDigits,
+                  userUid: caller.identity.userUid,
+                  limit: 10,
+                })
+                .find((j) => j.kind === 'DOCUMENT_BUILD');
+
+          if (!confirmedByCaller) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                requiresConfirmation: true,
+                cvPriceUsd: '0.50',
+                jobId: docJob?.jobId || null,
+                documentFileName: docJob?.documentFileName || null,
+                message:
+                  'Ask the caller to check the generated CV sent to their WhatsApp and email, and confirm they are happy with it ($0.50 will be charged once confirmed).',
+              }),
+            };
+          }
+
+          if (docJob?.cvConfirmedCharged) {
+            const wallet = await this.deps.repository.getCustomerWallet(
+              caller.customerId,
+              caller.identity.userUid,
+            );
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: true,
+                alreadyCharged: true,
+                chargedUsd: '0.00',
+                remainingBalanceUsd: wallet.balanceDollars,
+                jobId: docJob.jobId,
+                documentFileName: docJob.documentFileName || null,
+                message: 'This generated CV was already confirmed and charged ($0.50). Ready to apply!',
+              }),
+            };
+          }
+
+          const CV_PRICE_CENTS = 50;
+          const wallet = await this.deps.repository.getCustomerWallet(
+            caller.customerId,
+            caller.identity.userUid,
+          );
+          if (wallet.balanceCents < CV_PRICE_CENTS) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                reason: 'INSUFFICIENT_CREDITS',
+                walletBalanceUsd: wallet.balanceDollars,
+                requiredUsd: '0.50',
+                message: `Your current wallet balance is $${wallet.balanceDollars}, and confirming a generated CV costs $0.50. Ask if the caller wants you to call send_topup_link to add credits.`,
+              }),
+            };
+          }
+
+          const deduction = await this.deps.repository.deductSubmissionCredits(
+            caller.customerId,
+            AgentType.JOB_AGENT,
+            1,
+            CV_PRICE_CENTS,
+            caller.identity.userUid,
+          );
+
+          if (docJob) {
+            vapiStore.saveJob({
+              ...docJob,
+              cvConfirmedCharged: true,
+              remainingBalanceUsd: deduction.remainingBalanceDollars,
+            });
+          }
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              ok: true,
+              chargedCents: deduction.chargedCents,
+              chargedUsd: '0.50',
+              remainingBalanceCents: deduction.remainingBalanceCents,
+              remainingBalanceUsd: deduction.remainingBalanceDollars,
+              jobId: docJob?.jobId || null,
+              documentFileName: docJob?.documentFileName || null,
+              message: `Confirmed your generated CV and charged $0.50. Remaining wallet balance is $${deduction.remainingBalanceDollars}.`,
             }),
           };
         }

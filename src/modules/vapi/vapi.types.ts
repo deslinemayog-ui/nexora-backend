@@ -83,6 +83,7 @@ export interface VapiApplicationJob {
   skippedCount: number;
   documentFileName?: string;
   documentDownloadUrl?: string;
+  cvConfirmedCharged?: boolean;
   submissions: Array<{
     receiptId: string;
     targetName: string;

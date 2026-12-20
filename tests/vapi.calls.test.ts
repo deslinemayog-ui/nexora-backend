@@ -595,4 +595,138 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
     expect(suppWait.newlyReceived[1].fileName).toContain('Passport');
     expect(suppWait.allDocumentsCount).toBeGreaterThanOrEqual(3);
   });
+
+  it('charges $0.50 once when a caller confirms a generated CV and prevents double-charging', async () => {
+    const uniqueDigits = `2765000${Math.floor(1000 + Math.random() * 8999)}`;
+    const uniqueE164 = `+${uniqueDigits}`;
+    const app = await createNexoraApplication({
+      useInMemoryStores: true,
+    });
+
+    // Register caller & fund wallet with $2.00 (200 cents)
+    const regRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_cv_fee', customer: { number: uniqueE164 } },
+          toolCallList: [
+            {
+              id: 'tc_reg',
+              type: 'function',
+              function: {
+                name: 'update_caller_profile',
+                arguments: { fullName: 'Test Candidate', email: 'cvfee@example.com' },
+              },
+            },
+            {
+              id: 'tc_prof',
+              type: 'function',
+              function: { name: 'get_caller_profile', arguments: {} },
+            },
+          ],
+        },
+      },
+    });
+    const prof = JSON.parse(regRes.json().results[1].result);
+    await app.repository.addWalletCredits(prof.customerId, 200, `cv-fee-${Date.now()}`, prof.userUid);
+
+    const docJob = vapiStore.saveJob({
+      jobId: 'VAPI-DOC-TEST50',
+      customerId: prof.customerId,
+      userUid: prof.userUid,
+      phoneDigits: uniqueDigits,
+      phoneE164: uniqueE164,
+      callerName: 'Test Candidate',
+      callerEmail: 'cvfee@example.com',
+      kind: 'DOCUMENT_BUILD',
+      agency: AgentType.JOB_AGENT,
+      targetRoleOrField: 'Software Engineer',
+      requestedSubmissions: 0,
+      status: 'COMPLETED',
+      documentFileName: 'Test_Candidate_CV.pdf',
+      summary: 'Generated CV',
+      submittedCount: 0,
+      skippedCount: 0,
+      submissions: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    // Unconfirmed -> requiresConfirmation
+    const unconfRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_cv_fee', customer: { number: uniqueE164 } },
+          toolCallList: [
+            {
+              id: 'tc_unconf_cv',
+              type: 'function',
+              function: {
+                name: 'confirm_generated_cv',
+                arguments: { jobId: docJob.jobId, confirmedByCaller: false },
+              },
+            },
+          ],
+        },
+      },
+    });
+    expect(JSON.parse(unconfRes.json().results[0].result).requiresConfirmation).toBe(true);
+
+    // Confirmed -> deducts $0.50 (50 cents)
+    const confRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_cv_fee', customer: { number: uniqueE164 } },
+          toolCallList: [
+            {
+              id: 'tc_conf_cv',
+              type: 'function',
+              function: {
+                name: 'confirm_generated_cv',
+                arguments: { jobId: docJob.jobId, confirmedByCaller: true },
+              },
+            },
+          ],
+        },
+      },
+    });
+    const confData = JSON.parse(confRes.json().results[0].result);
+    expect(confData.ok).toBe(true);
+    expect(confData.chargedCents).toBe(50);
+    expect(confData.chargedUsd).toBe('0.50');
+
+    // Second confirmation on same CV -> idempotent (no double charge)
+    const secondRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_cv_fee', customer: { number: uniqueE164 } },
+          toolCallList: [
+            {
+              id: 'tc_conf_cv_2',
+              type: 'function',
+              function: {
+                name: 'confirm_generated_cv',
+                arguments: { jobId: docJob.jobId, confirmedByCaller: true },
+              },
+            },
+          ],
+        },
+      },
+    });
+    const secondData = JSON.parse(secondRes.json().results[0].result);
+    expect(secondData.ok).toBe(true);
+    expect(secondData.alreadyCharged).toBe(true);
+    expect(secondData.chargedUsd).toBe('0.00');
+  });
 });
