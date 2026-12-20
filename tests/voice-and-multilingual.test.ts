@@ -8,7 +8,6 @@ import { NexoraRepository } from '../src/database/repository';
 import { AgentType } from '../src/database/types';
 import { DocumentService } from '../src/documents/document.service';
 import { platformStore } from '../src/modules/platform/platform.store';
-import type { OpenClawGatewayClient } from '../src/openclaw/openclaw.client';
 import {
   hasDegenerateRepetitionLoop,
   isLikelyNonEnglish,
@@ -173,7 +172,7 @@ describe('Voice Note Binary Guard & Multilingual Agent Reply Preservation', () =
     ).toBe(false);
   });
 
-  it('routes English turns to OpenClaw (0 Gemini calls), falls back to Gemini on OpenClaw failure, and routes Shona straight to Gemini', async () => {
+  it('routes English and Shona turns directly to Gemini without OpenClaw gateway calls', async () => {
     const prevEnableInTest = process.env.NEXORA_ENABLE_GEMINI_IN_TEST;
     const prevGeminiKey = process.env.GEMINI_API_KEY;
     const prevGeminiPrimary = process.env.GEMINI_PRIMARY;
@@ -203,108 +202,35 @@ describe('Voice Note Binary Guard & Multilingual Agent Reply Preservation', () =
       });
       globalThis.fetch = mockFetch as unknown as typeof fetch;
 
-      // 1. English turn with healthy OpenClaw -> 0 Gemini API calls
-      let wsCalls = 0;
-      const healthyGateway = {
-        runAgentViaWebSocket: async () => {
-          wsCalls += 1;
-          return {
-            runId: 'ws-ok-1',
-            status: 'completed',
-            payloads: [{ text: 'Here are verified web developer roles in Cape Town.' }],
-            summary: { tokensUsed: 50, toolCallsCount: 0 },
-          };
-        },
-        createChatCompletionHttp: async () => {
-          throw new Error('HTTP should not be needed when WS succeeds');
-        },
-      } as unknown as OpenClawGatewayClient;
+      const svc = new OpenClawService();
 
-      const svcHealthy = new OpenClawService(healthyGateway);
-      const englishRes = await svcHealthy.executeAgentTurn({
+      // 1. English turn -> routes directly to Gemini
+      const englishRes = await svc.executeAgentTurn({
         customerId: 'cust-routing-1',
         agentType: AgentType.JOB_AGENT,
         openclawAgentId: 'job-agent',
-        sessionKey: svcHealthy.createConversationSessionKey('cust-routing-1', 'conv-1', 'job-agent'),
+        sessionKey: svc.createConversationSessionKey('cust-routing-1', 'conv-1', 'job-agent'),
         userMessage: 'Find me web developer jobs in Cape Town',
         systemInstructions: 'Be helpful.',
         conversationContext: [],
         allowedTools: [],
       });
-      expect(englishRes.responseText).toContain('verified web developer roles');
-      expect(wsCalls).toBe(1);
-      expect(geminiFetchCount).toBe(0);
+      expect(englishRes.responseText).toBe('Gemini reply OK');
+      expect(geminiFetchCount).toBe(1);
 
-      // 2. Non-English (Shona) turn -> Gemini primary directly without hitting OpenClaw WS
-      const shonaRes = await svcHealthy.executeAgentTurn({
+      // 2. Non-English (Shona) turn -> routes directly to Gemini
+      const shonaRes = await svc.executeAgentTurn({
         customerId: 'cust-routing-1',
         agentType: AgentType.JOB_AGENT,
         openclawAgentId: 'job-agent',
-        sessionKey: svcHealthy.createConversationSessionKey('cust-routing-1', 'conv-2', 'job-agent'),
+        sessionKey: svc.createConversationSessionKey('cust-routing-1', 'conv-2', 'job-agent'),
         userMessage: 'Nditsvagirewo ka basa reku driver matrucks',
         systemInstructions: 'Reply in Shona.',
         conversationContext: [],
         allowedTools: [],
       });
       expect(shonaRes.responseText).toBe('Gemini reply OK');
-      expect(wsCalls).toBe(1);
-      expect(geminiFetchCount).toBe(1);
-
-      // 3. English turn when OpenClaw WS & HTTP fail -> falls back to Gemini automatically
-      const failingGateway = {
-        runAgentViaWebSocket: async () => {
-          throw new Error('OpenClaw WS unreachable');
-        },
-        createChatCompletionHttp: async () => {
-          throw new Error('OpenClaw HTTP 503');
-        },
-      } as unknown as OpenClawGatewayClient;
-
-      const svcFailing = new OpenClawService(failingGateway);
-      const fallbackRes = await svcFailing.executeAgentTurn({
-        customerId: 'cust-routing-1',
-        agentType: AgentType.JOB_AGENT,
-        openclawAgentId: 'job-agent',
-        sessionKey: svcFailing.createConversationSessionKey('cust-routing-1', 'conv-3', 'job-agent'),
-        userMessage: 'Find me web developer jobs in South Africa',
-        systemInstructions: 'Be helpful.',
-        conversationContext: [],
-        allowedTools: [],
-        useLocalCli: false,
-      });
-      expect(fallbackRes.responseText).toBe('Gemini reply OK');
       expect(geminiFetchCount).toBe(2);
-
-      // 4. English turn where OpenClaw WS hallucinates isiXhosa/isiZulu -> rejected & recovered via Gemini
-      const wrongLangGateway = {
-        runAgentViaWebSocket: async () => ({
-          runId: 'ws-xhosa-1',
-          status: 'completed',
-          payloads: [
-            {
-              text: 'Mholo! Ngiyabonga ngokunikeza i-CV yakho. Ngizokunceda kanjani manje? Ukuthola umsebenzi.',
-            },
-          ],
-          summary: { tokensUsed: 50, toolCallsCount: 0 },
-        }),
-        createChatCompletionHttp: async () => {
-          throw new Error('should not fall through when Gemini recovery succeeds');
-        },
-      } as unknown as OpenClawGatewayClient;
-
-      const svcWrongLang = new OpenClawService(wrongLangGateway);
-      const recoveredEnglish = await svcWrongLang.executeAgentTurn({
-        customerId: 'cust-routing-1',
-        agentType: AgentType.JOB_AGENT,
-        openclawAgentId: 'job-agent',
-        sessionKey: svcWrongLang.createConversationSessionKey('cust-routing-1', 'conv-4', 'job-agent'),
-        userMessage: 'Okay lets focus on the job hunt for now',
-        systemInstructions: 'Be helpful.',
-        conversationContext: [],
-        allowedTools: [],
-      });
-      expect(recoveredEnglish.responseText).toBe('Gemini reply OK');
-      expect(geminiFetchCount).toBe(3);
     } finally {
       globalThis.fetch = originalFetch;
       if (prevEnableInTest === undefined) delete process.env.NEXORA_ENABLE_GEMINI_IN_TEST;

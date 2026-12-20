@@ -2,7 +2,6 @@ import crypto from 'crypto';
 import { env } from '../config/env';
 import { OpenClawError } from '../utils/errors';
 import { logger } from '../utils/logger';
-import { OpenClawGatewayClient } from './openclaw.client';
 import {
   assertSessionKeyBelongsToTenant,
   buildTenantSessionKey,
@@ -10,10 +9,15 @@ import {
   wrapUntrustedCustomerInput,
 } from './openclaw.sessions';
 import {
-  AgentProgressEvent,
   ExecuteAgentTurnInput,
   ExecuteAgentTurnOutput,
 } from './openclaw.types';
+
+export interface NoopAiClient {
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+  isConnected(): boolean;
+}
 
 export type CustomTurnExecutor = (
   input: ExecuteAgentTurnInput,
@@ -211,16 +215,19 @@ export function isNonEnglishConversationTurn(
 }
 
 /**
- * High-level OpenClaw Execution Service.
- * Manages tenant-isolated sessions, prompt-injection boundaries, WebSocket RPC + HTTP
- * execution against the OpenClaw Gateway, streaming progress callbacks, and error recovery.
+ * Direct AI Execution Service (Gemini-first + optional NVIDIA NIM fallback).
+ * Manages tenant-isolated sessions, prompt-injection boundaries, streaming progress
+ * callbacks, and error recovery without any OpenClaw gateway/CLI dependency.
  */
 export class OpenClawService {
-  private readonly gatewayClient: OpenClawGatewayClient;
+  private readonly gatewayClient: NoopAiClient = {
+    connect: async () => undefined,
+    disconnect: async () => undefined,
+    isConnected: () => false,
+  };
   private customExecutor?: CustomTurnExecutor;
 
-  constructor(gatewayClient?: OpenClawGatewayClient, customExecutor?: CustomTurnExecutor) {
-    this.gatewayClient = gatewayClient ?? new OpenClawGatewayClient();
+  constructor(_unusedClient?: unknown, customExecutor?: CustomTurnExecutor) {
     this.customExecutor = customExecutor;
   }
 
@@ -228,7 +235,7 @@ export class OpenClawService {
     this.customExecutor = executor;
   }
 
-  public getClient(): OpenClawGatewayClient {
+  public getClient(): NoopAiClient {
     return this.gatewayClient;
   }
 
@@ -317,11 +324,6 @@ export class OpenClawService {
     const preferFastJsonModel = /Output ONLY (?:a single )?(?:valid )?JSON|strict JSON/i.test(
       input.systemInstructions || '',
     );
-    const shouldUseGeminiPrimary =
-      canUseGemini &&
-      process.env.OPENCLAW_PRIMARY !== 'true' &&
-      (process.env.GEMINI_PRIMARY === 'true' || isNonEnglishTurn);
-    let geminiAttempted = false;
 
     const tryGeminiDirect = async (timeoutMs: number): Promise<ExecuteAgentTurnOutput | null> => {
       if (!geminiApiKey) return null;
@@ -394,315 +396,94 @@ export class OpenClawService {
       return null;
     };
 
-    if (shouldUseGeminiPrimary) {
-      geminiAttempted = true;
-      logger.info(
-        { sessionKey: input.sessionKey, isNonEnglishTurn },
-        'Routing non-English turn to Gemini primary',
-      );
-      const fastPrimaryResult = await tryGeminiDirect(Math.max(45000, input.timeoutMs ?? 60000));
-      if (fastPrimaryResult) {
-        input.onProgress?.({
-          runId: fastPrimaryResult.runId,
-          sessionKey: input.sessionKey,
-          customerId: input.customerId,
-          state: 'completed',
-          deltaText: fastPrimaryResult.responseText,
-          timestamp: new Date(),
-        });
-        return fastPrimaryResult;
-      }
-    }
+    const geminiResult = canUseGemini
+      ? await tryGeminiDirect(Math.max(45000, input.timeoutMs ?? 60000))
+      : null;
 
-    try {
-      // Primary path: OpenClaw Gateway WebSocket RPC (`agent` + `agent.wait`)
-      const wsResult = await this.gatewayClient.runAgentViaWebSocket(
-        input.customerId,
-        {
-          message: wrappedUserMessage,
-          sessionKey: input.sessionKey,
-          idempotencyKey,
-          agentId: input.openclawAgentId,
-          systemPrompt: securityPreamble,
-          allowedTools: scopedTools,
-        },
-        input.timeoutMs ?? env.OPENCLAW_REQUEST_TIMEOUT_MS,
-      );
-
-      if (wsResult.status === 'timeout') {
-        throw new OpenClawError(`OpenClaw agent run (${wsResult.runId}) timed out`);
-      }
-
-      if (wsResult.status === 'error') {
-        throw new OpenClawError(
-          wsResult.error?.message || 'OpenClaw agent execution returned error status',
-          wsResult.error,
-        );
-      }
-
-      const extractedText =
-        wsResult.payloads
-          ?.map((p) => p.content ?? p.text ?? '')
-          .filter(Boolean)
-          .join('\n')
-          .trim() ||
-        wsResult.summary?.text ||
-        '';
-
-      const durationMs = Date.now() - startTime;
-
-      if (!extractedText) {
-        throw new OpenClawError('OpenClaw WebSocket execution returned an empty response');
-      }
-
-      const hasBadWsReply =
-        hasDegenerateRepetitionLoop(extractedText) ||
-        (!isNonEnglishTurn && isNonEnglishAssistantReply(extractedText));
-      if (hasBadWsReply && canUseGemini && !geminiAttempted) {
-        logger.warn(
-          { sessionKey: input.sessionKey, isNonEnglishTurn },
-          'Detected repetition loop or unexpected non-English reply from OpenClaw WS; recovering via Gemini',
-        );
-        geminiAttempted = true;
-        const recovered = await tryGeminiDirect(35000);
-        if (recovered) {
-          input.onProgress?.({
-            runId: recovered.runId,
-            sessionKey: input.sessionKey,
-            customerId: input.customerId,
-            state: 'completed',
-            deltaText: recovered.responseText,
-            timestamp: new Date(),
-          });
-          return recovered;
-        }
-      }
-
+    if (geminiResult) {
       input.onProgress?.({
-        runId: wsResult.runId,
+        runId: geminiResult.runId,
         sessionKey: input.sessionKey,
         customerId: input.customerId,
         state: 'completed',
-        deltaText: extractedText,
+        deltaText: geminiResult.responseText,
         timestamp: new Date(),
       });
+      return geminiResult;
+    }
 
-      return {
-        runId: wsResult.runId,
-        sessionKey: input.sessionKey,
-        responseText: extractedText,
-        tokensUsed: wsResult.summary?.tokensUsed ?? 0,
-        toolCallsCount: wsResult.summary?.toolCallsCount ?? 0,
-        durationMs,
-        status: 'COMPLETED',
-      };
-    } catch (wsErr) {
-      logger.debug(
-        { wsErr, sessionKey: input.sessionKey },
-        'WebSocket RPC failed or unavailable; attempting OpenClaw HTTP /v1/chat/completions endpoint',
-      );
-
-      // Secondary supported path: OpenClaw Gateway HTTP `/v1/chat/completions`
+    const nvidiaApiKey =
+      env.NODE_ENV !== 'test' || allowGeminiInTest ? process.env.NVIDIA_API_KEY?.trim() : '';
+    if (nvidiaApiKey) {
       const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
         { role: 'system', content: securityPreamble },
         ...(input.conversationContext ?? []),
         { role: 'user', content: wrappedUserMessage },
       ];
+      const candidateModels = [
+        process.env.NVIDIA_MODEL?.trim(),
+        'mistralai/mistral-large-4-1t-a52b',
+        'nvidia/nemotron-3.5-lightning-30b-a3b',
+        'nvidia/nemotron-3.5-bolt-e4b',
+        'google/gemma-4-31b-it',
+      ].filter((m): m is string => Boolean(m));
 
-      try {
-        const httpResp = await this.gatewayClient.createChatCompletionHttp(
-          input.customerId,
-          input.openclawAgentId,
-          input.sessionKey,
-          {
-            model: `openclaw:${input.openclawAgentId}`,
-            messages,
-          },
-          input.timeoutMs ?? env.OPENCLAW_REQUEST_TIMEOUT_MS,
-        );
+      for (const nvidiaModel of candidateModels) {
+        try {
+          const nimRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${nvidiaApiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: nvidiaModel,
+              messages,
+              temperature: 0.4,
+              max_tokens: 2500,
+            }),
+            signal: AbortSignal.timeout(45000),
+          });
 
-        const responseText = httpResp.choices?.[0]?.message?.content?.trim() || '';
-        const durationMs = Date.now() - startTime;
-
-        if (!responseText) {
-          throw new OpenClawError('OpenClaw HTTP chat completion returned an empty response');
-        }
-
-        const hasBadHttpReply =
-          hasDegenerateRepetitionLoop(responseText) ||
-          (!isNonEnglishTurn && isNonEnglishAssistantReply(responseText));
-        if (hasBadHttpReply && canUseGemini && !geminiAttempted) {
-          logger.warn(
-            { sessionKey: input.sessionKey, isNonEnglishTurn },
-            'Detected repetition loop or unexpected non-English reply from OpenClaw HTTP; recovering via Gemini',
-          );
-          geminiAttempted = true;
-          const recovered = await tryGeminiDirect(35000);
-          if (recovered) {
-            input.onProgress?.({
-              runId: recovered.runId,
-              sessionKey: input.sessionKey,
-              customerId: input.customerId,
-              state: 'completed',
-              deltaText: recovered.responseText,
-              timestamp: new Date(),
-            });
-            return recovered;
-          }
-        }
-
-        return {
-          runId: httpResp.id || `run-${idempotencyKey}`,
-          sessionKey: input.sessionKey,
-          responseText,
-          tokensUsed: httpResp.usage?.total_tokens ?? 0,
-          toolCallsCount: 0,
-          durationMs,
-          status: 'COMPLETED',
-        };
-      } catch (httpErr) {
-        if (env.NODE_ENV === 'test' && !allowGeminiInTest) {
-          throw httpErr;
-        }
-
-        const nvidiaApiKey = process.env.NVIDIA_API_KEY?.trim();
-        if (nvidiaApiKey) {
-          const candidateModels = [
-            process.env.NVIDIA_MODEL?.trim(),
-            'mistralai/mistral-large-4-1t-a52b',
-            'nvidia/nemotron-3.5-lightning-30b-a3b',
-            'nvidia/nemotron-3.5-bolt-e4b',
-            'google/gemma-4-31b-it',
-          ].filter((m): m is string => Boolean(m));
-
-          for (const nvidiaModel of candidateModels) {
-            try {
-              const nimRes = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${nvidiaApiKey}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                  model: nvidiaModel,
-                  messages,
-                  temperature: 0.4,
-                  max_tokens: 2500,
-                }),
-                signal: AbortSignal.timeout(45000),
-              });
-
-              if (nimRes.ok) {
-                const nimJson = (await nimRes.json()) as {
-                  id?: string;
-                  choices?: Array<{ message?: { content?: string } }>;
-                  usage?: { total_tokens?: number };
-                };
-                const nimText = nimJson.choices?.[0]?.message?.content?.trim();
-                if (nimText && !hasDegenerateRepetitionLoop(nimText)) {
-                  return {
-                    runId: nimJson.id || `nim-${idempotencyKey}`,
-                    sessionKey: input.sessionKey,
-                    responseText: nimText,
-                    tokensUsed: nimJson.usage?.total_tokens ?? 0,
-                    toolCallsCount: 0,
-                    durationMs: Date.now() - startTime,
-                    status: 'COMPLETED',
-                  };
-                }
-              }
-            } catch (nimErr) {
-              logger.debug({ nimErr, nvidiaModel }, 'Direct NVIDIA NIM API call failed; trying next model');
-            }
-          }
-        }
-
-        if (canUseGemini && !geminiAttempted) {
-          geminiAttempted = true;
-          logger.info(
-            { sessionKey: input.sessionKey },
-            'Primary models failed on English turn; falling back to Gemini',
-          );
-          const geminiResult = await tryGeminiDirect(60000);
-          if (geminiResult) {
-            input.onProgress?.({
-              runId: geminiResult.runId,
-              sessionKey: input.sessionKey,
-              customerId: input.customerId,
-              state: 'completed',
-              deltaText: geminiResult.responseText,
-              timestamp: new Date(),
-            });
-            return geminiResult;
-          }
-        }
-
-        const shouldUseLocalCli =
-          input.useLocalCli ?? process.env.OPENCLAW_USE_LOCAL_CLI !== 'false';
-
-        if (shouldUseLocalCli) {
-          // Tertiary supported path: OpenClaw Embedded Agent CLI (`openclaw agent --local`)
-          try {
-            logger.info(
-              { sessionKey: input.sessionKey, agentType: input.agentType },
-              'Executing turn via OpenClaw embedded CLI (`openclaw agent --local`)',
-            );
-            const cliResult = await this.gatewayClient.runAgentViaEmbeddedCli(
-              input.customerId,
-              {
-                sessionKey: input.sessionKey,
-                systemPrompt: securityPreamble,
-                userMessage: wrappedUserMessage,
-                conversationContext: input.conversationContext,
-              },
-              input.timeoutMs ?? 120_000,
-            );
-
-            const responseText =
-              cliResult.payloads
-                ?.map((p) => p.content ?? p.text ?? '')
-                .filter(Boolean)
-                .join('\n')
-                .trim() ||
-              cliResult.summary?.text ||
-              '';
-
-            return {
-              runId: cliResult.runId,
-              sessionKey: input.sessionKey,
-              responseText,
-              tokensUsed: cliResult.summary?.tokensUsed ?? 0,
-              toolCallsCount: cliResult.summary?.toolCallsCount ?? 0,
-              durationMs: Date.now() - startTime,
-              status: 'COMPLETED',
+          if (nimRes.ok) {
+            const nimJson = (await nimRes.json()) as {
+              id?: string;
+              choices?: Array<{ message?: { content?: string } }>;
+              usage?: { total_tokens?: number };
             };
-          } catch (cliErr) {
-            if (env.NODE_ENV !== 'development') {
-              throw cliErr;
+            const nimText = nimJson.choices?.[0]?.message?.content?.trim();
+            if (nimText && !hasDegenerateRepetitionLoop(nimText)) {
+              return {
+                runId: nimJson.id || `nim-${idempotencyKey}`,
+                sessionKey: input.sessionKey,
+                responseText: nimText,
+                tokensUsed: nimJson.usage?.total_tokens ?? 0,
+                toolCallsCount: 0,
+                durationMs: Date.now() - startTime,
+                status: 'COMPLETED',
+              };
             }
-            logger.warn(
-              { err: cliErr, sessionKey: input.sessionKey, agentType: input.agentType },
-              'OpenClaw embedded CLI execution failed; using context-aware specialist response.',
-            );
           }
+        } catch (nimErr) {
+          logger.debug({ nimErr, nvidiaModel }, 'Direct NVIDIA NIM API call failed; trying next model');
         }
-
-        if (env.NODE_ENV !== 'development') {
-          throw httpErr;
-        }
-
-        const fallbackText = this.buildDevelopmentSpecialistReply(input);
-        return {
-          runId: `openclaw-specialist-${idempotencyKey.slice(0, 8)}`,
-          sessionKey: input.sessionKey,
-          responseText: fallbackText,
-          tokensUsed: 180,
-          toolCallsCount: 1,
-          durationMs: Math.max(1, Date.now() - startTime),
-          status: 'COMPLETED',
-        };
       }
     }
+
+    if (env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') {
+      throw new OpenClawError('Direct AI execution failed (no Gemini or fallback model responded)');
+    }
+
+    const fallbackText = this.buildDevelopmentSpecialistReply(input);
+    return {
+      runId: `ai-specialist-${idempotencyKey.slice(0, 8)}`,
+      sessionKey: input.sessionKey,
+      responseText: fallbackText,
+      tokensUsed: 180,
+      toolCallsCount: 1,
+      durationMs: Math.max(1, Date.now() - startTime),
+      status: 'COMPLETED',
+    };
   }
 
   private buildDevelopmentSpecialistReply(input: ExecuteAgentTurnInput): string {

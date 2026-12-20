@@ -126,7 +126,7 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
         {
           host: env.HOST,
           port: env.PORT,
-          openclawGateway: env.OPENCLAW_GATEWAY_WS_URL,
+          aiEngine: 'gemini-direct',
           whatsappProvider: whatsappService.getProviderName(),
         },
         'Nexora AI Multi-Tenant WhatsApp Workforce Platform started successfully',
