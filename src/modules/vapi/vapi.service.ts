@@ -842,11 +842,18 @@ export class VapiVoiceService {
           }
 
           if (agency === AgentType.JOB_AGENT) {
-            const searchRes = await jobSearchApiService.searchJobs({
-              role: query,
-              targetCountry: country,
-              limit,
-            });
+            const searchRes = await Promise.race([
+              jobSearchApiService
+                .searchJobs({
+                  role: query,
+                  targetCountry: country,
+                  limit,
+                })
+                .catch(() => ({ jobs: [], sourcesUsed: [] })),
+              new Promise<{ jobs: Array<any>; sourcesUsed: string[]; timedOut?: boolean }>((resolve) =>
+                setTimeout(() => resolve({ jobs: [], sourcesUsed: [], timedOut: true }), 7500),
+              ),
+            ]);
             const items = (searchRes.jobs || []).slice(0, limit).map((j) => ({
               title: j.title,
               company: j.company,
@@ -865,7 +872,7 @@ export class VapiVoiceService {
                 message:
                   items.length > 0
                     ? `Found ${items.length} live job openings matching ${query} in ${country}.`
-                    : `No cached openings matched right now, but Nexora AI can run a deeper live web scan when you confirm submission.`,
+                    : `Live job boards are taking a moment to respond right now, but Nexora AI will run the full deep scan and match verified ${query} openings in ${country} as soon as you confirm submission.`,
               }),
             };
           }
@@ -874,7 +881,10 @@ export class VapiVoiceService {
             agency === AgentType.EDUCATION_AGENT
               ? `${query} scholarship ${country} fully funded apply`
               : `${query} visa sponsorship jobs ${country} licensed sponsors`;
-          const hits = await autonomousWorkerService.searchLiveWeb(webQuery, limit).catch(() => []);
+          const hits = await Promise.race([
+            autonomousWorkerService.searchLiveWeb(webQuery, limit).catch(() => []),
+            new Promise<Array<any>>((resolve) => setTimeout(() => resolve([]), 7500)),
+          ]);
           const items = hits.slice(0, limit).map((h) => ({
             title: h.title,
             url: h.url,

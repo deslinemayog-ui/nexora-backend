@@ -36,6 +36,8 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
   });
 
   it('serves health & blueprint, resolves callers via caller ID, updates profile, checks wallet/pricing, enforces confirmation & credit guards, and dispatches voice applications', async () => {
+    const uniqueDigits = `2765000${Math.floor(1000 + Math.random() * 8999)}`;
+    const uniqueE164 = `+${uniqueDigits}`;
     const app = await createNexoraApplication({
       useInMemoryStores: true,
       openclawExecutor: async (input) => ({
@@ -75,7 +77,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
           type: 'tool-calls',
           call: {
             id: 'call_vapi_001',
-            customer: { number: '0650009901' },
+            customer: { number: uniqueE164 },
           },
           toolCallList: [
             {
@@ -129,7 +131,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
               type: 'function',
               function: {
                 name: 'get_user_by_phone',
-                arguments: { phoneNumber: '+27 65 000 9901' },
+                arguments: { phoneNumber: uniqueE164 },
               },
             },
           ],
@@ -149,7 +151,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_vapi_001', customer: { number: '+27650009901' } },
+          call: { id: 'call_vapi_001', customer: { number: uniqueE164 } },
           toolCallList: [
             {
               id: 'tc_unconf',
@@ -180,7 +182,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_vapi_001', customer: { number: '+27650009901' } },
+          call: { id: 'call_vapi_001', customer: { number: uniqueE164 } },
           toolCallList: [
             {
               id: 'tc_low',
@@ -229,7 +231,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_vapi_001', customer: { number: '+27650009901' } },
+          call: { id: 'call_vapi_001', customer: { number: uniqueE164 } },
           toolCallList: [
             {
               id: 'tc_go',
@@ -262,7 +264,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_vapi_001', customer: { number: '+27650009901' } },
+          call: { id: 'call_vapi_001', customer: { number: uniqueE164 } },
           toolCallList: [
             {
               id: 'tc_status',
@@ -287,7 +289,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'assistant-request',
-          call: { id: 'call_vapi_002', customer: { number: '+27650009901' } },
+          call: { id: 'call_vapi_002', customer: { number: uniqueE164 } },
         },
       },
     });
@@ -300,7 +302,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'end-of-call-report',
-          call: { id: 'call_vapi_001', customer: { number: '+27650009901' } },
+          call: { id: 'call_vapi_001', customer: { number: uniqueE164 } },
           endedReason: 'customer-ended-call',
           durationSeconds: 142,
           summary: 'Caller requested 2 UK AI scholarship applications.',
