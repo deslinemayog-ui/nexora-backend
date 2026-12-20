@@ -5,6 +5,7 @@ import { businessGrowthStore } from '../../modules/business-growth/business-grow
 import { businessGrowthService } from '../../modules/business-growth/business-growth.service';
 import { hireAgentService } from '../../modules/hire-agent/hire-agent.service';
 import { autopilotService, type AutopilotAgentType } from '../../tools/autopilot.service';
+import { createOutboundVapiCall } from '../../modules/vapi/vapi.assistant-config';
 import { evaluateInvestorConflictsAndPolymorph } from '../../tools/investor-conflict-shield.service';
 import { investorDiscoveryService } from '../../tools/investor-discovery.service';
 import { paystackService } from '../../tools/paystack.service';
@@ -451,6 +452,11 @@ export class WhatsAppConciergeService {
               id: 'NAV_WORKSPACE_MORE',
               title: '⚡ Autopilot & Sync',
               description: 'Morning job autopilot & Web account sync',
+            },
+            {
+              id: 'NAV_CALL_ME_NOW',
+              title: '📞 Call Me Now (Voice)',
+              description: 'Get an instant live phone call from Nexora AI',
             },
           ],
         },
@@ -932,6 +938,11 @@ export class WhatsAppConciergeService {
       return this.handleAutopilotCommand(identity, (autopilotMatch[1] || '').trim().toLowerCase());
     }
 
+    // 5.5. Instant Outbound VAPI Voice Call ("Call Me Now")
+    if (!hasMedia && /^(?:call\s+me(?:\s+now)?|ring\s+me|voice\s+call|phone\s+call)$/i.test(text)) {
+      return this.triggerOutboundVapiCallForUser(identity);
+    }
+
     // 6. Active Interactive Sessions (Submission Count / Redesign Brief / Investor Challenge / Meeting Wizard)
     const activeSession = this.getSession(phone);
     if (activeSession?.kind === 'SUBMISSION_COUNT' && !hasMedia) {
@@ -1124,6 +1135,7 @@ export class WhatsAppConciergeService {
     if (actionId === 'NAV_TOPUP') return this.buildTopupPackagesList();
     if (actionId === 'NAV_AUTOPILOT') return this.handleAutopilotCommand(identity, '');
     if (actionId === 'NAV_LOGIN') return this.buildLoginFlow(identity);
+    if (actionId === 'NAV_CALL_ME_NOW') return this.triggerOutboundVapiCallForUser(identity);
     if (actionId === 'NAV_WORKSPACE_MORE') {
       return interactiveResult(
         {
@@ -3973,6 +3985,67 @@ export class WhatsAppConciergeService {
           buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
         },
         AgentType.MEETING_AGENT,
+      );
+    }
+  }
+
+  private async triggerOutboundVapiCallForUser(
+    identity: ResolvedWhatsAppIdentity,
+  ): Promise<ConciergeHandlingResult> {
+    const digits = String(identity.phoneDigits || '').replace(/\D/g, '');
+    if (!/^\d{9,15}$/.test(digits)) {
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: 'Phone Number Needed',
+          body: waCardSections([
+            waCallout(
+              'We could not detect a valid phone number on this WhatsApp chat. Please dial *+27 (87) 723 9507* directly to speak with our AI Voice Specialist.',
+            ),
+          ]),
+          buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
+        },
+      );
+    }
+
+    const e164 = `+${digits}`;
+    try {
+      const res = await createOutboundVapiCall({
+        customerNumber: e164,
+        customerName: identity.displayName || undefined,
+      });
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: '📞 Calling You Now',
+          body: waCardSections([
+            waBorderedRows([
+              ['Dialing', e164],
+              ['From', '+27 (87) 723 9507'],
+              ['Status', res.status || 'Queued'],
+            ]),
+            waCallout(
+              'Your phone will ring in a few seconds. Answer to speak live with Nexora AI — I already have your profile, wallet, and documents ready!',
+            ),
+          ]),
+          buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
+        },
+      );
+    } catch (err: any) {
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: 'Voice Call Unavailable',
+          body: waCardSections([
+            waCallout(
+              `Could not place the automatic callback right now (${err?.message || 'dialer busy'}). You can call *+27 (87) 723 9507* directly anytime.`,
+            ),
+          ]),
+          buttons: [
+            { id: 'NAV_CALL_ME_NOW', title: 'Retry Call' },
+            { id: 'NAV_MENU', title: 'Main Menu' },
+          ],
+        },
       );
     }
   }

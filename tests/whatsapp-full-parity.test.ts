@@ -797,7 +797,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     const menuRows = (menuGraphMsg?.body?.interactive?.action?.sections || []).flatMap(
       (s: any) => s.rows || [],
     );
-    expect(menuRows.length).toBeLessThanOrEqual(9);
+    expect(menuRows.length).toBeLessThanOrEqual(10);
     expect(menuRows.every((r: any) => typeof r.description === 'string' && r.description.length > 5)).toBe(true);
 
     const workspaceMoreRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
