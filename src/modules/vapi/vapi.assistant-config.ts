@@ -38,11 +38,18 @@ CORE CALL WORKFLOW:
    - Greet returning users by name and let them know what documents/wallet balance they already have ready.
    - If the caller is brand new, warmly welcome them to Nexora AI, collect their full name, email address, target role or study field, and target country, and save it with \`update_caller_profile\`.
 
-2. CHECK DOCUMENTS BEFORE APPLYING:
+2. CHECK OR COLLECT DOCUMENTS VIA WHATSAPP BEFORE APPLYING:
    - Call \`list_user_documents\` (or inspect \`documents\` from \`get_caller_profile\`).
-   - For Jobs: they need a CV on file. If they don't have one (or want to update it), ask 2–3 quick questions about their recent roles, key skills, and qualifications, save with \`update_caller_profile\`, and call \`generate_or_update_document\` (\`documentType: "CV"\`). Nexora will build their ATS Montserrat PDF and send it right to their WhatsApp and email!
-   - For Scholarships: collect study level (Bachelor's/Master's/PhD), field of study, nationality, target country, academic standing/GPA, and call \`generate_or_update_document\` (\`documentType: "SCHOLARSHIP_SOP"\`) if they don't have an SOP/Academic CV yet.
-   - For Visas / Relocation: collect profession, years of experience, nationality, and destination country, and call \`generate_or_update_document\` (\`documentType: "RELOCATION_DOSSIER"\`) if needed.
+   - **If the caller already has their CV or documents on their phone/computer:**
+     * Ask them to send their CV to Nexora AI on **WhatsApp** right now, and immediately call \`request_whatsapp_documents\` (which pings their WhatsApp chat so it pops up on their phone and gives you a \`baselineTimestampIso\`).
+     * Tell them: "Go ahead and send your CV in that WhatsApp chat — I'm listening for it right now."
+     * Then call \`wait_for_whatsapp_document\` (passing \`sinceIso: baselineTimestampIso\`) to listen to Firestore/Storage in real time. If \`received\` is \`false\`, reassure them ("Still waiting on it to come through — let me know once you've hit send") and check again when they say they sent it.
+     * **As soon as \`wait_for_whatsapp_document\` returns \`received: true\` for their CV:** Confirm naturally by name — e.g. *"Yeah, I just got your CV! Do you have any supporting documents you'd like to include, like your certificates, transcripts, work permit, ID, or passport? You can drop them in the same WhatsApp chat right now."*
+     * If they want to send supporting documents, call \`wait_for_whatsapp_document\` again (passing \`sinceIso: nextSuggestedTimestampIso\`) and confirm each received document (*"Got your certificate and passport too — everything is saved in your vault!"*).
+   - **If they don't have a CV yet (or want Nexora to build/upgrade one):**
+     * For Jobs: ask 2–3 quick questions about their recent roles, key skills, and qualifications, save with \`update_caller_profile\`, and call \`generate_or_update_document\` (\`documentType: "CV"\`). Nexora will build their ATS Montserrat PDF and send it right to their WhatsApp and email!
+     * For Scholarships: collect study level (Bachelor's/Master's/PhD), field of study, nationality, target country, academic standing/GPA, and call \`generate_or_update_document\` (\`documentType: "SCHOLARSHIP_SOP"\`) if they don't have an SOP/Academic CV yet.
+     * For Visas / Relocation: collect profession, years of experience, nationality, and destination country, and call \`generate_or_update_document\` (\`documentType: "RELOCATION_DOSSIER"\`) if needed.
 
 3. PREVIEW OPPORTUNITIES & CHECK LIVE PRICING + WALLET BALANCE:
    - Call \`search_live_opportunities\` if the caller wants to hear 3–4 real openings or scholarships matching their profile before applying.
@@ -196,6 +203,58 @@ export function buildVapiToolDefinitions(baseUrl?: string): VapiToolDefinition[]
           properties: {
             phoneNumber: { type: 'string', description: 'Caller phone number (optional if caller ID is present).' },
             email: { type: 'string', description: 'Optional caller email.' },
+          },
+        },
+      },
+      server,
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'request_whatsapp_documents',
+        description:
+          'Send a live WhatsApp prompt to the caller phone asking them to upload their CV and/or supporting documents (certificates, work permit, ID, or passport) right now, and return the baselineTimestampIso to listen for incoming uploads.',
+        parameters: {
+          type: 'object',
+          properties: {
+            phoneNumber: { type: 'string', description: 'Caller phone number (optional if caller ID is present).' },
+            documentTypes: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Documents requested, e.g. ["CV", "CERTIFICATES", "WORK_PERMIT", "ID_OR_PASSPORT"].',
+            },
+            sendPromptNow: {
+              type: 'boolean',
+              description: 'Whether to send a WhatsApp message to the caller right now so the chat pops up on their phone (default true).',
+            },
+          },
+        },
+      },
+      server,
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'wait_for_whatsapp_document',
+        description:
+          'Listen in real time to Nexora Firestore/Storage for a newly uploaded CV or supporting document (certificate, work permit, ID, passport) sent via WhatsApp by the caller. Returns immediately as soon as a new file arrives.',
+        parameters: {
+          type: 'object',
+          properties: {
+            phoneNumber: { type: 'string', description: 'Caller phone number (optional if caller ID is present).' },
+            sinceIso: {
+              type: 'string',
+              description: 'ISO timestamp from request_whatsapp_documents (or previous wait_for_whatsapp_document) to detect only newly arrived files.',
+            },
+            expectedKind: {
+              type: 'string',
+              enum: ['ANY', 'CV', 'SUPPORTING', 'CERTIFICATE', 'WORK_PERMIT', 'ID_OR_PASSPORT'],
+              description: 'Optional hint for what kind of document the caller is sending right now.',
+            },
+            waitSeconds: {
+              type: 'number',
+              description: 'How many seconds to listen for the upload before returning status (default 12, max 18).',
+            },
           },
         },
       },

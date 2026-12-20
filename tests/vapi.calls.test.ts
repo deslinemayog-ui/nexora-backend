@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { env } from '../src/config/env';
 import { AgentType } from '../src/database/types';
 import { createNexoraApplication } from '../src/main';
+import { platformStore } from '../src/modules/platform/platform.store';
 import { normalizeAgencyType, normalizeVapiPhone } from '../src/modules/vapi/vapi.service';
 import { vapiStore } from '../src/modules/vapi/vapi.store';
 
@@ -71,7 +72,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
           type: 'tool-calls',
           call: {
             id: 'call_vapi_001',
-            customer: { number: '0658016132' },
+            customer: { number: '0650009901' },
           },
           toolCallList: [
             {
@@ -125,7 +126,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
               type: 'function',
               function: {
                 name: 'get_user_by_phone',
-                arguments: { phoneNumber: '+27 65 801 6132' },
+                arguments: { phoneNumber: '+27 65 000 9901' },
               },
             },
           ],
@@ -145,7 +146,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_vapi_001', customer: { number: '+27658016132' } },
+          call: { id: 'call_vapi_001', customer: { number: '+27650009901' } },
           toolCallList: [
             {
               id: 'tc_unconf',
@@ -176,7 +177,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_vapi_001', customer: { number: '+27658016132' } },
+          call: { id: 'call_vapi_001', customer: { number: '+27650009901' } },
           toolCallList: [
             {
               id: 'tc_low',
@@ -187,7 +188,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
                   agency: 'EDUCATION_AGENT',
                   targetRoleOrField: 'Masters in Artificial Intelligence',
                   targetCountry: 'United Kingdom',
-                  maxSubmissions: 40,
+                  maxSubmissions: 500,
                   confirmedByCaller: true,
                 },
               },
@@ -225,7 +226,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_vapi_001', customer: { number: '+27658016132' } },
+          call: { id: 'call_vapi_001', customer: { number: '+27650009901' } },
           toolCallList: [
             {
               id: 'tc_go',
@@ -258,7 +259,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'tool-calls',
-          call: { id: 'call_vapi_001', customer: { number: '+27658016132' } },
+          call: { id: 'call_vapi_001', customer: { number: '+27650009901' } },
           toolCallList: [
             {
               id: 'tc_status',
@@ -283,7 +284,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'assistant-request',
-          call: { id: 'call_vapi_002', customer: { number: '+27658016132' } },
+          call: { id: 'call_vapi_002', customer: { number: '+27650009901' } },
         },
       },
     });
@@ -296,7 +297,7 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
       payload: {
         message: {
           type: 'end-of-call-report',
-          call: { id: 'call_vapi_001', customer: { number: '+27658016132' } },
+          call: { id: 'call_vapi_001', customer: { number: '+27650009901' } },
           endedReason: 'customer-ended-call',
           durationSeconds: 142,
           summary: 'Caller requested 2 UK AI scholarship applications.',
@@ -332,5 +333,188 @@ describe('Vapi Voice Call Agent — Webhooks, Tool Calls & Autonomous Applicatio
     });
     expect(goodSecretRes.statusCode).toBe(200);
     delete process.env.VAPI_WEBHOOK_SECRET;
+  });
+
+  it('requests CV & supporting docs on WhatsApp, listens to Firestore/vault in real time, and confirms CV then supporting documents without duplicates', async () => {
+    const app = await createNexoraApplication({
+      useInMemoryStores: true,
+    });
+
+    // 1. Caller requests WhatsApp upload prompt
+    const reqRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_wa_docs_1', customer: { number: '+27658019999' } },
+          toolCallList: [
+            {
+              id: 'tc_req_wa',
+              type: 'function',
+              function: {
+                name: 'request_whatsapp_documents',
+                arguments: {
+                  documentTypes: ['CV', 'CERTIFICATES', 'WORK_PERMIT', 'ID_OR_PASSPORT'],
+                },
+              },
+            },
+            {
+              id: 'tc_prof_wa',
+              type: 'function',
+              function: {
+                name: 'get_caller_profile',
+                arguments: {},
+              },
+            },
+          ],
+        },
+      },
+    });
+    expect(reqRes.statusCode).toBe(200);
+    const reqBody = reqRes.json();
+    const waPrompt = JSON.parse(reqBody.results[0].result);
+    const callerInfo = JSON.parse(reqBody.results[1].result);
+    expect(waPrompt.ok).toBe(true);
+    expect(waPrompt.baselineTimestampIso).toBeTruthy();
+
+    // 2. Before user uploads anything -> wait_for_whatsapp_document returns stillWaiting: true
+    const emptyWaitRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_wa_docs_1', customer: { number: '+27658019999' } },
+          toolCallList: [
+            {
+              id: 'tc_wait_empty',
+              type: 'function',
+              function: {
+                name: 'wait_for_whatsapp_document',
+                arguments: {
+                  sinceIso: waPrompt.baselineTimestampIso,
+                  waitSeconds: 0.2,
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+    const emptyWait = JSON.parse(emptyWaitRes.json().results[0].result);
+    expect(emptyWait.received).toBe(false);
+    expect(emptyWait.stillWaiting).toBe(true);
+
+    // 3. Simulate user sending their CV via WhatsApp (synced into Supporting Documents Vault)
+    const cvTs = new Date(Date.parse(waPrompt.baselineTimestampIso) + 500).toISOString();
+    platformStore.getState().supportingDocuments.push({
+      id: `doc_cv_${Date.now()}`,
+      userUid: callerInfo.userUid,
+      agentType: 'JOB_AGENT',
+      docType: 'CV',
+      label: 'Lameck Ndhlovu CV',
+      fileName: 'Lameck_Ndhlovu_CV.pdf',
+      storedFileName: 'lameck_cv.pdf',
+      mimeType: 'application/pdf',
+      fileSizeBytes: 84210,
+      downloadUrl: 'https://storage.googleapis.com/mock/lameck_cv.pdf',
+      createdAt: cvTs,
+    });
+
+    const cvWaitRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_wa_docs_1', customer: { number: '+27658019999' } },
+          toolCallList: [
+            {
+              id: 'tc_wait_cv',
+              type: 'function',
+              function: {
+                name: 'wait_for_whatsapp_document',
+                arguments: {
+                  sinceIso: waPrompt.baselineTimestampIso,
+                  expectedKind: 'CV',
+                  waitSeconds: 0.5,
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+    const cvWait = JSON.parse(cvWaitRes.json().results[0].result);
+    expect(cvWait.received).toBe(true);
+    expect(cvWait.hasCv).toBe(true);
+    expect(cvWait.newlyReceived).toHaveLength(1);
+    expect(cvWait.newlyReceived[0].fileName).toContain('Lameck Ndhlovu');
+    expect(cvWait.newlyReceived[0].fileName).toContain('.pdf');
+    expect(cvWait.confirmationHint).toContain('supporting documents');
+
+    // 4. Simulate user sending supporting documents (Degree Certificate + Passport)
+    const certTs = new Date(Date.parse(cvWait.nextSuggestedTimestampIso) + 500).toISOString();
+    platformStore.getState().supportingDocuments.push(
+      {
+        id: `doc_cert_${Date.now()}`,
+        userUid: callerInfo.userUid,
+        agentType: 'JOB_AGENT',
+        docType: 'CERTIFICATE',
+        label: 'BSc Computer Science Certificate',
+        fileName: 'BSc_Certificate.pdf',
+        storedFileName: 'bsc_cert.pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: 42100,
+        downloadUrl: 'https://storage.googleapis.com/mock/bsc_cert.pdf',
+        createdAt: certTs,
+      },
+      {
+        id: `doc_pass_${Date.now()}`,
+        userUid: callerInfo.userUid,
+        agentType: 'VISA_AGENT',
+        docType: 'PASSPORT',
+        label: 'Passport Copy',
+        fileName: 'Passport_Copy.pdf',
+        storedFileName: 'passport.pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: 51200,
+        downloadUrl: 'https://storage.googleapis.com/mock/passport.pdf',
+        createdAt: certTs,
+      },
+    );
+
+    const suppWaitRes = await app.apiServer.inject({
+      method: 'POST',
+      url: '/api/v1/vapi/tools',
+      payload: {
+        message: {
+          type: 'tool-calls',
+          call: { id: 'call_wa_docs_1', customer: { number: '+27658019999' } },
+          toolCallList: [
+            {
+              id: 'tc_wait_supp',
+              type: 'function',
+              function: {
+                name: 'wait_for_whatsapp_document',
+                arguments: {
+                  sinceIso: cvWait.nextSuggestedTimestampIso,
+                  expectedKind: 'SUPPORTING',
+                  waitSeconds: 0.5,
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+    const suppWait = JSON.parse(suppWaitRes.json().results[0].result);
+    expect(suppWait.received).toBe(true);
+    expect(suppWait.hasSupportingDocs).toBe(true);
+    expect(suppWait.newlyReceived).toHaveLength(2);
+    expect(suppWait.newlyReceived[0].fileName.toLowerCase()).toContain('bsc');
+    expect(suppWait.newlyReceived[1].fileName).toContain('Passport');
+    expect(suppWait.allDocumentsCount).toBeGreaterThanOrEqual(3);
   });
 });

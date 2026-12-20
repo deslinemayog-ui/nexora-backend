@@ -566,6 +566,156 @@ export class VapiVoiceService {
           };
         }
 
+        case 'request_whatsapp_documents': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          const requestedList = Array.isArray(args.documentTypes)
+            ? args.documentTypes.map((x) => String(x).trim()).filter(Boolean)
+            : ['CV', 'Supporting Documents (Certificates, Work Permit, ID or Passport)'];
+          const sendPromptNow = args.sendPromptNow !== false;
+          const baselineTimestampIso = new Date().toISOString();
+
+          const existingDocs = await whatsappAccountSyncService
+            .listUserDocuments({
+              userUid: caller.identity.userUid,
+              email: caller.email,
+              customerId: caller.customerId,
+              repository: this.deps.repository,
+            })
+            .catch(() => []);
+
+          let whatsappPromptSent = false;
+          if (sendPromptNow && /^\d{9,15}$/.test(caller.phoneDigits)) {
+            try {
+              await this.notifyCallerChannels({
+                phoneDigits: caller.phoneDigits,
+                subject: 'Nexora AI — Send Your CV & Supporting Documents on WhatsApp',
+                emailBody: '',
+                whatsappMessage: [
+                  `📎 *Nexora AI Phone Call — Send Your Documents Here*`,
+                  '',
+                  `Hi ${caller.fullName}, please reply to this WhatsApp chat with:`,
+                  `• ${requestedList.join('\n• ')}`,
+                  '',
+                  `As soon as you send each PDF or photo here, your voice assistant will confirm it live on the call.`,
+                ].join('\n'),
+              });
+              whatsappPromptSent = true;
+            } catch (err) {
+              logger.warn({ err }, 'Could not send WhatsApp document prompt during Vapi call');
+            }
+          }
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              ok: true,
+              whatsappPromptSent,
+              baselineTimestampIso,
+              existingDocumentsCount: existingDocs.length,
+              existingDocuments: existingDocs.slice(0, 8).map((d) => ({
+                docType: d.docType,
+                title: d.title,
+                fileName: formatWhatsAppFileName(d.fileName, d.title),
+                createdAt: d.createdAt,
+              })),
+              nextStepHint:
+                'Tell the caller to send their CV in the WhatsApp chat right now, and call wait_for_whatsapp_document with sinceIso set to baselineTimestampIso.',
+            }),
+          };
+        }
+
+        case 'wait_for_whatsapp_document': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          const sinceRaw = typeof args.sinceIso === 'string' ? args.sinceIso.trim() : '';
+          const parsedSince = sinceRaw ? Date.parse(sinceRaw) : Number.NaN;
+          const sinceMs = Number.isFinite(parsedSince) ? parsedSince : Date.now() - 120_000;
+          const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+          const requestedWaitSec = Number(args.waitSeconds ?? (isTestEnv ? 0.2 : 12));
+          const maxWaitMs = Math.max(100, Math.min(18_000, requestedWaitSec * 1000));
+          const pollIntervalMs = isTestEnv ? 50 : 1200;
+          const deadline = Date.now() + maxWaitMs;
+
+          let newlyReceived: Array<{
+            docType: string;
+            title: string;
+            fileName: string;
+            createdAt: string;
+          }> = [];
+          let latestDocs: Array<{
+            docType: string;
+            title: string;
+            fileName: string;
+            createdAt: string;
+          }> = [];
+
+          while (true) {
+            await platformStore.ensureFresh(1_500).catch(() => undefined);
+            const docs = await whatsappAccountSyncService
+              .listUserDocuments({
+                userUid: caller.identity.userUid,
+                email: caller.email,
+                customerId: caller.customerId,
+                repository: this.deps.repository,
+              })
+              .catch(() => []);
+
+            latestDocs = docs.map((d) => ({
+              docType: d.docType,
+              title: d.title,
+              fileName: formatWhatsAppFileName(d.fileName, d.title),
+              createdAt: d.createdAt,
+            }));
+
+            newlyReceived = latestDocs.filter((d) => {
+              const t = Date.parse(d.createdAt || '');
+              return Number.isFinite(t) && t > sinceMs;
+            });
+
+            if (newlyReceived.length > 0 || Date.now() >= deadline) {
+              break;
+            }
+            await new Promise((r) => setTimeout(r, pollIntervalMs));
+          }
+
+          const hasCv = latestDocs.some((d) => d.docType === 'CV');
+          const receivedCvNow = newlyReceived.some((d) => d.docType === 'CV');
+          const hasSupportingDocs = latestDocs.some((d) => d.docType !== 'CV');
+          const newestTs =
+            newlyReceived
+              .map((d) => Date.parse(d.createdAt || ''))
+              .filter((n) => Number.isFinite(n))
+              .sort((a, b) => b - a)[0] || Date.now();
+          const nextSuggestedTimestampIso = new Date(newestTs + 1).toISOString();
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              received: newlyReceived.length > 0,
+              stillWaiting: newlyReceived.length === 0,
+              newlyReceived,
+              hasCv,
+              hasSupportingDocs,
+              nextSuggestedTimestampIso,
+              allDocumentsCount: latestDocs.length,
+              allDocuments: latestDocs.slice(0, 10),
+              confirmationHint:
+                newlyReceived.length === 0
+                  ? 'No new file arrived yet. Tell the caller you are still listening on WhatsApp and ask them to let you know once they hit send.'
+                  : receivedCvNow
+                    ? `Confirm naturally that you just received their CV (${newlyReceived.map((d) => d.fileName).join(', ')}), and ask if they have any supporting documents like certificates, academic transcripts, work permit, ID, or passport to send on WhatsApp before applying.`
+                    : `Confirm naturally that you received their supporting document(s): ${newlyReceived.map((d) => d.fileName).join(', ')}, and ask if they have any more documents or if they are ready to search/apply.`,
+            }),
+          };
+        }
+
         case 'search_live_opportunities': {
           const agency = normalizeAgencyType(args.agency);
           const query = String(args.query || '').trim();
