@@ -74,6 +74,9 @@ export function normalizeAgencyType(raw?: unknown): AgentType {
   if (s === AgentType.VISA_AGENT || /VISA|RELOCAT|IMMIGR|SPONSOR/.test(s)) {
     return AgentType.VISA_AGENT;
   }
+  if (s === AgentType.INVESTOR_AGENT || /INVEST|FUND|VC|GRANT|ANGEL|CAPITAL|SEED/.test(s)) {
+    return AgentType.INVESTOR_AGENT;
+  }
   if (s === AgentType.BUSINESS_AGENT || /BUSINESS|GROW|LEAD|SALES|OUTREACH/.test(s)) {
     return AgentType.BUSINESS_AGENT;
   }
@@ -86,6 +89,8 @@ function agencyFriendlyLabel(agentType: AgentType): string {
       return 'Scholarships & Education';
     case AgentType.VISA_AGENT:
       return 'International Visa & Relocation';
+    case AgentType.INVESTOR_AGENT:
+      return 'Funding, Grants & Investors';
     case AgentType.BUSINESS_AGENT:
       return 'Business Growth & Outreach';
     case AgentType.JOB_AGENT:
@@ -865,6 +870,35 @@ export class VapiVoiceService {
               salary: j.salary || null,
               source: j.source,
             }));
+
+            if (items.length === 0) {
+              const regionTerm = /^(global|worldwide|any|remote)$/i.test(country) ? '' : country;
+              const webHits = await Promise.race([
+                autonomousWorkerService
+                  .searchLiveWeb(`${query} ${regionTerm}`.trim(), limit)
+                  .catch(() => []),
+                new Promise<Array<any>>((resolve) => setTimeout(() => resolve([]), 7000)),
+              ]);
+              if (webHits.length > 0) {
+                const webItems = webHits.slice(0, limit).map((h) => ({
+                  title: h.title,
+                  url: h.url,
+                  snippet: h.snippet?.slice(0, 180) || '',
+                }));
+                return {
+                  toolCallId,
+                  result: JSON.stringify({
+                    agency,
+                    query,
+                    country,
+                    count: webItems.length,
+                    opportunities: webItems,
+                    message: `Found ${webItems.length} live results matching ${query} in ${country}.`,
+                  }),
+                };
+              }
+            }
+
             return {
               toolCallId,
               result: JSON.stringify({
@@ -881,10 +915,15 @@ export class VapiVoiceService {
             };
           }
 
+          const regionTerm = /^(global|worldwide|any)$/i.test(country) ? '' : country;
           const webQuery =
             agency === AgentType.EDUCATION_AGENT
-              ? `${query} scholarship ${country} fully funded apply`
-              : `${query} visa sponsorship jobs ${country} licensed sponsors`;
+              ? `${query} scholarship ${regionTerm} fully funded apply`.trim()
+              : agency === AgentType.INVESTOR_AGENT
+                ? `${query} ${regionTerm} funding grants investors venture capital apply`.trim()
+                : agency === AgentType.BUSINESS_AGENT
+                  ? `${query} ${regionTerm} companies contact`.trim()
+                  : `${query} visa sponsorship jobs ${regionTerm} licensed sponsors`.trim();
           const hits = await Promise.race([
             autonomousWorkerService.searchLiveWeb(webQuery, limit).catch(() => []),
             new Promise<Array<any>>((resolve) => setTimeout(() => resolve([]), 7500)),

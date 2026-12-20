@@ -612,6 +612,87 @@ export class AutonomousWorkerService {
     query: string,
     maxResults = 6,
   ): Promise<Array<{ title: string; url: string; snippet: string }>> {
+    // 1. Primary: Gemini Google Search Grounding (reliable on cloud servers where DuckDuckGo returns 202 CAPTCHA)
+    const geminiApiKey = (process.env.GEMINI_API_KEY || process.env.GEMINI_LIVE_API_KEY || '').trim();
+    if (geminiApiKey) {
+      const geminiController = new AbortController();
+      const geminiTimer = setTimeout(() => geminiController.abort(), 6500);
+      try {
+        const geminiRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: geminiController.signal,
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    {
+                      text: `Search the web for: "${query}". Return ONLY a valid JSON array (no markdown fences) of up to ${maxResults} real, verified results found in search, each with {"title": string, "url": string, "snippet": string}. Only include real organizations/pages from search results.`,
+                    },
+                  ],
+                },
+              ],
+              tools: [{ google_search: {} }],
+              generationConfig: { temperature: 0.1 },
+            }),
+          },
+        );
+        if (geminiRes.ok) {
+          const data = (await geminiRes.json()) as any;
+          const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+          const chunks: Array<{ web?: { uri?: string; title?: string } }> =
+            data?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+
+          const parsed: Array<{ title: string; url: string; snippet: string }> = [];
+          const jsonMatch = rawText.match(/\[[\s\S]*\]/);
+          if (jsonMatch) {
+            try {
+              const arr = JSON.parse(jsonMatch[0]);
+              if (Array.isArray(arr)) {
+                for (const item of arr) {
+                  const title = String(item?.title || '').trim();
+                  const url = String(item?.url || '').trim();
+                  const snippet = String(item?.snippet || '').trim();
+                  if (title && url.startsWith('http')) {
+                    parsed.push({ title, url, snippet });
+                  }
+                }
+              }
+            } catch {
+              // Fall back to groundingChunks below
+            }
+          }
+
+          if (parsed.length > 0) {
+            return parsed.slice(0, maxResults);
+          }
+
+          const chunkResults: Array<{ title: string; url: string; snippet: string }> = [];
+          for (const c of chunks) {
+            const title = String(c?.web?.title || '').trim();
+            const uri = String(c?.web?.uri || '').trim();
+            if (title && uri.startsWith('http')) {
+              chunkResults.push({
+                title,
+                url: uri,
+                snippet: rawText.slice(0, 180),
+              });
+            }
+          }
+          if (chunkResults.length > 0) {
+            return chunkResults.slice(0, maxResults);
+          }
+        }
+      } catch (err) {
+        logger.debug({ query, err }, 'Gemini Google Search grounding fallback failed');
+      } finally {
+        clearTimeout(geminiTimer);
+      }
+    }
+
+    // 2. Fallback: DuckDuckGo HTML
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
 
