@@ -1298,6 +1298,7 @@ export class DocumentGeneratorService {
       buildCvHtml(false),
       fileName,
       `${options.isAcademic ? 'Academic CV' : 'Curriculum Vitae'} — ${options.candidateName}`,
+      { hideBrandFooter: true },
     );
 
     if (isMultiPage && res.estimatedPages < (options.requestedPages || 2)) {
@@ -1305,6 +1306,7 @@ export class DocumentGeneratorService {
         buildCvHtml(true),
         fileName,
         `${options.isAcademic ? 'Academic CV' : 'Curriculum Vitae'} — ${options.candidateName}`,
+        { hideBrandFooter: true },
       );
     }
 
@@ -1460,6 +1462,7 @@ export class DocumentGeneratorService {
       htmlContent,
       fileName,
       `Statement of Purpose — ${options.applicantName}`,
+      { hideBrandFooter: true },
     );
     return {
       ...res,
@@ -1655,6 +1658,7 @@ export class DocumentGeneratorService {
       htmlContent,
       fileName,
       `Relocation & Visa Dossier — ${options.applicantName}`,
+      { hideBrandFooter: true },
     );
     return {
       ...res,
@@ -1751,7 +1755,9 @@ export class DocumentGeneratorService {
 </body>
 </html>`;
 
-    return this.renderHtmlToPdf(htmlContent, fileName, docTitle);
+    return this.renderHtmlToPdf(htmlContent, fileName, docTitle, {
+      hideBrandFooter: agentType !== AgentType.INVESTOR_AGENT,
+    });
   }
 
   private markdownToStyledHtml(markdownText: string, accentColor: string): string {
@@ -1817,6 +1823,7 @@ export class DocumentGeneratorService {
     htmlContent: string,
     fileName: string,
     footerTitle: string,
+    options?: { hideBrandFooter?: boolean },
   ): Promise<GeneratedDocumentResult> {
     const filePath = path.join(this.docsDir, fileName);
     let browser: Browser | null = null;
@@ -1850,7 +1857,11 @@ export class DocumentGeneratorService {
           <style>${embeddedFontCss}</style>
           <div style="width:100%;font-family:'Montserrat',-apple-system,sans-serif;font-size:8px;color:#64748b;display:flex;justify-content:space-between;align-items:center;padding:0 16mm;">
             <span>${this.escapeHtml(footerTitle)}</span>
-            <span>Powered by <strong>Nexora AI</strong></span>
+            ${
+              options?.hideBrandFooter
+                ? '<span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>'
+                : '<span>Powered by <strong>Nexora AI</strong></span>'
+            }
           </div>
         `,
       });

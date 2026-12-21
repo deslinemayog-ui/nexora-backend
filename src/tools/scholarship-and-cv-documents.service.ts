@@ -539,8 +539,12 @@ export async function generateStructuredCvOptionsWithAI(
     [ctx.latestEditInstruction, ctx.portfolioUrl, ctx.notes].filter(Boolean).join('\n'),
   );
   const websiteContentBlock = await fetchWebsiteSummariesForCv(candidateUrls);
-  const mentionsNexora = /\bnexora\b/i.test(`${ctx.latestEditInstruction || ''} ${ctx.notes || ''}`);
-  const nexoraReferenceBlock = mentionsNexora
+  const combinedInstructions = `${ctx.latestEditInstruction || ''} ${ctx.notes || ''}`;
+  const mentionsNexoraAsOwnProject =
+    /\b(add|include|put|list|feature)\b.{0,35}\bnexora\b|\bnexora\b.{0,35}\b(as\s+(?:a|my)\s+project|project|portfolio|experience|worked\s+on|built|developed)\b/i.test(
+      combinedInstructions,
+    );
+  const nexoraReferenceBlock = mentionsNexoraAsOwnProject
     ? `\nVERIFIED NEXORA AI PROJECT REFERENCE (use ONLY if the candidate asked to include Nexora AI as their project — keep it strictly separate from PlayMyJam or other apps):
 - Project Name: Nexora AI (https://nexora.empirelabs.digital)
 - What it is: Autonomous multi-agent AI workforce platform for end-to-end job applications, ATS-optimized CV synthesis, international visa/relocation dossiers, scholarship applications, and B2B lead discovery & outreach.
