@@ -25,6 +25,7 @@ import { MeetingAgentChatView } from './components/MeetingAgentChatView';
 import { GrowBusinessView } from './components/GrowBusinessView';
 import { NotificationsBell } from './components/NotificationsBell';
 import { SupportingDocsModal, type SupportingDocItem } from './components/SupportingDocsModal';
+import { EmailSenderModal } from './components/EmailSenderModal';
 import { InvestmentCommitteeSimulator } from './components/InvestmentCommitteeSimulator';
 import { JobPrerequisiteForm } from './components/JobPrerequisiteForm';
 import {
@@ -333,6 +334,7 @@ export const App: React.FC = () => {
   const [pendingAssignmentPrereqId, setPendingAssignmentPrereqId] = useState<string | null>(null);
   const [assignmentsRefreshKey, setAssignmentsRefreshKey] = useState(0);
   const [showSupportingDocsModal, setShowSupportingDocsModal] = useState(false);
+  const [showEmailSenderModal, setShowEmailSenderModal] = useState(false);
   const [supportingDocs, setSupportingDocs] = useState<SupportingDocItem[]>([]);
   const [savedTranscripts, setSavedTranscripts] = useState<any[]>([]);
   const [portalInterviewsCount, setPortalInterviewsCount] = useState(0);
@@ -1146,6 +1148,10 @@ export const App: React.FC = () => {
     }
     if (qView === 'supporting-docs') {
       setShowSupportingDocsModal(true);
+      return;
+    }
+    if (qView === 'email-sender') {
+      setShowEmailSenderModal(true);
       return;
     }
     if (qView === 'whatsapp-sync') {
@@ -4425,6 +4431,27 @@ export const App: React.FC = () => {
           >
             <UploadCloud className="w-4 h-4 text-cyan-400" />
             <span>Supporting Docs</span>
+          </a>
+          <a
+            href="/app?view=email-sender"
+            onClick={(e) => {
+              if (!shouldHandleSpaNav(e)) return;
+              e.preventDefault();
+              if (!currentUser) {
+                setShowAuthModal(true);
+                return;
+              }
+              setShowEmailSenderModal(true);
+              syncAppUrl('/app?view=email-sender');
+              if (typeof window !== 'undefined' && window.innerWidth <= 900) {
+                setSidebarCollapsed(true);
+              }
+            }}
+            className="sidebar-action-btn"
+            style={{ textDecoration: 'none' }}
+          >
+            <Mail className="w-4 h-4 text-emerald-400" />
+            <span>My Email Sender</span>
           </a>
           <a
             href="/app?view=whatsapp-sync"
@@ -7870,6 +7897,17 @@ export const App: React.FC = () => {
       )}
 
       {/* F. Confirmation Modal (Logout, Delete Task, Clear All, Submit) */}
+      <EmailSenderModal
+        isOpen={showEmailSenderModal}
+        userUid={currentUser?.uid}
+        userEmail={currentUser?.email}
+        userName={currentUser?.displayName}
+        apiBaseUrl={API_BASE_URL}
+        onClose={() => {
+          setShowEmailSenderModal(false);
+          syncAppUrl(getUrlForMainView(activeMainView));
+        }}
+      />
       <SupportingDocsModal
         isOpen={showSupportingDocsModal}
         userUid={currentUser?.uid || 'guest-user'}

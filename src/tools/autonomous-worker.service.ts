@@ -3469,6 +3469,8 @@ export class AutonomousWorkerService {
           attachments: attachments.length > 0 ? attachments : undefined,
           pitchRoomUrl,
           pitchRoomWatermark,
+          senderUserUid: customerId ? this.sessionUserUids.get(customerId) || customerId : undefined,
+          senderCustomerId: customerId || undefined,
         });
 
         return {

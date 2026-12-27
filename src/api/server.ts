@@ -60,6 +60,7 @@ import { registerHireAgentRoutes } from './hire-agent.routes';
 import { registerLiveInterviewWebSocket } from './live-interview.ws';
 import { registerPitchRoomRoutes } from './pitch-room.routes';
 import { registerVapiRoutes } from './vapi.routes';
+import { registerClientEmailRoutes } from './client-email.routes';
 import { logger } from '../utils/logger';
 
 export interface ApiServerDependencies {
@@ -2297,6 +2298,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   });
 
   registerPitchRoomRoutes(app);
+  registerClientEmailRoutes(app);
   registerVapiRoutes(app, {
     repository: deps.repository,
     customerService: deps.customerService,

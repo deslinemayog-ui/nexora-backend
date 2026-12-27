@@ -2908,6 +2908,8 @@ Return ONLY valid JSON:
       subject: params.subject,
       html: finalHtml,
       replyTo: resolvedReplyTo,
+      senderUserUid: campaign.userUid,
+      fromName: senderHeader,
       ...(hasBrochureFile && brochurePath
         ? {
             attachments: [

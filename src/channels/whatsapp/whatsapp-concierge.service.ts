@@ -5,6 +5,8 @@ import { businessGrowthStore } from '../../modules/business-growth/business-grow
 import { businessGrowthService } from '../../modules/business-growth/business-growth.service';
 import { hireAgentService } from '../../modules/hire-agent/hire-agent.service';
 import { autopilotService, type AutopilotAgentType } from '../../tools/autopilot.service';
+import { clientEmailSenderService } from '../../tools/client-email-sender.service';
+import { sendMail } from '../../tools/email.service';
 import { createOutboundVapiCall } from '../../modules/vapi/vapi.assistant-config';
 import { evaluateInvestorConflictsAndPolymorph } from '../../tools/investor-conflict-shield.service';
 import { investorDiscoveryService } from '../../tools/investor-discovery.service';
@@ -128,12 +130,18 @@ interface ActiveGrowWizardSession {
   updatedAtMs: number;
 }
 
+interface ActiveEmailSmtpSession {
+  kind: 'EMAIL_SMTP_SETUP';
+  updatedAtMs: number;
+}
+
 type ActiveWhatsAppSession =
   | ActiveInvestorChallengeSession
   | ActiveMeetingWizardSession
   | ActiveRedesignBriefSession
   | ActiveSubmissionCountSession
-  | ActiveGrowWizardSession;
+  | ActiveGrowWizardSession
+  | ActiveEmailSmtpSession;
 
 const SESSION_TTL_MS = 45 * 60 * 1000;
 const WORKSPACE_CONTEXT_TTL_MS = 90 * 60 * 1000;
@@ -362,10 +370,10 @@ export class WhatsAppConciergeService {
     const hourlyRate = pricing?.tavusHourlyRateUsd ?? 15;
     const webBase = getPublicWebBaseUrl();
     const accountSummary = identity.isWebLinked
-      ? `Synced · ${identity.email || identity.displayName || identity.userUid}`
+      ? `🟢${identity.email || identity.displayName || identity.userUid}`
       : identity.email
-        ? `Instant · ${identity.email}`
-        : `Instant · Tap Account & Sync to link Web`;
+        ? `🟢 ${identity.email}`
+        : `🟢 Tap Account & Sync to link Web`;
 
     const introLine = nativeGreeting
       ? `👋 ${nativeGreeting} *Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`
@@ -373,19 +381,19 @@ export class WhatsAppConciergeService {
 
     const infoBox = [
       '╭──────────────────────────────',
-      '│ 🔗 *Website*',
+      '│ *Website*',
       `│ ${webBase}`,
       '├──────────────────────────────',
-      '│ 📞 *Phone Call*',
+      '│ *Phone Call*',
       '│ 🟢 `+27 (87) 723 9507`',
       '├──────────────────────────────',
-      '│ 👤 *Account*',
+      '│ *Account*',
       `│ ${accountSummary}`,
       '├──────────────────────────────',
-      '│ 💰 *Wallet*',
+      '│ *Wallet*',
       `│ 🟢 \`$${wallet.balanceDollars}\``,
       '├──────────────────────────────',
-      '│ 📁 *Workspace*',
+      '│ *Workspace*',
       `│ 🟢 \`${overview.documents.length}\` docs  ·  🟢 \`${overview.tasks.length}\` tasks`,
       '╰──────────────────────────────',
     ].join('\n');
@@ -393,7 +401,7 @@ export class WhatsAppConciergeService {
     const body = waCardSections([
       introLine,
       infoBox,
-      `✅ *How to start:*\n📄 Send your CV (PDF or photo)\n🎙️ Send a voice note with your goal\n📞 Or call 🟢 \`+27 (87) 723 9507\` to speak live with our AI Voice Specialist\n📋 Or tap *Open Nexora Menu* below`,
+      `✅ *How to start:*\n✅ Send your CV (PDF or photo)\n✅ Send a voice note with your goal\n✅ Or call 🟢 \`+27 (87) 723 9507\` to speak live with our AI Voice Specialist\n✅ Or tap *Open Nexora Menu* below`,
     ]);
 
     return {
@@ -956,6 +964,11 @@ export class WhatsAppConciergeService {
       return this.triggerOutboundVapiCallForUser(identity);
     }
 
+    // 5.6. Client Email Sender ("My Email Sender" / "Connect Email")
+    if (!hasMedia && /^(?:email\s+sender|connect\s+(?:my\s+)?email|my\s+email\s+sender|smtp\s+setup)$/i.test(text)) {
+      return this.buildEmailSenderView(identity, customerId);
+    }
+
     // 6. Active Interactive Sessions (Submission Count / Redesign Brief / Investor Challenge / Meeting Wizard)
     const activeSession = this.getSession(phone);
     if (activeSession?.kind === 'SUBMISSION_COUNT' && !hasMedia) {
@@ -991,6 +1004,9 @@ export class WhatsAppConciergeService {
           activeSession.agentType,
         );
       }
+    }
+    if (activeSession?.kind === 'EMAIL_SMTP_SETUP' && !hasMedia) {
+      return this.handleWhatsAppSmtpInput(identity, customerId, text);
     }
     if (activeSession?.kind === 'REDESIGN_BRIEF') {
       return this.executeAiRedesign(activeSession, identity, text);
@@ -1149,21 +1165,29 @@ export class WhatsAppConciergeService {
     if (actionId === 'NAV_AUTOPILOT') return this.handleAutopilotCommand(identity, '');
     if (actionId === 'NAV_LOGIN') return this.buildLoginFlow(identity);
     if (actionId === 'NAV_CALL_ME_NOW') return this.triggerOutboundVapiCallForUser(identity);
+    if (actionId === 'NAV_EMAIL_SENDER') return this.buildEmailSenderView(identity, customerId);
+    if (actionId === 'NAV_EMAIL_SMTP') return this.startWhatsAppSmtpWizard(identity);
+    if (actionId === 'NAV_EMAIL_TEST') return this.sendWhatsAppEmailSenderTest(identity, customerId);
+    if (actionId === 'NAV_EMAIL_DISCONNECT') return this.disconnectWhatsAppEmailSender(identity, customerId);
     if (actionId === 'NAV_WORKSPACE_MORE') {
+      const emailCfg = await clientEmailSenderService
+        .getPublicConfig({ userUid: identity.userUid, customerId })
+        .catch(() => null);
       return interactiveResult(
         {
           kind: 'buttons',
-          header: 'Autopilot & Account',
+          header: 'Autopilot, Email & Account',
           body: waCardSections([
             waBorderedRows([
               ['Account', identity.isWebLinked ? identity.email || 'Synced' : 'Instant WhatsApp'],
+              ['Email Sender', emailCfg?.connected && emailCfg.email ? emailCfg.email : 'Nexora Default'],
               ['Autopilot', 'Daily automated applications'],
             ]),
           ]),
           buttons: [
+            { id: 'NAV_EMAIL_SENDER', title: 'My Email Sender' },
             { id: 'NAV_AUTOPILOT', title: 'Morning Autopilot' },
             { id: 'NAV_LOGIN', title: 'Account & Web Sync' },
-            { id: 'NAV_MENU', title: 'Main Menu' },
           ],
         },
         AgentType.RESEARCH_AGENT,
@@ -4061,6 +4085,195 @@ export class WhatsAppConciergeService {
         },
       );
     }
+  }
+
+  private async buildEmailSenderView(
+    identity: ResolvedWhatsAppIdentity,
+    customerId: string,
+  ): Promise<ConciergeHandlingResult> {
+    const cfg = await clientEmailSenderService.getPublicConfig({
+      userUid: identity.userUid,
+      customerId,
+    });
+    const webUrl = clientEmailSenderService.getConnectPageUrl(identity.userUid);
+
+    if (cfg.connected && cfg.email) {
+      return interactiveResult({
+        kind: 'buttons',
+        header: '📧 My Email Sender',
+        body: waCardSections([
+          waBorderedRows([
+            ['Status', '✅ Connected & Verified'],
+            ['Sending From', cfg.email],
+            ['Provider', cfg.provider || 'CUSTOM_SMTP'],
+          ]),
+          waCallout(
+            `All your job applications and business outreach emails will send directly from *${cfg.email}*.\n\nManage Gmail/Outlook OAuth anytime on Web: ${webUrl}`,
+          ),
+        ]),
+        buttons: [
+          { id: 'NAV_EMAIL_TEST', title: 'Send Test Email' },
+          { id: 'NAV_EMAIL_DISCONNECT', title: 'Disconnect Email' },
+          { id: 'NAV_MENU', title: 'Main Menu' },
+        ],
+      });
+    }
+
+    return interactiveResult({
+      kind: 'buttons',
+      header: '📧 Connect Your Email',
+      body: waCardSections([
+        waBorderedRows([
+          ['Current Sender', 'Nexora Default'],
+          ['Options', 'Gmail / Outlook OAuth (Web) or Custom SMTP'],
+        ]),
+        waCallout(
+          `Send applications and B2B outreach directly from your own email address!\n\n• For *1-Click Gmail / Outlook OAuth*, open:\n${webUrl}\n\n• Or tap *Setup SMTP Here* to connect your Zoho / cPanel / Gmail App Password right in WhatsApp.`,
+        ),
+      ]),
+      buttons: [
+        { id: 'NAV_EMAIL_SMTP', title: 'Setup SMTP Here' },
+        { id: 'NAV_MENU', title: 'Main Menu' },
+      ],
+    });
+  }
+
+  private async startWhatsAppSmtpWizard(
+    identity: ResolvedWhatsAppIdentity,
+  ): Promise<ConciergeHandlingResult> {
+    this.activeSessions.set(identity.phoneDigits, {
+      kind: 'EMAIL_SMTP_SETUP',
+      updatedAtMs: Date.now(),
+    });
+    return interactiveResult({
+      kind: 'buttons',
+      header: 'SMTP Setup (1 Step)',
+      body: waCardSections([
+        waCallout(
+          'Reply with your SMTP details separated by `|`:\n\n`host | port | email | password`\n\n*Examples:*\n• Zoho: `smtp.zoho.com | 465 | you@company.com | your_app_password`\n• Gmail: `smtp.gmail.com | 465 | you@gmail.com | 16_char_app_password`\n• Outlook: `smtp.office365.com | 587 | you@outlook.com | password`',
+        ),
+      ]),
+      buttons: [{ id: 'NAV_MENU', title: 'Cancel' }],
+    });
+  }
+
+  private async handleWhatsAppSmtpInput(
+    identity: ResolvedWhatsAppIdentity,
+    customerId: string,
+    text: string,
+  ): Promise<ConciergeHandlingResult> {
+    const parts = text
+      .split('|')
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    if (parts.length < 4) {
+      return interactiveResult({
+        kind: 'buttons',
+        header: 'Invalid SMTP Format',
+        body: waCardSections([
+          waCallout(
+            'Please send all 4 fields separated by `|`:\n`host | port | email | password`\n\nExample:\n`smtp.zoho.com | 465 | info@yourcompany.com | AppPassword123`',
+          ),
+        ]),
+        buttons: [{ id: 'NAV_MENU', title: 'Cancel' }],
+      });
+    }
+
+    const [smtpHost, portStr, email, ...passParts] = parts;
+    const smtpPass = passParts.join('|').trim();
+    const smtpPort = Number(portStr) || 465;
+
+    if (!email || !email.includes('@')) {
+      return interactiveResult({
+        kind: 'buttons',
+        header: 'Invalid Email',
+        body: waCardSections([waCallout('The 3rd field must be a valid email address.')]),
+        buttons: [{ id: 'NAV_MENU', title: 'Cancel' }],
+      });
+    }
+
+    try {
+      await clientEmailSenderService.saveCustomSmtp({
+        userUid: identity.userUid,
+        customerId,
+        email,
+        displayName: identity.displayName || undefined,
+        smtpHost: smtpHost!,
+        smtpPort,
+        smtpSecure: smtpPort === 465,
+        smtpUser: email,
+        smtpPass,
+      });
+      this.activeSessions.delete(identity.phoneDigits);
+      return this.buildEmailSenderView(identity, customerId);
+    } catch (err: any) {
+      return interactiveResult({
+        kind: 'buttons',
+        header: 'SMTP Verification Failed',
+        body: waCardSections([
+          waCallout(
+            `Could not verify SMTP login (${err?.message || 'connection rejected'}).\n\nDouble-check host, port, and App Password and try again, or tap Cancel.`,
+          ),
+        ]),
+        buttons: [{ id: 'NAV_MENU', title: 'Cancel' }],
+      });
+    }
+  }
+
+  private async sendWhatsAppEmailSenderTest(
+    identity: ResolvedWhatsAppIdentity,
+    customerId: string,
+  ): Promise<ConciergeHandlingResult> {
+    const cfg = await clientEmailSenderService.getPublicConfig({
+      userUid: identity.userUid,
+      customerId,
+    });
+    if (!cfg.connected || !cfg.email) {
+      return this.buildEmailSenderView(identity, customerId);
+    }
+    try {
+      await sendMail({
+        to: cfg.email,
+        subject: 'Nexora AI — Test Email From Your Connected Inbox',
+        html: `<p>Hi${cfg.displayName ? ` ${cfg.displayName}` : ''},</p><p>Your Nexora AI email sender (<strong>${cfg.email}</strong>) is working!</p>`,
+        senderUserUid: identity.userUid,
+        senderCustomerId: customerId,
+        fromName: cfg.displayName,
+      });
+      return interactiveResult({
+        kind: 'buttons',
+        header: '✅ Test Email Sent',
+        body: waCardSections([
+          waCallout(`Sent a test email from *${cfg.email}* to *${cfg.email}*. Check your inbox & Sent folder!`),
+        ]),
+        buttons: [
+          { id: 'NAV_EMAIL_SENDER', title: 'Email Settings' },
+          { id: 'NAV_MENU', title: 'Main Menu' },
+        ],
+      });
+    } catch (err: any) {
+      return interactiveResult({
+        kind: 'buttons',
+        header: 'Test Email Failed',
+        body: waCardSections([waCallout(err?.message || 'Could not send test email.')]),
+        buttons: [
+          { id: 'NAV_EMAIL_SENDER', title: 'Email Settings' },
+          { id: 'NAV_MENU', title: 'Main Menu' },
+        ],
+      });
+    }
+  }
+
+  private async disconnectWhatsAppEmailSender(
+    identity: ResolvedWhatsAppIdentity,
+    customerId: string,
+  ): Promise<ConciergeHandlingResult> {
+    await clientEmailSenderService.disconnect({
+      userUid: identity.userUid,
+      customerId,
+    });
+    return this.buildEmailSenderView(identity, customerId);
   }
 }
 

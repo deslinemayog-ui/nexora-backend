@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import nodemailer, { type SendMailOptions as NodemailerSendMailOptions } from 'nodemailer';
 import { logger } from '../utils/logger';
+import { clientEmailSenderService } from './client-email-sender.service';
 
 export interface EmailDeliveryConfig {
   mode: 'TEST' | 'LIVE';
@@ -127,6 +128,9 @@ export interface SendMailOptions {
   inReplyTo?: string;
   references?: string | string[];
   attachments?: NodemailerSendMailOptions['attachments'];
+  senderUserUid?: string;
+  senderCustomerId?: string;
+  fromName?: string;
 }
 
 let sharedSmtpTransporter: ReturnType<typeof nodemailer.createTransport> | null = null;
@@ -230,7 +234,40 @@ export const sendMail = async ({
   inReplyTo,
   references,
   attachments,
+  senderUserUid,
+  senderCustomerId,
+  fromName,
 }: SendMailOptions): Promise<{ to: string; status: string; messageId?: string; response?: string }> => {
+  if (senderUserUid || senderCustomerId) {
+    try {
+      const clientRes = await clientEmailSenderService.trySendWithClientSender({
+        userUid: senderUserUid,
+        customerId: senderCustomerId,
+        to,
+        subject,
+        html,
+        replyTo,
+        inReplyTo,
+        references,
+        fromName,
+        attachments,
+      });
+      if (clientRes.handled) {
+        return {
+          to: clientRes.to,
+          status: clientRes.status,
+          messageId: clientRes.messageId,
+          response: clientRes.response,
+        };
+      }
+    } catch (clientErr) {
+      logger.warn(
+        { err: clientErr, senderUserUid, senderCustomerId, to },
+        'Client email sender failed; falling back to Nexora default sender',
+      );
+    }
+  }
+
   if (process.env.EMAIL_PROVIDER === 'resend' && process.env.RESEND_API_KEY?.trim()) {
     return sendViaResendApi({ to, html, subject, replyTo, inReplyTo, references, attachments });
   }
@@ -306,6 +343,8 @@ export interface BehalfEmailPayload {
   salesRoomUrl?: string;
   salesRoomRepName?: string;
   optOutNotice?: string;
+  senderUserUid?: string;
+  senderCustomerId?: string;
 }
 
 /**
@@ -608,6 +647,9 @@ export const sendApplicationEmailOnBehalfOfUser = async (
     subject: finalSubject,
     html,
     attachments: payload.attachments,
+    senderUserUid: payload.senderUserUid,
+    senderCustomerId: payload.senderCustomerId,
+    fromName: payload.applicantName,
   });
 
   return {
