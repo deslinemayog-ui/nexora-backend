@@ -379,29 +379,45 @@ export class WhatsAppConciergeService {
       ? `👋 ${nativeGreeting} *Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`
       : `👋 *Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`;
 
+    const webDisplay = webBase.replace(/^https?:\/\//i, '');
+    const accountDisplay = (
+      identity.isWebLinked
+        ? identity.email || identity.displayName || identity.userUid
+        : identity.email || 'Tap Account & Sync'
+    ).slice(0, 29);
+
+    const boxRows: Array<[string, string]> = [
+      ['Website', webDisplay],
+      ['Phone Call', '+27 (87) 723 9507'],
+      ['Account', accountDisplay],
+      ['Wallet', `$${wallet.balanceDollars}`],
+      ['Workspace', `${overview.documents.length} docs · ${overview.tasks.length} tasks`],
+    ];
+    const boxWidth = Math.max(
+      27,
+      ...boxRows.flatMap(([k, v]) => [k.length, v.length]),
+    );
+    const padLine = (txt: string) => `│ ${txt.padEnd(boxWidth, ' ')} │`;
+    const topBorder = `╭${'─'.repeat(boxWidth + 2)}╮`;
+    const midBorder = `├${'─'.repeat(boxWidth + 2)}┤`;
+    const botBorder = `╰${'─'.repeat(boxWidth + 2)}╯`;
+
     const infoBox = [
-      '╭──────────────────────────╮',
-      '│ *Website*                 │',
-      `│ 🟢 ${webBase} │`,
-      '├──────────────────────────┤',
-      '│ *Phone Call*              │',
-      '│ 🟢 `+27 (87) 723 9507`    │',
-      '├──────────────────────────┤',
-      '│ *Account*                 │',
-      `│ ${accountSummary} │`,
-      '├──────────────────────────┤',
-      '│ *Wallet*                  │',
-      `│ 🟢 \`$${wallet.balanceDollars}\`                │`,
-      '├──────────────────────────┤',
-      '│ *Workspace*               │',
-      `│ 🟢 \`${overview.documents.length}\` docs · 🟢 \`${overview.tasks.length}\` tasks │`,
-      '╰──────────────────────────╯',
+      '```',
+      topBorder,
+      ...boxRows.flatMap(([label, val], idx) => [
+        padLine(label),
+        padLine(val),
+        ...(idx < boxRows.length - 1 ? [midBorder] : []),
+      ]),
+      botBorder,
+      '```',
     ].join('\n');
 
     const body = waCardSections([
       introLine,
       infoBox,
-      `✅ *How to start:*\n✅ Send your CV (PDF or photo)\n✅ Send a voice note with your goal\n✅ Or call 🟢 \`+27 (87) 723 9507\` to speak live with our AI Voice Specialist\n✅ Or tap *Open Nexora Menu* below`,
+      `✅ *How to start:*\n✅ Send your CV (PDF or photo)\n✅ Send a voice note with your goal\n✅ Or call 🟢 \`+27 (87) 723 9507\`\n✅ Web: ${webBase}\n✅ Or tap *Open Nexora Menu* below`,
     ]);
 
     return {

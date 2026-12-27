@@ -973,8 +973,8 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     });
     expect(hiIntro.responseText).toContain('Welcome to Nexora AI!');
     expect(hiIntro.responseText).toContain('https://nexora.empirelabs.digital');
-    expect(hiIntro.responseText).toContain('│ *Website*');
-    expect(hiIntro.responseText).toContain('https://nexora.empirelabs.digital');
+    expect(hiIntro.responseText).toContain('│ Website');
+    expect(hiIntro.responseText).toContain('╰─');
 
     // 9. Web-only feature redirect (proctored assessment / company dashboard) returns native CTA URL button
     const webOnlyRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
