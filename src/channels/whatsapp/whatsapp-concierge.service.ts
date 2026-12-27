@@ -372,22 +372,22 @@ export class WhatsAppConciergeService {
       : `👋 *Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`;
 
     const infoBox = [
-      '╭────────────────────────',
+      '╭──────────────────────────────',
       '│ 🔗 *Website*',
       `│ ${webBase}`,
-      '│',
+      '├──────────────────────────────',
       '│ 📞 *Phone Call*',
       '│ 🟢 `+27 (87) 723 9507`',
-      '│',
+      '├──────────────────────────────',
       '│ 👤 *Account*',
       `│ ${accountSummary}`,
-      '│',
+      '├──────────────────────────────',
       '│ 💰 *Wallet*',
       `│ 🟢 \`$${wallet.balanceDollars}\``,
-      '│',
+      '├──────────────────────────────',
       '│ 📁 *Workspace*',
       `│ 🟢 \`${overview.documents.length}\` docs  ·  🟢 \`${overview.tasks.length}\` tasks`,
-      '╰────────────────────────',
+      '╰──────────────────────────────',
     ].join('\n');
 
     const body = waCardSections([
