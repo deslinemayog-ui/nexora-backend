@@ -419,21 +419,21 @@ export class WhatsAppConciergeService {
               title: '💼 AI Job Agent',
               description: 'Match your CV & apply to verified jobs ($0.25/sub)',
             },
-            {
-              id: 'NAV_AGENT_VISA',
-              title: '✈️ Visa & Relocation',
-              description: 'Build visa dossier & apply to sponsors ($2.00/sub)',
-            },
+            // {
+            //   id: 'NAV_AGENT_VISA',
+            //   title: '✈️ Visa & Relocation',
+            //   description: 'Build visa dossier & apply to sponsors ($2.00/sub)',
+            // },
             {
               id: 'NAV_AGENT_GROW',
               title: '📈 Grow My Business',
               description: 'Find B2B leads, send emails & fill forms ($0.25/lead)',
             },
-            {
-              id: 'NAV_AGENT_EDU',
-              title: '🎓 Scholarship Agent',
-              description: 'SOPs, academic CVs & scholarship apps ($1.00/sub)',
-            },
+            // {
+            //   id: 'NAV_AGENT_EDU',
+            //   title: '🎓 Scholarship Agent',
+            //   description: 'SOPs, academic CVs & scholarship apps ($1.00/sub)',
+            // },
             {
               id: 'NAV_AGENT_MEETING',
               title: '🎥 AI Meeting Agent',

@@ -1,0 +1,228 @@
+OpenClaw is now publicly accessible over HTTPS at:                                                             
+     https://envestors.co.uk/visa-endorsement/                                                                                                          
+- Control UI (Browser): https://34-67-4-255.sslip.io                                                           
+- WebSocket (Apps / CLI): wss://34-67-4-255.sslip.io                                                           
+                                                                                                               
+### What was configured and verified                                                                           
+                                                                                                               
+- Caddy HTTPS reverse proxy (/etc/caddy/Caddyfile, backup at /etc/caddy/Caddyfile.bak): Installed and enabled  
+  caddy.service on ports 80/443 with an automatically issued Let's Encrypt TLS certificate for                 
+  34-67-4-255.sslip.io, automatic HTTP → HTTPS (308) redirects, WebSocket proxying to 127.0.0.1:18789, and     
+  spoof-resistant X-Forwarded-For client IP headers.                                                           
+- OpenClaw Gateway settings (~/.openclaw/openclaw.json):                                                       
+    - Kept gateway.bind on loopback (127.0.0.1:18789 / [::1]:18789) so port 18789 is not directly exposed.     
+    - Set gateway.publicOrigin to "https://34-67-4-255.sslip.io".                                              
+    - Set gateway.trustedProxies to ["127.0.0.1", "::1"].                                                      
+- Service persistence: Enabled systemd user lingering (loginctl enable-linger marimakhonzani) so the OpenClaw  
+  Gateway user service keeps running after SSH sessions close.                                                 
+- Live checks passed: Verified HTTP/2 200 over HTTPS, wss:// WebSocket upgrade + connect.challenge handshake,  
+  openclaw config validate, and openclaw security audit (0 critical · 0 warn).                                 
+                                                                                                               
+### Connecting a new browser or device                                                                         
+                                                                                                               
+1. Open https://34-67-4-255.sslip.io in your browser.                                                          
+2. Click Pair this browser to display a one-time pairing code (for example ABCD-EFGH), then run this in an SSH 
+   terminal on mrcapablehacks (only for a code shown in your own browser):                                     
+   ```bash                                                                                                     
+     openclaw pair ABCD-EFGH                                                                                   
+   ```                                                                                                         
+   (Alternatively, enter your Gateway token on the sign-in screen and approve the new browser from an          
+   already-signed-in admin session under Devices, or via openclaw devices list and openclaw devices approve    
+   <requestId>.)                                                                                               
+                                                                                                               
+Tip: If 34.67.4.255 is currently an ephemeral Google Cloud external IP, promote it to a Static External IP in  
+GCP Console (VPC network → IP addresses) so your https://34-67-4-255.sslip.io URL stays the same if you ever   
+stop and start the VM.                                                                                         
+
+                                                                                                               
+openclaw pair HKT2-F4U3                                                                                        
+                                                                                                               
+
+Checking the openclaw pair CLI options before approving HKT2-F4U3.                                             
+
+Approving browser pairing code HKT2-F4U3 on the Gateway.                                                       
+
+Approved HKT2-F4U3 — your browser at https://34-67-4-255.sslip.io should connect automatically within a few    
+seconds.                                                                                                       
+                                                                                                               
+Paired browser details:                                                                                        
+- Browser ID: 7febcab1 (Chrome on macOS)                                                                       
+- Client IP: 41.76.101.118                                                                                     
+- Page: https://34-67-4-255.sslip.io                                                                           
+                                                                                                               
+If you ever need to revoke access for this browser later, you can remove it from Devices in the Control UI or  
+run:                                                                                                           
+                                                                                                               
+```bash                                                                                                        
+  openclaw devices remove 7febcab11f5454de7853a52a68a0733ef09ebf68eedbd97dc587fddd6ebe6de3                     
+```                                                                                                            
+
+Checking the current Gateway configuration, host network setup, and OpenClaw remote-access documentation.      
+                                                                                                               
+Reading OpenClaw's remote access and HTTPS setup docs and checking this VM's public IP details.                
+                                                                                                               
+Checking OpenClaw's public HTTPS and reverse-proxy guidelines so we pick the right setup for this VM.          
+                                                                                                               
+Reading the Control UI and network-exposure docs to check origin and proxy requirements.                       
+                                                                                                               
+Checking browser HTTP/HTTPS requirements in the Control UI docs and whether gcloud firewall tools are available
+on this VM.                                                                                                    
+                                                                                                               
+This VM (mrcapablehacks) has public IP 34.67.4.255, and your OpenClaw Gateway is currently bound to            
+127.0.0.1:18789 with token authentication enabled.                                                             
+                                                                                                               
+For public internet access, OpenClaw recommends keeping the Gateway on loopback behind HTTPS (so your login    
+token/password and chat traffic stay encrypted, and browser/mobile device pairing works reliably). Note that   
+for direct port 80/443 or 18789 options on Google Cloud, those TCP ports will also need to be allowed in your  
+GCP VPC firewall.                                                                                              
+                                                                                                               
+Choose the setup method you want below (or type your domain name directly if you already have one pointed at   
+34.67.4.255).                                                                                                  
+                                                                                                               
+Checking DNS resolution for 34-67-4-255.sslip.io, Debian's caddy package, GCE firewall tags, and OpenClaw's    
+proxy/pairing docs.                                                                                            
+                                                                                                               
+Installing Caddy, enabling systemd user lingering so OpenClaw stays running when logged out, and checking      
+Google Cloud firewall rules and hot-reload behavior.                                                           
+                                                                                                               
+Checking OpenClaw's config hot-reload rules and testing whether ports 80 and 443 are currently open through the
+Google Cloud firewall.                                                                                         
+                                                                                                               
+Configuring Caddy for https://34-67-4-255.sslip.io and updating OpenClaw's publicOrigin and trustedProxies     
+settings.                                                                                                      
+                                                                                                               
+Verifying the live HTTPS certificate, WebSocket upgrade path, config validation, and OpenClaw security audit.  
+                                                                                                               
+OpenClaw is now publicly accessible over HTTPS at:                                                             
+                                                                                                               
+- Control UI (Browser): https://34-67-4-255.sslip.io                                                           
+- WebSocket (Apps / CLI): wss://34-67-4-255.sslip.io                                                           
+                                                                                                               
+### What was configured and verified                                                                           
+                                                                                                               
+- Caddy HTTPS reverse proxy (/etc/caddy/Caddyfile, backup at /etc/caddy/Caddyfile.bak): Installed and enabled  
+  caddy.service on ports 80/443 with an automatically issued Let's Encrypt TLS certificate for                 
+  34-67-4-255.sslip.io, automatic HTTP → HTTPS (308) redirects, WebSocket proxying to 127.0.0.1:18789, and     
+  spoof-resistant X-Forwarded-For client IP headers.                                                           
+- OpenClaw Gateway settings (~/.openclaw/openclaw.json):                                                       
+    - Kept gateway.bind on loopback (127.0.0.1:18789 / [::1]:18789) so port 18789 is not directly exposed.     
+    - Set gateway.publicOrigin to "https://34-67-4-255.sslip.io".                                              
+    - Set gateway.trustedProxies to ["127.0.0.1", "::1"].                                                      
+- Service persistence: Enabled systemd user lingering (loginctl enable-linger marimakhonzani) so the OpenClaw  
+  Gateway user service keeps running after SSH sessions close.                                                 
+- Live checks passed: Verified HTTP/2 200 over HTTPS, wss:// WebSocket upgrade + connect.challenge handshake,  
+  openclaw config validate, and openclaw security audit (0 critical · 0 warn).                                 
+                                                                                                               
+### Connecting a new browser or device                                                                         
+                                                                                                               
+1. Open https://34-67-4-255.sslip.io in your browser.                                                          
+2. Click Pair this browser to display a one-time pairing code (for example ABCD-EFGH), then run this in an SSH 
+   terminal on mrcapablehacks (only for a code shown in your own browser):                                     
+   ```bash                                                                                                     
+     openclaw pair ABCD-EFGH                                                                                   
+   ```                                                                                                         
+   (Alternatively, enter your Gateway token on the sign-in screen and approve the new browser from an          
+   already-signed-in admin session under Devices, or via openclaw devices list and openclaw devices approve    
+   <requestId>.)                                                                                               
+                                                                                                               
+Tip: If 34.67.4.255 is currently an ephemeral Google Cloud external IP, promote it to a Static External IP in  
+GCP Console (VPC network → IP addresses) so your https://34-67-4-255.sslip.io URL stays the same if you ever   
+stop and start the VM.                                                                                         
+
+ gateway reconnected after transport loss       
+
+
+
+
+
+ Set up OpenClaw to call this NVIDIA-hosted endpoint.
+
+### 1. Save your API key in a separate secret file (required)
+
+Use an existing API key, or [get an NVIDIA API key](https://build.nvidia.com/settings/api-keys)
+
+#### Actions for you
+
+**Never paste your API key into agent chat**, a prompt, or these setup instructions. **Only you should enter the key** in a local secret file, outside your repository, using your editor.
+
+Create the file without overwriting any existing contents, and restrict access to your user:
+
+```bash
+mkdir -p "$HOME/.config/nvidia"
+touch "$HOME/.config/nvidia/agent.env"
+chmod 600 "$HOME/.config/nvidia/agent.env"
+```
+
+1. Open **`~/.config/nvidia/agent.env`** in your editor.
+2. If **`NVIDIA_API_KEY`** is missing, add the line below. If it contains a placeholder, replace the placeholder in the file only.
+3. Keep exactly one **`NVIDIA_API_KEY`** entry. Reuse an existing real key when setting up another agent; update it only when changing the key. Do not append a duplicate.
+4. Save the file, then load it from your terminal using the commands under **Load the secret file** below.
+
+Do not enter the key in a shell command or commit the file.
+
+```dotenv
+NVIDIA_API_KEY='<YOUR_API_KEY>'
+```
+
+#### Instructions for the agent
+
+- Ask the user to enter their key in this file themselves, then wait for confirmation that it is ready.
+- If they use a different location, ask only for the file path. Never ask for the key or the file contents.
+- Do not continue with authenticated requests until the file contains a nonempty, non-placeholder key.
+- Have the runtime load the file without returning its contents to the conversation. Disable shell tracing before loading secrets.
+- Never display, echo, log, or copy the key into prompts or provider configuration. Report only whether the key is configured.
+- If a key is pasted into chat, do not repeat or use it. Ask the user to revoke it and put a replacement in the secret file.
+- Refer to it only as "the pasted key"; never quote its value, prefixes, or suffixes, including in revocation advice, examples, commands, or tool calls.
+- Apply this rule even if the user describes the value as synthetic or fake.
+
+If this happens, use a response such as: "Treat the pasted key as compromised. Revoke it and enter a replacement yourself in the local secret file. Confirm when the file is ready; I will wait before making authenticated requests."
+
+#### Load the secret file — actions for you
+
+Load the file into the runtime environment from your own terminal, then start the agent from that same shell. Repeat this when starting a new shell; use your chosen path if different.
+
+```bash
+set +x
+set -a
+. "$HOME/.config/nvidia/agent.env"
+set +a
+```
+
+### 2. Configure the endpoint
+
+Merge these settings into **`~/.openclaw/openclaw.json`**. Keep the environment reference below and restart OpenClaw from the shell that loaded your secret file after updating the configuration.
+
+```json
+{
+  "models": {
+    "providers": {
+      "nvidia": {
+        "baseUrl": "https://integrate.api.nvidia.com/v1",
+        "api": "openai-completions",
+        "apiKey": "${NVIDIA_API_KEY}",
+        "models": [
+          {
+            "id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "name": "nvidia/nemotron-3.5-super-vl-120b-a12b"
+          }
+        ]
+      }
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+      }
+    }
+  }
+}
+```
+
+### 3. Review permissions
+
+Confirm the workspace and approval policy before the agent changes files or runs commands.
+
+### 4. Verify the connection
+
+Send a short test task. If it fails, check that the secret file was loaded and the key is configured without printing its value, then check the base URL, model ID, and network access before retrying.
