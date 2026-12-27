@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AgentType } from '../src/database/types';
 import {
   ConnectionStateSnapshot,
@@ -1221,5 +1221,79 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
 
     whatsappInboxService.clearForTests();
     whatsappAccountSyncService.clearTestAccountData();
+  });
+
+  it('lets new WhatsApp users claim $5.00 free starter credits in 1 step and prevents double-claiming', async () => {
+    const app = await createNexoraApplication();
+    vi.spyOn(app.whatsappService, 'sendInteractive').mockResolvedValue({
+      externalMessageId: 'mock-claim-interactive',
+      sentAt: new Date(),
+    });
+    vi.spyOn(app.whatsappService, 'sendText').mockResolvedValue({
+      externalMessageId: 'mock-claim-text',
+      sentAt: new Date(),
+    });
+
+    const phone = '27829998877';
+    const jid = `${phone}@s.whatsapp.net`;
+    // Simulate production's $0.00 initial wallet for an unclaimed/unlinked WhatsApp user
+    await app.repository.deductSubmissionCredits(
+      `wa_${phone}`,
+      AgentType.JOB_AGENT,
+      1,
+      500,
+      `wa_${phone}`,
+    );
+
+    // 1. New user opens menu -> sees $5.00 FREE prompt
+    const menuRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.claim.menu.1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phone}`,
+      pushName: 'Thabo',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'hi',
+    });
+    expect(menuRes.responseText).toContain('Claim $5.00 FREE Credits');
+
+    // 2. User taps Claim Free $5.00 from Job Agent submission picker
+    const claimStart = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.claim.start.1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phone}`,
+      pushName: 'Thabo',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Claim Free $5.00',
+      interactiveId: 'NAV_CLAIM_FREE:JOB_AGENT',
+    });
+    expect(claimStart.responseText).toContain('Claim $5.00 Free Credits');
+
+    // 3. User replies with Name + Email -> unlocks $5.00 and jumps straight into Submission Count Picker (20 affordable!)
+    const claimFinish = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.claim.finish.1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phone}`,
+      pushName: 'Thabo',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Thabo Mokoena, thabo.new@gmail.com',
+    });
+    expect(claimFinish.responseText).toContain('Enter Submission Count');
+    expect(claimFinish.responseText).toContain('$5.00');
+    expect(claimFinish.responseText).toContain('20 submission(s)');
+
+    // 4. Attempting to claim again on the same phone does NOT grant extra credits
+    const secondClaim = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.claim.dup.1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phone}`,
+      pushName: 'Thabo',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'claim',
+    });
+    expect(secondClaim.responseText).toContain('Wallet Ready');
   });
 });

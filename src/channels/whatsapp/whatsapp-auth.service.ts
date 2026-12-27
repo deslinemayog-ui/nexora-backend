@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { platformStore, type WhatsAppAccountLinkRecord } from '../../modules/platform/platform.store';
 import { sendMail } from '../../tools/email.service';
 import { logger } from '../../utils/logger';
+import type { NexoraRepository } from '../../database/repository';
 
 export interface ResolvedWhatsAppIdentity {
   phoneDigits: string;
@@ -58,6 +59,7 @@ export class WhatsAppAuthService {
   private readonly pendingWebCodes = new Map<string, PendingWebCode>();
   private readonly pendingMagicTokens = new Map<string, PendingMagicToken>();
   private readonly pendingEmailOtps = new Map<string, PendingEmailOtp>();
+  private readonly claimedStarterPhones = new Set<string>();
 
   private cleanupExpired(): void {
     const now = Date.now();
@@ -461,6 +463,141 @@ export class WhatsAppAuthService {
       email: entry.email,
     });
     return { ok: true, identity, matchedWebAccount: false };
+  }
+
+  /**
+   * 1-Step WhatsApp Registration + Free $5.00 Starter Credit Claim.
+   * Creates a unified `users/{uid}` account with $5.00 (500 cents) and prevents double-claiming
+   * per phone number via `nexora_starter_claims/{phoneDigits}`.
+   */
+  public async claimStarterCreditsViaWhatsApp(params: {
+    phoneOrJid: string;
+    email: string;
+    fullName?: string;
+    customerId: string;
+    repository: NexoraRepository;
+  }): Promise<
+    | { ok: true; identity: ResolvedWhatsAppIdentity; balanceDollars: string }
+    | {
+        ok: false;
+        reason: 'ALREADY_CLAIMED' | 'EXISTING_EMAIL_REQUIRES_OTP' | 'INVALID_EMAIL';
+        message: string;
+        email?: string;
+      }
+  > {
+    const phoneDigits = normalizePhoneDigits(params.phoneOrJid);
+    const phoneE164 = `+${phoneDigits}`;
+    const cleanEmail = params.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return {
+        ok: false,
+        reason: 'INVALID_EMAIL',
+        message: 'Please reply with a valid email address (e.g. John Doe, john@gmail.com).',
+      };
+    }
+
+    // 1. Check if this WhatsApp number already claimed starter credits
+    if (this.claimedStarterPhones.has(phoneDigits)) {
+      return {
+        ok: false,
+        reason: 'ALREADY_CLAIMED',
+        message: 'This WhatsApp number has already claimed its free $5.00 starter credits.',
+      };
+    }
+
+    const isTest = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    if (!isTest) {
+      try {
+        const claimRes = await fetch(
+          `${FIRESTORE_BASE}/nexora_starter_claims/${encodeURIComponent(phoneDigits)}?key=${FIREBASE_API_KEY}`,
+          { signal: AbortSignal.timeout(4500) },
+        );
+        if (claimRes.ok) {
+          this.claimedStarterPhones.add(phoneDigits);
+          return {
+            ok: false,
+            reason: 'ALREADY_CLAIMED',
+            message: 'This WhatsApp number has already claimed its free $5.00 starter credits.',
+          };
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    // 2. If email already belongs to a registered Web account, send 6-digit OTP to link securely
+    const existing = await this.findExistingUserUidByEmail(cleanEmail);
+    if (existing.userUid) {
+      await this.requestEmailOtp(phoneDigits, cleanEmail).catch(() => undefined);
+      return {
+        ok: false,
+        reason: 'EXISTING_EMAIL_REQUIRES_OTP',
+        email: cleanEmail,
+        message: `An account for *${cleanEmail}* already exists! We sent a 6-digit code to *${cleanEmail}* — reply \`VERIFY 123456\` to link your Web wallet & documents.`,
+      };
+    }
+
+    // 3. Create unified `users/{uid}` account with $5.00 (500 cents) starter credit
+    const uid = `usr_${crypto.randomBytes(6).toString('hex')}`;
+    const displayName =
+      params.fullName?.trim() ||
+      cleanEmail.split('@')[0]?.replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) ||
+      'Nexora Member';
+    const now = new Date().toISOString();
+
+    if (!isTest) {
+      await fetch(`${FIRESTORE_BASE}/users/${encodeURIComponent(uid)}?key=${FIREBASE_API_KEY}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: {
+            uid: { stringValue: uid },
+            email: { stringValue: cleanEmail },
+            displayName: { stringValue: displayName },
+            phone: { stringValue: phoneE164 },
+            phoneDigits: { stringValue: phoneDigits },
+            creditBalanceCents: { integerValue: '500' },
+            starterCreditClaimed: { booleanValue: true },
+            createdVia: { stringValue: 'whatsapp_claim' },
+            createdAt: { stringValue: now },
+            updatedAt: { stringValue: now },
+          },
+        }),
+        signal: AbortSignal.timeout(5000),
+      }).catch((err) => logger.warn({ err, uid }, 'Failed to create users doc during WhatsApp claim'));
+
+      await fetch(
+        `${FIRESTORE_BASE}/nexora_starter_claims/${encodeURIComponent(phoneDigits)}?key=${FIREBASE_API_KEY}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fields: {
+              phoneDigits: { stringValue: phoneDigits },
+              userUid: { stringValue: uid },
+              email: { stringValue: cleanEmail },
+              claimedAt: { stringValue: now },
+            },
+          }),
+          signal: AbortSignal.timeout(5000),
+        },
+      ).catch(() => undefined);
+    }
+
+    this.claimedStarterPhones.add(phoneDigits);
+    const identity = this.bindPhoneToWebAccount({
+      phoneOrJid: phoneDigits,
+      userUid: uid,
+      email: cleanEmail,
+      displayName,
+    });
+
+    const wallet = await params.repository.grantStarterCredits(params.customerId, uid, 500);
+    return {
+      ok: true,
+      identity,
+      balanceDollars: wallet.balanceDollars,
+    };
   }
 }
 

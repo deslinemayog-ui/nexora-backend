@@ -1829,6 +1829,24 @@ export class NexoraRepository {
     };
   }
 
+  public async grantStarterCredits(
+    customerId: string,
+    userUid: string,
+    amountCents = 500,
+  ): Promise<{ balanceCents: number; balanceDollars: string }> {
+    this.loadWalletStore();
+    const walletKey = this.resolveWalletKey(customerId, userUid);
+    const existing = this.walletBalances.get(walletKey) ?? 0;
+    const next = Math.max(existing, Math.round(amountCents));
+    this.walletBalances.set(walletKey, next);
+    this.saveWalletStore();
+    await this.syncWalletToFirebase(walletKey, next, userUid);
+    return {
+      balanceCents: next,
+      balanceDollars: (next / 100).toFixed(2),
+    };
+  }
+
   private referralStoreLoaded = false;
   private referredByUid = new Map<string, string>();
   private referralCounts = new Map<string, number>();
