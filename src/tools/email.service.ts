@@ -625,6 +625,56 @@ export const previewApplicationEmailHtml = (
   return buildApplicationEmailHtml(dummyPayload);
 };
 
+export const buildCleanPersonalEmailHtml = (payload: BehalfEmailPayload): string => {
+  const safeBody = payload.plainTextBody
+    .trim()
+    .split(/\n{2,}/)
+    .map(
+      (p) =>
+        `<p style="margin: 0 0 14px 0; line-height: 1.65; color: #0f172a;">${escapeHtml(p).replace(/\n/g, '<br/>')}</p>`,
+    )
+    .join('');
+
+  const links: string[] = [];
+  if (payload.pitchRoomUrl && /^https?:\/\//i.test(payload.pitchRoomUrl)) {
+    links.push(
+      `<p style="margin: 8px 0; font-size: 13.5px;"><a href="${escapeHtml(payload.pitchRoomUrl)}" style="color: #2563eb; text-decoration: underline;">View Interactive Pitch Room</a></p>`,
+    );
+  }
+  if (payload.salesRoomUrl && /^https?:\/\//i.test(payload.salesRoomUrl)) {
+    links.push(
+      `<p style="margin: 8px 0; font-size: 13.5px;"><a href="${escapeHtml(payload.salesRoomUrl)}" style="color: #2563eb; text-decoration: underline;">Book / Join Live Meeting</a></p>`,
+    );
+  }
+  const validDocs = (payload.documentLinks || []).filter((d) => d.url && /^https?:\/\//i.test(d.url));
+  if (validDocs.length > 0) {
+    links.push(
+      validDocs
+        .map(
+          (d) =>
+            `<p style="margin: 6px 0; font-size: 13.5px;">📎 <a href="${escapeHtml(d.url!)}" style="color: #2563eb; text-decoration: underline;">${escapeHtml(d.label || d.fileName)}</a></p>`,
+        )
+        .join(''),
+    );
+  }
+
+  return `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14.5px; line-height: 1.65; color: #0f172a; margin: 0; padding: 16px;">
+  <div style="max-width: 640px;">
+    ${safeBody}
+    ${links.length > 0 ? `<div style="margin-top: 16px;">${links.join('')}</div>` : ''}
+    ${
+      payload.optOutNotice
+        ? `<p style="margin: 24px 0 0 0; font-size: 11px; color: #94a3b8;">${escapeHtml(payload.optOutNotice)}</p>`
+        : ''
+    }
+  </div>
+</body>
+</html>`.trim();
+};
+
 export const sendApplicationEmailOnBehalfOfUser = async (
   payload: BehalfEmailPayload,
 ): Promise<{
@@ -640,7 +690,17 @@ export const sendApplicationEmailOnBehalfOfUser = async (
       ? payload.intendedRecipientEmail
       : deliveryConfig.testRecipientEmail || 'info@empiredigitals.org';
   const finalSubject = payload.subject;
-  const html = buildApplicationEmailHtml(payload, targetRecipient);
+  const hasCustomSender =
+    payload.senderUserUid || payload.senderCustomerId
+      ? Boolean(
+          await clientEmailSenderService
+            .getRecord({ userUid: payload.senderUserUid, customerId: payload.senderCustomerId })
+            .catch(() => null),
+        )
+      : false;
+  const html = hasCustomSender
+    ? buildCleanPersonalEmailHtml(payload)
+    : buildApplicationEmailHtml(payload, targetRecipient);
 
   const res = await sendMail({
     to: targetRecipient,

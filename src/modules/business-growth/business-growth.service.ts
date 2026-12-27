@@ -15,10 +15,12 @@ import {
 } from '../../tools/document-generator.service';
 import {
   buildApplicationEmailHtml,
+  buildCleanPersonalEmailHtml,
   getEmailDeliveryConfig,
   isSmtpRateLimitError,
   sendMail,
 } from '../../tools/email.service';
+import { clientEmailSenderService } from '../../tools/client-email-sender.service';
 import {
   isNoiseOrAggregatorHost,
   verifyEmailMailboxReachable,
@@ -2844,40 +2846,49 @@ Return ONLY valid JSON:
         ? `${cleanOwner} · ${cleanComp}`
         : cleanComp;
 
-    const finalHtml = buildApplicationEmailHtml(
-      {
-        applicantName: senderHeader,
-        intendedRecipientEmail: params.to,
-        platformName: campaign.companyName,
-        platformCategory: 'BUSINESS_AGENT',
-        agentType: AgentType.BUSINESS_AGENT,
-        applicationUrl: campaign.websiteUrl || effectiveLink || basePublicUrl,
-        referenceId: lead.receiptId,
-        subject: params.subject,
-        plainTextBody: params.bodyText,
-        salesRoomUrl,
-        salesRoomRepName,
-        optOutNotice: `Reply STOP to opt out · Ref: ${lead.receiptId}`,
-        documentLinks: hasBrochureFile && params.brochurePdf
-          ? [
-              {
-                docType: 'BROCHURE',
-                label: params.brochurePdf.docLabel || '2-Page Company Brochure PDF',
-                fileName: params.brochurePdf.fileName,
-                url: resolvedBrochureUrl,
-              },
-            ]
-          : undefined,
-        submittedFields: {
-          Company: campaign.companyName,
-          Target_Focus: campaign.targetCustomer,
-          ...(campaign.websiteUrl ? { Website: campaign.websiteUrl } : {}),
-          ...(servicesSummary ? { Core_Services: servicesSummary } : {}),
-          Intended_Recipient: params.to,
-        },
+    const emailPayload = {
+      applicantName: senderHeader,
+      intendedRecipientEmail: params.to,
+      platformName: campaign.companyName,
+      platformCategory: 'BUSINESS_AGENT',
+      agentType: AgentType.BUSINESS_AGENT,
+      applicationUrl: campaign.websiteUrl || effectiveLink || basePublicUrl,
+      referenceId: lead.receiptId,
+      subject: params.subject,
+      plainTextBody: params.bodyText,
+      salesRoomUrl,
+      salesRoomRepName,
+      optOutNotice: `Reply STOP to opt out · Ref: ${lead.receiptId}`,
+      documentLinks: hasBrochureFile && params.brochurePdf
+        ? [
+            {
+              docType: 'BROCHURE',
+              label: params.brochurePdf.docLabel || '2-Page Company Brochure PDF',
+              fileName: params.brochurePdf.fileName,
+              url: resolvedBrochureUrl,
+            },
+          ]
+        : undefined,
+      submittedFields: {
+        Company: campaign.companyName,
+        Target_Focus: campaign.targetCustomer,
+        ...(campaign.websiteUrl ? { Website: campaign.websiteUrl } : {}),
+        ...(servicesSummary ? { Core_Services: servicesSummary } : {}),
+        Intended_Recipient: params.to,
       },
-      actualTo,
-    );
+    };
+
+    const hasCustomSender = campaign.userUid
+      ? Boolean(
+          await clientEmailSenderService
+            .getRecord({ userUid: campaign.userUid })
+            .catch(() => null),
+        )
+      : false;
+
+    const finalHtml = hasCustomSender
+      ? buildCleanPersonalEmailHtml(emailPayload)
+      : buildApplicationEmailHtml(emailPayload, actualTo);
 
     const monitoredInbox =
       process.env.REPLY_TO_EMAIL ||
