@@ -383,8 +383,9 @@ export class WhatsAppConciergeService {
       ? `👋 ${nativeGreeting} *Welcome to Nexora AI!*\nYour autonomous AI workforce for CVs, jobs, investors, B2B outreach & live AI meetings.`
       : `👋 *Welcome to Nexora AI!*\nYour autonomous AI workforce for CVs, jobs, investors, B2B outreach & live AI meetings.`;
 
-    const sep = '──────────────';
+    const sep = '─────────────────';
     const infoBox = [
+      sep,
       '🔗 *Website*',
       webBase,
       sep,
@@ -399,6 +400,7 @@ export class WhatsAppConciergeService {
       sep,
       '📁 *Workspace*',
       `🟢 \`${overview.documents.length}\` docs  ·  🟢 \`${overview.tasks.length}\` tasks`,
+      sep,
     ].join('\n');
 
     const body = waCardSections([
