@@ -380,20 +380,22 @@ export class WhatsAppConciergeService {
       : `👋 *Welcome to Nexora AI!*\nYour autonomous AI workforce that builds tailored CVs, SOPs, and visa dossiers—and automatically applies to verified jobs, visas, and scholarships, grows your business with B2B outreach, or sends an AI Twin to your live meetings.`;
 
     const infoBox = [
-      '│ *Website*',
-      `│ 🟢${webBase}`,
-      '├───────────────────────────',
-      '│ *Phone Call*',
-      '│ 🟢 `+27 (87) 723 9507`',
-      '├───────────────────────────',
-      '│ *Account*',
-      `│ ${accountSummary}`,
-      '├───────────────────────────',
-      '│ *Wallet*',
-      `│ 🟢 \`$${wallet.balanceDollars}\``,
-      '├───────────────────────────',
-      '│ *Workspace*',
-      `│ 🟢 \`${overview.documents.length}\` docs  ·  🟢 \`${overview.tasks.length}\` tasks`,
+      '╭──────────────────────────╮',
+      '│ *Website*                 │',
+      `│ 🟢 ${webBase} │`,
+      '├──────────────────────────┤',
+      '│ *Phone Call*              │',
+      '│ 🟢 `+27 (87) 723 9507`    │',
+      '├──────────────────────────┤',
+      '│ *Account*                 │',
+      `│ ${accountSummary} │`,
+      '├──────────────────────────┤',
+      '│ *Wallet*                  │',
+      `│ 🟢 \`$${wallet.balanceDollars}\`                │`,
+      '├──────────────────────────┤',
+      '│ *Workspace*               │',
+      `│ 🟢 \`${overview.documents.length}\` docs · 🟢 \`${overview.tasks.length}\` tasks │`,
+      '╰──────────────────────────╯',
     ].join('\n');
 
     const body = waCardSections([
@@ -4156,12 +4158,24 @@ export class WhatsAppConciergeService {
     });
     return interactiveResult({
       kind: 'buttons',
-      header: 'SMTP Setup (1 Step)',
+      header: '📧 SMTP Setup (1 Step)',
       body: waCardSections([
-        waCallout(
-          'Reply with your SMTP details separated by `|`:\n\n`host | port | email | password`\n\n*Examples:*\n• Zoho: `smtp.zoho.com | 465 | you@company.com | your_app_password`\n• Gmail: `smtp.gmail.com | 465 | you@gmail.com | 16_char_app_password`\n• Outlook: `smtp.office365.com | 587 | you@outlook.com | password`',
-        ),
+        'Send your 4 SMTP details in one message separated by `|`:',
+        [
+          '1️⃣ *Host*',
+          '2️⃣ *Port*',
+          '3️⃣ *Email*',
+          '4️⃣ *App Password*',
+        ].join('\n'),
+        '*Format:*\n`host | port | email | password`',
+        [
+          '*Examples (tap & edit):*',
+          '• *Zoho*\n`smtp.zoho.com | 465 | you@company.com | your_app_pass`',
+          '• *Gmail*\n`smtp.gmail.com | 465 | you@gmail.com | 16_char_app_pass`',
+          '• *Outlook*\n`smtp.office365.com | 587 | you@outlook.com | your_pass`',
+        ].join('\n\n'),
       ]),
+      footer: 'Your password is encrypted with AES-256-GCM',
       buttons: [{ id: 'NAV_MENU', title: 'Cancel' }],
     });
   }
