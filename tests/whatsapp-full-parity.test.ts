@@ -114,11 +114,25 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       messageType: 'TEXT',
       textContent: 'MENU',
     });
-    expect(menuRes.responseText).toContain('AI Job Agent');
-    expect(menuRes.responseText).toContain('Visa & Relocation');
-    expect(menuRes.responseText).toContain('Grow My Business');
-    expect(menuRes.responseText).toContain('Scholarship Agent');
-    expect(menuRes.responseText).toContain('AI Meeting Agent');
+    expect(menuRes.responseText).toContain('1️⃣ AI Job Agent');
+    expect(menuRes.responseText).toContain('2️⃣ Find Investors');
+    expect(menuRes.responseText).toContain('3️⃣ Grow My Business');
+    expect(menuRes.responseText).toContain('4️⃣ AI Meeting Agent');
+    expect(menuRes.responseText).toContain('8️⃣ My Email Sender');
+    expect(menuRes.responseText).toContain('🔟 Call Me Now (Voice)');
+
+    const invMenuRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.menu.inv.1',
+      senderJid: jid,
+      senderPhoneNumber: phone,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Find Investors',
+      interactiveId: 'NAV_AGENT_INVESTOR',
+    });
+    expect(invMenuRes.responseText).toContain('Investor & Pitch Studio');
+    expect(invMenuRes.responseText).toContain('1️⃣ New Startup / Pitch');
 
     // 2. Web -> WhatsApp 1-tap code (LINK NX-XXXXXX)
     const createCodeRes = await app.apiServer.inject({
@@ -959,8 +973,8 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     });
     expect(hiIntro.responseText).toContain('Welcome to Nexora AI!');
     expect(hiIntro.responseText).toContain('https://nexora.empirelabs.digital');
-    expect(hiIntro.responseText).toContain('╭──────────────────────────────');
-    expect(hiIntro.responseText).toContain('│ https://nexora.empirelabs.digital');
+    expect(hiIntro.responseText).toContain('│ *Website*');
+    expect(hiIntro.responseText).toContain('https://nexora.empirelabs.digital');
 
     // 9. Web-only feature redirect (proctored assessment / company dashboard) returns native CTA URL button
     const webOnlyRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
@@ -1081,7 +1095,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     const menuSections = zuluMenuGraph?.body?.interactive?.action?.sections || [];
     const aiAgentRows = menuSections[0]?.rows || [];
     expect(aiAgentRows.some((r: any) => r.id === 'NAV_AGENT_GROW' && String(r.title).includes('Grow My Business'))).toBe(true);
-    expect(aiAgentRows.some((r: any) => r.id === 'NAV_AGENT_INVESTOR')).toBe(false);
+    expect(aiAgentRows.some((r: any) => r.id === 'NAV_AGENT_INVESTOR')).toBe(true);
     expect(aiAgentRows.every((r: any) => typeof r.description === 'string' && r.description.length > 5)).toBe(true);
 
     // In-WhatsApp Grow My Business Wizard + AI Twin Video Samples

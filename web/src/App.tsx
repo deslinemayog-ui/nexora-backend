@@ -1097,6 +1097,7 @@ export const App: React.FC = () => {
     const qTask = params.get('task');
 
     setShowSupportingDocsModal(false);
+    setShowEmailSenderModal(false);
     setShowWhatsAppLinkModal(false);
 
     if (p.startsWith('/hire-agent') || qAgent === 'MEETING_AGENT') {
@@ -4437,17 +4438,13 @@ export const App: React.FC = () => {
             onClick={(e) => {
               if (!shouldHandleSpaNav(e)) return;
               e.preventDefault();
-              if (!currentUser) {
-                setShowAuthModal(true);
-                return;
-              }
               setShowEmailSenderModal(true);
               syncAppUrl('/app?view=email-sender');
               if (typeof window !== 'undefined' && window.innerWidth <= 900) {
                 setSidebarCollapsed(true);
               }
             }}
-            className="sidebar-action-btn"
+            className={`sidebar-action-btn ${showEmailSenderModal ? 'bg-white/10 text-white' : ''}`}
             style={{ textDecoration: 'none' }}
           >
             <Mail className="w-4 h-4 text-emerald-400" />
@@ -5458,21 +5455,7 @@ export const App: React.FC = () => {
                           }
                         }}
                         className="task-choice-card"
-                        style={
-                          isMeeting
-                            ? {
-                                textDecoration: 'none',
-                                borderColor: 'rgba(139, 92, 246, 0.38)',
-                                background: 'linear-gradient(145deg, rgba(139, 92, 246, 0.1) 0%, rgba(15, 23, 42, 0.72) 100%)',
-                              }
-                            : isGrowBusiness
-                              ? {
-                                  textDecoration: 'none',
-                                  borderColor: 'rgba(16, 185, 129, 0.38)',
-                                  background: 'linear-gradient(145deg, rgba(16, 185, 129, 0.1) 0%, rgba(15, 23, 42, 0.72) 100%)',
-                                }
-                              : { textDecoration: 'none' }
-                        }
+                        style={{ textDecoration: 'none' }}
                       >
                         <IconComponent
                           className="task-choice-icon"
@@ -7903,6 +7886,10 @@ export const App: React.FC = () => {
         userEmail={currentUser?.email}
         userName={currentUser?.displayName}
         apiBaseUrl={API_BASE_URL}
+        onRequestSignIn={() => {
+          setShowEmailSenderModal(false);
+          setShowAuthModal(true);
+        }}
         onClose={() => {
           setShowEmailSenderModal(false);
           syncAppUrl(getUrlForMainView(activeMainView));

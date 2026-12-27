@@ -33,6 +33,7 @@ interface EmailSenderConfig {
 interface EmailSenderModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onRequestSignIn?: () => void;
   userUid?: string | null;
   userEmail?: string | null;
   userName?: string | null;
@@ -67,6 +68,7 @@ const MicrosoftIcon = () => (
 export const EmailSenderModal: React.FC<EmailSenderModalProps> = ({
   isOpen,
   onClose,
+  onRequestSignIn,
   userUid,
   userEmail,
   userName,
@@ -322,15 +324,37 @@ export const EmailSenderModal: React.FC<EmailSenderModalProps> = ({
           {!userUid ? (
             <div
               style={{
-                padding: '16px',
+                padding: '20px',
                 borderRadius: '12px',
                 background: '#111827',
                 border: '1px solid #1f2937',
                 fontSize: '13px',
                 color: '#cbd5e1',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
               }}
             >
-              Please sign in to connect your personal or business email sender.
+              <span>Please sign in to connect your Gmail, Outlook, or business SMTP email sender.</span>
+              {onRequestSignIn && (
+                <button
+                  type="button"
+                  onClick={onRequestSignIn}
+                  style={{
+                    alignSelf: 'flex-start',
+                    padding: '9px 16px',
+                    borderRadius: '9px',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    background: 'linear-gradient(135deg, #0891b2, #059669)',
+                    color: '#fff',
+                    border: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Sign In to Set Up Email
+                </button>
+              )}
             </div>
           ) : (
             <>
