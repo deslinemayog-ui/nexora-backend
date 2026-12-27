@@ -148,9 +148,60 @@ export function extractVapiToolCalls(body: VapiWebhookRequest): VapiToolCall[] {
 
 export class VapiVoiceService {
   private readonly deps: VapiServiceDependencies;
+  private readonly lastOpportunitiesByCaller = new Map<
+    string,
+    {
+      agency: AgentType;
+      query: string;
+      country: string;
+      items: Array<{
+        title: string;
+        company?: string;
+        location?: string;
+        url?: string | null;
+        snippet?: string;
+      }>;
+    }
+  >();
 
   constructor(deps: VapiServiceDependencies) {
     this.deps = deps;
+  }
+
+  private saveLatestOpportunities(
+    call: VapiCallMeta | undefined,
+    payload: {
+      agency: AgentType;
+      query: string;
+      country: string;
+      items: Array<{
+        title: string;
+        company?: string;
+        location?: string;
+        url?: string | null;
+        snippet?: string;
+      }>;
+    },
+  ): void {
+    if (payload.items.length === 0) return;
+    if (call?.id) this.lastOpportunitiesByCaller.set(`call:${call.id}`, payload);
+    const digits = normalizeVapiPhone(call?.customer?.number).digits;
+    if (digits) this.lastOpportunitiesByCaller.set(`phone:${digits}`, payload);
+    this.lastOpportunitiesByCaller.set('latest', payload);
+  }
+
+  private getLatestOpportunities(call: VapiCallMeta | undefined, phoneDigits?: string) {
+    if (call?.id && this.lastOpportunitiesByCaller.has(`call:${call.id}`)) {
+      return this.lastOpportunitiesByCaller.get(`call:${call.id}`);
+    }
+    if (phoneDigits && this.lastOpportunitiesByCaller.has(`phone:${phoneDigits}`)) {
+      return this.lastOpportunitiesByCaller.get(`phone:${phoneDigits}`);
+    }
+    const callDigits = normalizeVapiPhone(call?.customer?.number).digits;
+    if (callDigits && this.lastOpportunitiesByCaller.has(`phone:${callDigits}`)) {
+      return this.lastOpportunitiesByCaller.get(`phone:${callDigits}`);
+    }
+    return this.lastOpportunitiesByCaller.get('latest');
   }
 
   /**
@@ -787,6 +838,57 @@ export class VapiVoiceService {
             Boolean(args.sendAll) ||
             /^(all|everything|all\s+documents|all\s+my\s+documents|all\s+files)$/i.test(rawQuery);
 
+          // Guard: if the caller asked for scraped job/opportunity links rather than a vault document,
+          // NEVER substitute a Pitch Deck or CV. Send the cached search results or direct VAPI to send_found_opportunities.
+          if (
+            !rawType &&
+            /\b(links?|urls?|jobs?\s+found|vacancies|openings|scraped|opportunities|search\s+results)\b/i.test(
+              rawQuery,
+            ) &&
+            !/\b(cv|resume|pitch\s*deck|business\s*plan|sop|motivation|dossier)\b/i.test(rawQuery)
+          ) {
+            const cached = this.getLatestOpportunities(call, caller.phoneDigits);
+            if (cached && cached.items.length > 0) {
+              const lines = cached.items.map((item, idx) => {
+                const sub = [item.company, item.location].filter(Boolean).join(' · ');
+                const link = item.url ? `\n🔗 ${item.url}` : '';
+                return `${idx + 1}. *${item.title}*${sub ? `\n   ${sub}` : ''}${link}`;
+              });
+              const emailLines = cached.items.map((item, idx) => {
+                const sub = [item.company, item.location].filter(Boolean).join(' · ');
+                return `${idx + 1}. ${item.title}${sub ? ` (${sub})` : ''}${item.url ? `\n   ${item.url}` : ''}`;
+              });
+              await this.notifyCallerChannels({
+                phoneDigits: caller.phoneDigits,
+                email: caller.email,
+                deliveryChannel,
+                subject: `Nexora AI — Found ${agencyFriendlyLabel(cached.agency)} Links (${cached.query})`,
+                whatsappMessage: `🔎 *Found ${agencyFriendlyLabel(cached.agency)} Links — ${cached.query} (${cached.country})*\n\n${lines.join('\n\n')}`,
+                emailBody: `Hi ${caller.fullName},\n\nHere are the live links found for "${cached.query}" (${cached.country}):\n\n${emailLines.join('\n\n')}\n\n— Nexora AI`,
+              });
+              return {
+                toolCallId,
+                result: JSON.stringify({
+                  ok: true,
+                  sent: true,
+                  kind: 'OPPORTUNITY_LINKS',
+                  count: cached.items.length,
+                  opportunities: cached.items,
+                  message: `Sent ${cached.items.length} scraped opportunity link(s) to your ${deliveryChannel === 'email' ? `email (${caller.email})` : deliveryChannel === 'whatsapp' ? 'WhatsApp' : 'WhatsApp and email'}.`,
+                }),
+              };
+            }
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                message:
+                  'No scraped opportunity links are cached for this call yet. Run search_live_opportunities first and then call send_found_opportunities. Do NOT send a Pitch Deck or CV instead.',
+              }),
+            };
+          }
+
           const docs = await whatsappAccountSyncService
             .listUserDocuments({
               userUid: caller.identity.userUid,
@@ -1232,6 +1334,7 @@ export class VapiVoiceService {
               company: j.company,
               location: j.location,
               salary: j.salary || null,
+              url: j.applyUrl || j.url || null,
               source: j.source,
             }));
 
@@ -1249,6 +1352,12 @@ export class VapiVoiceService {
                   url: h.url,
                   snippet: h.snippet?.slice(0, 180) || '',
                 }));
+                this.saveLatestOpportunities(call, {
+                  agency,
+                  query,
+                  country,
+                  items: webItems,
+                });
                 return {
                   toolCallId,
                   result: JSON.stringify({
@@ -1263,6 +1372,12 @@ export class VapiVoiceService {
               }
             }
 
+            this.saveLatestOpportunities(call, {
+              agency,
+              query,
+              country,
+              items,
+            });
             return {
               toolCallId,
               result: JSON.stringify({
@@ -1297,6 +1412,12 @@ export class VapiVoiceService {
             url: h.url,
             snippet: h.snippet?.slice(0, 180) || '',
           }));
+          this.saveLatestOpportunities(call, {
+            agency,
+            query,
+            country,
+            items,
+          });
           return {
             toolCallId,
             result: JSON.stringify({
@@ -1309,6 +1430,109 @@ export class VapiVoiceService {
                 items.length > 0
                   ? `Found ${items.length} verified ${agencyFriendlyLabel(agency)} opportunities for ${query} in ${country}.`
                   : `Ready to run a deeper search for ${query} in ${country} as soon as the caller confirms.`,
+            }),
+          };
+        }
+
+        case 'send_found_opportunities': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                message: 'No registered Nexora AI account found in users. Register or link the caller account first.',
+              }),
+            };
+          }
+
+          const rawChannel = String(args.deliveryChannel || args.channel || 'both').trim().toLowerCase();
+          const deliveryChannel: 'whatsapp' | 'email' | 'both' =
+            rawChannel === 'whatsapp' || rawChannel === 'wa'
+              ? 'whatsapp'
+              : rawChannel === 'email' || rawChannel === 'mail'
+                ? 'email'
+                : 'both';
+
+          if (deliveryChannel === 'email' && (!caller.email || !caller.email.includes('@'))) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                message: 'No email address is saved on this account. Ask for their email or send via WhatsApp instead.',
+              }),
+            };
+          }
+
+          const passedItems = Array.isArray(args.opportunities)
+            ? (args.opportunities as Array<any>)
+                .map((o) => ({
+                  title: String(o?.title || '').trim(),
+                  company: o?.company ? String(o.company).trim() : undefined,
+                  location: o?.location ? String(o.location).trim() : undefined,
+                  url: o?.url ? String(o.url).trim() : null,
+                  snippet: o?.snippet ? String(o.snippet).trim() : undefined,
+                }))
+                .filter((o) => o.title)
+            : [];
+
+          const cached = this.getLatestOpportunities(call, caller.phoneDigits);
+          const items = passedItems.length > 0 ? passedItems : cached?.items || [];
+          const label = cached
+            ? `${agencyFriendlyLabel(cached.agency)} — ${cached.query} (${cached.country})`
+            : 'Live Search Results';
+
+          if (items.length === 0) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                sent: false,
+                message: 'No search results found yet for this call. Call search_live_opportunities first.',
+              }),
+            };
+          }
+
+          const waLines = items.map((item, idx) => {
+            const sub = [item.company, item.location].filter(Boolean).join(' · ');
+            const link = item.url ? `\n🔗 ${item.url}` : '';
+            return `${idx + 1}. *${item.title}*${sub ? `\n   ${sub}` : ''}${link}`;
+          });
+          const emailLines = items.map((item, idx) => {
+            const sub = [item.company, item.location].filter(Boolean).join(' · ');
+            return `${idx + 1}. ${item.title}${sub ? ` (${sub})` : ''}${item.url ? `\n   ${item.url}` : ''}`;
+          });
+
+          await this.notifyCallerChannels({
+            phoneDigits: caller.phoneDigits,
+            email: caller.email,
+            deliveryChannel,
+            subject: `Nexora AI — ${label}`,
+            whatsappMessage: `🔎 *${label}*\n\n${waLines.join('\n\n')}`,
+            emailBody: `Hi ${caller.fullName},\n\nHere are the live links found during your Nexora AI voice call (${label}):\n\n${emailLines.join('\n\n')}\n\n— Nexora AI`,
+          });
+
+          const destLabel =
+            deliveryChannel === 'whatsapp'
+              ? 'your WhatsApp'
+              : deliveryChannel === 'email'
+                ? `your email (${caller.email})`
+                : `your WhatsApp${caller.email ? ` and email (${caller.email})` : ''}`;
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              ok: true,
+              sent: true,
+              count: items.length,
+              deliveryChannel,
+              message: `Sent ${items.length} scraped link(s) to ${destLabel}.`,
             }),
           };
         }

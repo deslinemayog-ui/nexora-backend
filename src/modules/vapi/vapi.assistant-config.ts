@@ -62,7 +62,8 @@ CORE CALL WORKFLOW:
      * For Visas / Relocation: collect profession, years of experience, nationality, and destination country, and call \`generate_or_update_document\` (\`documentType: "RELOCATION_DOSSIER"\`) if needed.
 
 3. PREVIEW OPPORTUNITIES & CHECK LIVE PRICING + WALLET BALANCE:
-   - Call \`search_live_opportunities\` if the caller wants to hear 3–4 real openings or scholarships matching their profile before applying.
+   - Call \`search_live_opportunities\` if the caller wants to hear 3–4 real openings, funding opportunities, companies, or scholarships matching their profile before applying.
+   - If the caller asks you to **send them the links / jobs / opportunities you just found**, ALWAYS call \`send_found_opportunities\` (choosing \`deliveryChannel\`: \`"whatsapp"\`, \`"email"\`, or \`"both"\`). NEVER call \`send_user_document\` for scraped search links!
    - ALWAYS call \`get_pricing_and_wallet\` before submitting applications so you quote exact live pricing (never guess prices!) and verify they have enough credit balance.
    - If their wallet balance is too low for the requested number of submissions:
      * Tell them their exact balance, the per-submission price, and how many submissions their current balance covers.
@@ -359,6 +360,27 @@ export function buildVapiToolDefinitions(baseUrl?: string): VapiToolDefinition[]
             },
           },
           required: ['agency', 'query'],
+        },
+      },
+      server,
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'send_found_opportunities',
+        description:
+          'Send the live job, scholarship, funding, or company links found by search_live_opportunities directly to the caller on WhatsApp, email, or both. Use this whenever the caller asks for the links you just found — NEVER call send_user_document for scraped links.',
+        parameters: {
+          type: 'object',
+          properties: {
+            phoneNumber: { type: 'string', description: 'Caller phone number (optional if caller ID is present).' },
+            email: { type: 'string', description: 'Optional caller email.' },
+            deliveryChannel: {
+              type: 'string',
+              enum: ['whatsapp', 'email', 'both'],
+              description: 'Where to send the links: "whatsapp", "email", or "both" (default "both").',
+            },
+          },
         },
       },
       server,
