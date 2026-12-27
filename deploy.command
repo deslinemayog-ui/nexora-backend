@@ -1,0 +1,1 @@
+ssh -o ConnectTimeout=15 proxxy-server "cd ~/nexora-backend && git pull origin main && npm run build && pm2 restart nexora-backend"
