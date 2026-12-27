@@ -12,6 +12,8 @@ import {
 import { whatsappAuthService } from '../src/channels/whatsapp/whatsapp-auth.service';
 import { whatsappAccountSyncService } from '../src/channels/whatsapp/whatsapp-account-sync.service';
 import { whatsappInboxService } from '../src/channels/whatsapp/whatsapp-inbox.service';
+import { whatsappConciergeService } from '../src/channels/whatsapp/whatsapp-concierge.service';
+import { autopilotService } from '../src/tools/autopilot.service';
 import { env } from '../src/config/env';
 import {
   buildMetaInteractiveObject,
@@ -1295,5 +1297,57 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       textContent: 'claim',
     });
     expect(secondClaim.responseText).toContain('Wallet Ready');
+  });
+
+  it('includes WhatsApp Status sharing instructions in post-submission message and sends 1-time follow-ups to unclaimed credit threads', async () => {
+    whatsappInboxService.clearForTests();
+    const app = await createNexoraApplication();
+    vi.spyOn(app.whatsappService, 'sendInteractive').mockResolvedValue({
+      externalMessageId: 'mock-followup-interactive',
+      sentAt: new Date(),
+    });
+    vi.spyOn(app.whatsappService, 'sendText').mockResolvedValue({
+      externalMessageId: 'mock-followup-text',
+      sentAt: new Date(),
+    });
+
+    // 1. Post-submission message asks user to share on WhatsApp Status & to all contacts
+    const postMsg = whatsappConciergeService.buildPostSubmissionButtons(AgentType.JOB_AGENT);
+    expect(postMsg.body).toContain('WhatsApp Status');
+    expect(postMsg.body).toContain('all your contacts');
+    expect(postMsg.body).toContain('+27 10 510 2699');
+
+    // 2. Seed an unclaimed $0.00 WhatsApp thread within the 24h window
+    const unclaimedPhone = '27820004455';
+    const unclaimedJid = `${unclaimedPhone}@s.whatsapp.net`;
+    await app.repository.deductSubmissionCredits(
+      `wa_${unclaimedPhone}`,
+      AgentType.JOB_AGENT,
+      1,
+      500,
+      `wa_${unclaimedPhone}`,
+    );
+    whatsappInboxService.recordInboundMessage({
+      phoneOrJid: unclaimedJid,
+      displayName: 'Lerato',
+      text: 'Hi, I want to apply for jobs',
+      externalMessageId: 'wamid.followup.1',
+    });
+
+    const firstSweep = await autopilotService.runWhatsAppFollowUpSweep();
+    expect(firstSweep.checkedThreads).toBeGreaterThanOrEqual(1);
+    expect(firstSweep.creditFollowUpsSent).toBe(1);
+
+    const threadData = await whatsappInboxService.getThreadMessages(unclaimedPhone);
+    const followUpMsg = threadData.messages.find((m) =>
+      m.text.includes("couldn't finish with your application"),
+    );
+    expect(followUpMsg).toBeDefined();
+    expect(followUpMsg?.text).toContain('$5.00');
+
+    // 3. Running sweep again must deduplicate and send 0 follow-ups for the same thread
+    const secondSweep = await autopilotService.runWhatsAppFollowUpSweep();
+    expect(secondSweep.creditFollowUpsSent).toBe(0);
+    expect(secondSweep.taskFollowUpsSent).toBe(0);
   });
 });

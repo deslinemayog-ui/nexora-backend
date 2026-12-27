@@ -1473,6 +1473,11 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       return { ok: true, data: result };
     });
 
+    app.post('/api/v1/autopilot/followups/whatsapp/run', async () => {
+      const result = await autopilotService.runWhatsAppFollowUpSweep();
+      return { ok: true, data: result };
+    });
+
   app.get('/api/v1/webchat/state', async (request) => {
     const query = z
       .object({

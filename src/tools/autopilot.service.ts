@@ -1,6 +1,10 @@
 import crypto from 'crypto';
 import { AgentType } from '../database/types';
 import type { NexoraRepository } from '../database/repository';
+import type { WhatsAppService } from '../channels/whatsapp/whatsapp.service';
+import { whatsappInboxService } from '../channels/whatsapp/whatsapp-inbox.service';
+import { whatsappAuthService } from '../channels/whatsapp/whatsapp-auth.service';
+import { toWhatsAppJid } from '../channels/whatsapp/whatsapp.events';
 import { platformStore, type VacancyRecord } from '../modules/platform/platform.store';
 import { logger } from '../utils/logger';
 import { autonomousWorkerService } from './autonomous-worker.service';
@@ -106,18 +110,26 @@ function todayYmd(): string {
 
 class AutopilotService {
   private repository: NexoraRepository | null = null;
+  private whatsappService: WhatsAppService | null = null;
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
+  private startupFollowUpTimer: ReturnType<typeof setTimeout> | null = null;
   private lastFollowUpSweepAt = 0;
   private activeUserRuns = new Set<string>();
+  private sentWaFollowUpPhones = new Set<string>();
 
   public bindRepository(repo: NexoraRepository): void {
     this.repository = repo;
+  }
+
+  public bindWhatsAppService(wa: WhatsAppService): void {
+    this.whatsappService = wa;
   }
 
   /**
    * Starts the background scheduler for:
    * 1) Daily morning Autopilot (10 unique jobs/day @ $0.10 until hired, paused, or $0 balance)
    * 2) Free 4-5 day auto follow-up sweep on unanswered company emails
+   * 3) WhatsApp abandoned-session & unclaimed-$5.00 follow-up sweep
    */
   public startScheduler(): void {
     if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
@@ -127,6 +139,13 @@ class AutopilotService {
       void this.tickScheduler();
     }, 15 * 60 * 1000); // every 15 minutes
 
+    // Run an initial WhatsApp follow-up sweep 25s after boot so newly deployed fixes reach waiting users
+    this.startupFollowUpTimer = setTimeout(() => {
+      void this.runWhatsAppFollowUpSweep().catch((err) => {
+        logger.warn({ err }, 'Startup WhatsApp follow-up sweep failed');
+      });
+    }, 25_000);
+
     logger.info('Nexora Autopilot & Free Follow-Up Scheduler started (15-min tick)');
   }
 
@@ -134,6 +153,10 @@ class AutopilotService {
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
+    }
+    if (this.startupFollowUpTimer) {
+      clearTimeout(this.startupFollowUpTimer);
+      this.startupFollowUpTimer = null;
     }
   }
 
@@ -149,6 +172,8 @@ class AutopilotService {
         this.lastFollowUpSweepAt = Date.now();
         await this.runFreeFollowUpSweep();
       }
+      // Run WhatsApp unclaimed-credit & incomplete-task follow-up sweep every 15-min tick
+      await this.runWhatsAppFollowUpSweep();
     } catch (err) {
       logger.warn({ err }, 'Autopilot scheduler tick encountered error');
     }
@@ -564,6 +589,178 @@ class AutopilotService {
 
     logger.info({ checked: eligible.length, followUpsSent }, 'Completed free 4-day auto follow-up sweep');
     return { checked: eligible.length, followUpsSent };
+  }
+
+  /**
+   * Automated WhatsApp Follow-Up Sweep:
+   * - Nudges users who haven't claimed their $5.00 free starter credits yet with a 1-tap Claim button.
+   * - Nudges users with credits who went idle (>30 min) on an incomplete task.
+   * - Respects Meta's 24-hour customer service window and deduplicates per phone in Firestore (`nexora_whatsapp_followups`).
+   */
+  public async runWhatsAppFollowUpSweep(): Promise<{
+    checkedThreads: number;
+    creditFollowUpsSent: number;
+    taskFollowUpsSent: number;
+    skippedOutside24h: number;
+  }> {
+    if (!this.whatsappService || !this.repository) {
+      return { checkedThreads: 0, creditFollowUpsSent: 0, taskFollowUpsSent: 0, skippedOutside24h: 0 };
+    }
+
+    const isTest = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    const threads = await whatsappInboxService.listThreads().catch(() => []);
+    let creditFollowUpsSent = 0;
+    let taskFollowUpsSent = 0;
+    let skippedOutside24h = 0;
+
+    const nowMs = Date.now();
+    const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+    const IDLE_THRESHOLD_MS = isTest ? 0 : 20 * 60 * 1000;
+
+    for (const thread of threads) {
+      const digits = thread.phoneDigits;
+      if (!/^\d{9,15}$/.test(digits)) continue;
+      if (thread.aiPaused) continue;
+      if (this.sentWaFollowUpPhones.has(digits)) continue;
+
+      if (!isTest) {
+        try {
+          const dupRes = await fetch(
+            `${FIRESTORE_BASE}/nexora_whatsapp_followups/${encodeURIComponent(digits)}?key=${FIREBASE_API_KEY}`,
+            { signal: AbortSignal.timeout(4000) },
+          );
+          if (dupRes.ok) {
+            this.sentWaFollowUpPhones.add(digits);
+            continue;
+          }
+        } catch {
+          // continue
+        }
+      }
+
+      const threadData = await whatsappInboxService.getThreadMessages(digits).catch(() => null);
+      const msgs = threadData?.messages ?? [];
+      const lastInbound = [...msgs].reverse().find((m) => m.direction === 'INBOUND');
+      if (!lastInbound) continue;
+
+      const lastInboundMs = Date.parse(lastInbound.createdAt || '');
+      if (!Number.isFinite(lastInboundMs) || nowMs - lastInboundMs > TWENTY_FOUR_HOURS_MS) {
+        skippedOutside24h += 1;
+        continue;
+      }
+
+      const lastMsgMs = Date.parse(thread.lastMessageAt || '');
+      if (Number.isFinite(lastMsgMs) && nowMs - lastMsgMs < IDLE_THRESHOLD_MS) {
+        continue;
+      }
+
+      // Skip users who already finished an application run
+      const alreadyApplied = msgs.some(
+        (m) =>
+          m.direction === 'OUTBOUND' &&
+          (/Submissions Complete|SUB-[A-Z0-9]{6,}/i.test(m.text) ||
+            /submitted your reviewed document/i.test(m.text)),
+      );
+      if (alreadyApplied) continue;
+
+      const identity = whatsappAuthService.resolveIdentity(digits);
+      const wallet = await this.repository
+        .getCustomerWallet(identity.userUid, identity.userUid)
+        .catch(() => ({ balanceCents: 0, balanceDollars: '0.00' }));
+
+      let alreadyClaimedPhone = false;
+      if (!isTest && !identity.isWebLinked) {
+        try {
+          const claimCheck = await fetch(
+            `${FIRESTORE_BASE}/nexora_starter_claims/${encodeURIComponent(digits)}?key=${FIREBASE_API_KEY}`,
+            { signal: AbortSignal.timeout(4000) },
+          );
+          alreadyClaimedPhone = claimCheck.ok;
+        } catch {
+          alreadyClaimedPhone = false;
+        }
+      }
+
+      const jid = toWhatsAppJid(digits);
+      const needsFreeCredits = !identity.isWebLinked && !alreadyClaimedPhone && wallet.balanceCents < 25;
+
+      try {
+        if (needsFreeCredits) {
+          const msgText =
+            "Hey! I see you couldn't finish with your application. If it's because of credits, please claim your *$5.00 FREE starter credits* (20 free job applications) using the button below and continue right away!";
+          await this.whatsappService.sendInteractive(jid, {
+            kind: 'buttons',
+            header: '🎁 Finish Your Application',
+            body: msgText,
+            footer: 'Takes 10 seconds · No card required',
+            buttons: [
+              { id: 'NAV_CLAIM_FREE', title: '🎁 Claim Free $5.00' },
+              { id: 'NAV_MENU', title: 'Main Menu' },
+            ],
+          });
+          whatsappInboxService.recordOutboundMessage({
+            phoneOrJid: digits,
+            text: msgText,
+            senderKind: 'AI',
+            messageType: 'INTERACTIVE',
+          });
+          creditFollowUpsSent += 1;
+        } else if (wallet.balanceCents >= 25) {
+          const msgText = `Hey! I noticed you didn't finish your task on Nexora AI. Your *$${wallet.balanceDollars}* credit balance is ready — tap below whenever you're ready to submit your applications or continue!`;
+          await this.whatsappService.sendInteractive(jid, {
+            kind: 'buttons',
+            header: '👋 Ready to Finish?',
+            body: msgText,
+            buttons: [
+              { id: 'NAV_AGENT_JOB', title: '1️⃣ AI Job Agent' },
+              { id: 'NAV_MENU', title: 'Main Menu' },
+            ],
+          });
+          whatsappInboxService.recordOutboundMessage({
+            phoneOrJid: digits,
+            text: msgText,
+            senderKind: 'AI',
+            messageType: 'INTERACTIVE',
+          });
+          taskFollowUpsSent += 1;
+        } else {
+          continue;
+        }
+
+        this.sentWaFollowUpPhones.add(digits);
+        if (!isTest) {
+          const nowIso = new Date().toISOString();
+          await fetch(
+            `${FIRESTORE_BASE}/nexora_whatsapp_followups/${encodeURIComponent(digits)}?key=${FIREBASE_API_KEY}`,
+            {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fields: {
+                  phoneDigits: { stringValue: digits },
+                  kind: { stringValue: needsFreeCredits ? 'CREDIT_CLAIM' : 'INCOMPLETE_TASK' },
+                  sentAt: { stringValue: nowIso },
+                },
+              }),
+              signal: AbortSignal.timeout(4000),
+            },
+          ).catch(() => undefined);
+        }
+      } catch (err) {
+        logger.warn({ err, phoneDigits: digits }, 'WhatsApp follow-up send failed');
+      }
+    }
+
+    logger.info(
+      { checkedThreads: threads.length, creditFollowUpsSent, taskFollowUpsSent, skippedOutside24h },
+      'Completed WhatsApp follow-up sweep',
+    );
+    return {
+      checkedThreads: threads.length,
+      creditFollowUpsSent,
+      taskFollowUpsSent,
+      skippedOutside24h,
+    };
   }
 
   /**

@@ -40,6 +40,7 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
   const openclawService = new OpenClawService(undefined, options.openclawExecutor);
   setCvMatcherOpenClawService(openclawService);
   autopilotService.bindRepository(repository);
+  autopilotService.bindWhatsAppService(whatsappService);
   autopilotService.startScheduler();
   businessGrowthService.bindServices({ repository, whatsappService });
   const queueService = new QueueService({ useInMemoryDriver: useInMemory });

@@ -631,12 +631,18 @@ export class WhatsAppConciergeService {
    * Clean action bar shown right after an agent completes live autonomous submissions.
    */
   public buildPostSubmissionButtons(routedAgent: AgentType): WhatsAppInteractiveMessage {
+    const bizRaw = (process.env.WHATSAPP_BUSINESS_NUMBER || '27105102699').replace(/\D/g, '');
+    const bizDisplay = bizRaw.startsWith('27') && bizRaw.length === 11
+      ? `+27 ${bizRaw.slice(2, 4)} ${bizRaw.slice(4, 7)} ${bizRaw.slice(7)}`
+      : `+${bizRaw || '27 10 510 2699'}`;
+
     return {
       kind: 'buttons',
       header: '✅ Submissions Complete',
       body: waCardSections([
         `📋 All receipts have been logged to your synced account.`,
         `🔗 Check your inbox for employer/portal confirmations or view full logs on ${getPublicWebBaseUrl()}/app`,
+        `📣 *Share Nexora AI with your network!*\nPost our WhatsApp number *${bizDisplay}* on your *WhatsApp Status* and share it with all your contacts so your friends & family can also claim *$5.00 FREE credits* and apply in minutes!`,
       ]),
       buttons: [
         { id: `SUBMIT_PICK:${routedAgent}`, title: 'Submit More' },
