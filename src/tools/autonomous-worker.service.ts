@@ -71,6 +71,12 @@ export interface InvestorAttachPolicy {
   skipConflictingVcs?: boolean;
 }
 
+export interface JobSubmissionAttachPolicy {
+  includeNexoraInterview: boolean;
+  includeAssessmentTranscript: boolean;
+  assignmentTranscriptId?: string;
+}
+
 const execFileAsync = promisify(execFile);
 
 export interface ScrapedWebPage {
@@ -341,6 +347,7 @@ export class AutonomousWorkerService {
   private readonly sessionUserUids = new Map<string, string>();
   private readonly sessionSubmissionModes = new Map<string, 'EMAIL_ONLY' | 'FORM_ONLY' | 'BOTH'>();
   private readonly sessionInvestorAttachPolicies = new Map<string, InvestorAttachPolicy>();
+  private readonly sessionJobAttachPolicies = new Map<string, JobSubmissionAttachPolicy>();
   private readonly sessionRealContacts = new Map<string, { email?: string; phone?: string }>();
   private readonly sessionExclusions = new Map<string, { emails: Set<string>; companies: Set<string> }>();
   private readonly sessionReviewBeforeSubmit = new Map<string, boolean>();
@@ -404,6 +411,19 @@ export class AutonomousWorkerService {
       includeBusinessPlan: false,
       includeOtherInvestorDocs: false,
     };
+  }
+
+  public registerSessionJobAttachPolicy(
+    customerId: string,
+    policy?: JobSubmissionAttachPolicy,
+  ): void {
+    if (!customerId) return;
+    if (policy) this.sessionJobAttachPolicies.set(customerId, policy);
+    else this.sessionJobAttachPolicies.delete(customerId);
+  }
+
+  public getSessionJobAttachPolicy(customerId?: string): JobSubmissionAttachPolicy | undefined {
+    return customerId ? this.sessionJobAttachPolicies.get(customerId) : undefined;
   }
 
   public registerSessionRealContact(
@@ -2764,12 +2784,27 @@ export class AutonomousWorkerService {
                 : '') ||
               ctxEmailMatch?.[1] ||
               'candidate@nexora.ai';
-            const matchedTranscript = pState.transcripts.find(
-              (t) =>
-                t.userUid === params.customerId ||
-                t.customerId === params.customerId ||
-                (realEmail && t.candidateEmail?.toLowerCase() === realEmail.toLowerCase()),
-            );
+            const jobAttachPolicy = this.getSessionJobAttachPolicy(params.customerId);
+            const resolvedUserUid = this.sessionUserUids.get(params.customerId) || params.customerId;
+            const matchedTranscript = jobAttachPolicy?.includeAssessmentTranscript
+              ? pState.transcripts.find(
+                  (t) =>
+                    t.id === jobAttachPolicy.assignmentTranscriptId &&
+                    (t.userUid === resolvedUserUid || t.customerId === params.customerId),
+                )
+              : jobAttachPolicy
+                ? undefined
+                : pState.transcripts.find(
+                    (t) =>
+                      t.userUid === params.customerId ||
+                      t.customerId === params.customerId ||
+                      (realEmail && t.candidateEmail?.toLowerCase() === realEmail.toLowerCase()),
+                  );
+            const practiceInterview = jobAttachPolicy?.includeNexoraInterview
+              ? pState.interviewRecordings.find(
+                  (r) => r.userUid === resolvedUserUid && r.companyName === 'Nexora AI Practice',
+                )
+              : undefined;
             pState.applications.unshift({
               id: `app-${crypto.randomUUID().slice(0, 10)}`,
               referenceCode: receiptId,
@@ -2778,7 +2813,7 @@ export class AutonomousWorkerService {
               organisationId: vac.organisationId,
               organisationName: vac.organisationName,
               customerId: params.customerId,
-              userUid: params.customerId,
+              userUid: resolvedUserUid,
               candidateName: effectiveApplicantName,
               candidateEmail: realEmail,
               candidatePhone: params.customerPhone,
@@ -2787,6 +2822,10 @@ export class AutonomousWorkerService {
               transcriptId: matchedTranscript?.id,
               transcriptScore: matchedTranscript?.percentageScore,
               transcriptPdfUrl: matchedTranscript?.pdfDownloadUrl,
+              nexoraInterviewVideoUrl: practiceInterview?.recordingUrl,
+              nexoraInterviewTranscript: practiceInterview?.transcript
+                .map((line) => `${line.speaker === 'ai' ? 'Interviewer' : 'Candidate'}: ${line.text}`)
+                .join('\n'),
               skills: vac.requiredSkills || [],
               coverNote: productPitch,
               consentToShare: true,
@@ -3331,8 +3370,12 @@ export class AutonomousWorkerService {
         } else {
           // Non-investor agents (JOB / VISA / EDUCATION): preserve existing behavior
           if (customerId) {
+            const jobAttachPolicy = agentType === AgentType.JOB_AGENT
+              ? this.getSessionJobAttachPolicy(customerId)
+              : undefined;
             const userDocs = this.sessionAttachments.get(customerId) ?? [];
             for (const doc of userDocs) {
+              if (jobAttachPolicy && /assessment[_ -]?transcript/i.test(doc.filename)) continue;
               if (!attachments.some((a) => a.filename === doc.filename)) {
                 attachments.push({ filename: doc.filename, path: doc.path });
               }
@@ -3348,6 +3391,7 @@ export class AutonomousWorkerService {
                   return false;
                 }
                 if (agentType === AgentType.JOB_AGENT) {
+                  if (jobAttachPolicy && /^(?:ASSESSMENT_TRANSCRIPT)$/i.test(d.docType)) return false;
                   // Only send Employment docs + Assessment Transcripts on job applications (never passports, permits, or SOPs)
                   return (
                     d.agentType === 'JOB_AGENT' ||
@@ -3400,6 +3444,42 @@ export class AutonomousWorkerService {
                   if (remote?.buffer) {
                     attachments.push({ filename: sdoc.fileName, content: remote.buffer });
                   }
+                }
+              }
+            }
+
+            if (agentType === AgentType.JOB_AGENT && jobAttachPolicy) {
+              const resolvedUidForEmail = this.sessionUserUids.get(customerId) || customerId;
+              const state = platformStore.getState();
+              const selectedTranscript = jobAttachPolicy.includeAssessmentTranscript
+                ? state.transcripts.find((t) =>
+                    t.id === jobAttachPolicy.assignmentTranscriptId &&
+                    (t.userUid === resolvedUidForEmail || t.customerId === customerId),
+                  )
+                : undefined;
+              if (selectedTranscript?.pdfDownloadUrl && selectedTranscript.pdfFileName) {
+                rawDocumentLinks.push({
+                  docType: 'ASSESSMENT_TRANSCRIPT',
+                  label: 'Employment assignment transcript',
+                  fileName: selectedTranscript.pdfFileName,
+                  url: selectedTranscript.pdfDownloadUrl,
+                });
+                const remote = await downloadFromFirebaseStorage(`documents/${selectedTranscript.pdfFileName}`).catch(() => null);
+                if (remote?.buffer && !attachments.some((a) => a.filename === selectedTranscript.pdfFileName)) {
+                  attachments.push({ filename: selectedTranscript.pdfFileName, content: remote.buffer });
+                }
+              }
+              if (jobAttachPolicy.includeNexoraInterview) {
+                const practiceInterview = state.interviewRecordings.find(
+                  (r) => r.userUid === resolvedUidForEmail && r.companyName === 'Nexora AI Practice',
+                );
+                if (practiceInterview?.recordingUrl) {
+                  rawDocumentLinks.push({
+                    docType: 'NEXORA_INTERVIEW_VIDEO',
+                    label: 'Nexora candidate video interview',
+                    fileName: `Nexora-interview-${practiceInterview.id}.mp4`,
+                    url: practiceInterview.recordingUrl,
+                  });
                 }
               }
             }

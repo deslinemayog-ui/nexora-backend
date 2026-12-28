@@ -397,8 +397,10 @@ export class OrchestratorService {
       let effectivePreferredAgent = options?.preferredAgent;
       let effectiveMaxSubmissionsOverride = options?.maxSubmissions;
       let resumedFirestoreTaskId: string | undefined;
+      let jobAttachments: { includeNexoraInterview: boolean; includeAssessmentTranscript: boolean; assignmentTranscriptId?: string } | undefined;
 
       if (isRealWhatsAppTurn && waIdentity) {
+        autonomousWorkerService.registerSessionJobAttachPolicy(customer.id, undefined);
         const concierge = await whatsappConciergeService.handleIncoming({
           identity: waIdentity,
           customerId: customer.id,
@@ -490,6 +492,8 @@ export class OrchestratorService {
           if (concierge.forwardToAgent.activeFirestoreTaskId) {
             resumedFirestoreTaskId = concierge.forwardToAgent.activeFirestoreTaskId;
           }
+          jobAttachments = concierge.forwardToAgent.jobAttachments;
+          autonomousWorkerService.registerSessionJobAttachPolicy(customer.id, jobAttachments);
         }
       }
 

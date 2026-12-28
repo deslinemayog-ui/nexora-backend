@@ -1062,6 +1062,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         skipConflictingVcs: z.boolean().default(true),
       })
       .optional(),
+    jobAttachPolicy: z
+      .object({
+        includeNexoraInterview: z.boolean().default(false),
+        includeAssessmentTranscript: z.boolean().default(false),
+        assignmentTranscriptId: z.string().optional(),
+      })
+      .optional(),
   });
 
     const handleWebChatMessage = async (request: any) => {
@@ -1232,6 +1239,12 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           includePitchRoom: true,
           skipConflictingVcs: true,
         });
+      }
+      if (body.jobAttachPolicy) {
+        autonomousWorkerService.registerSessionJobAttachPolicy(
+          preResolved.customer.id,
+          body.jobAttachPolicy,
+        );
       }
       autonomousWorkerService.registerSessionRealContact(preResolved.customer.id, {
         email: body.userEmail,

@@ -338,6 +338,7 @@ export const App: React.FC = () => {
   const [supportingDocs, setSupportingDocs] = useState<SupportingDocItem[]>([]);
   const [savedTranscripts, setSavedTranscripts] = useState<any[]>([]);
   const [portalInterviewsCount, setPortalInterviewsCount] = useState(0);
+  const [nexoraRecording, setNexoraRecording] = useState<any | null>(null);
   const [selectedAttachFileNames, setSelectedAttachFileNames] = useState<string[]>([]);
   const [showIcSimulator, setShowIcSimulator] = useState(false);
   const [showWhatsAppLinkModal, setShowWhatsAppLinkModal] = useState(false);
@@ -597,6 +598,9 @@ export const App: React.FC = () => {
   const [showTopUpModal, setShowTopUpModal] = useState(false);
   const [showAutopilotModal, setShowAutopilotModal] = useState(false);
   const [transcriptWarningPending, setTranscriptWarningPending] = useState<{
+    interviewInChat: boolean;
+  } | null>(null);
+  const [interviewWarningPending, setInterviewWarningPending] = useState<{
     interviewInChat: boolean;
   } | null>(null);
   const [autopilotConfig, setAutopilotConfig] = useState<{
@@ -2524,6 +2528,27 @@ export const App: React.FC = () => {
                 </span>
               </label>
             ))}
+            {nexoraRecording && (
+              <label
+                key="nexora-interview-recording"
+                className="flex items-center gap-2 text-xs text-purple-300"
+                style={{ cursor: 'pointer' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={selectedAttachFileNames.includes(`nexora-interview-${nexoraRecording.id}`)}
+                  onChange={(e) => {
+                    const name = `nexora-interview-${nexoraRecording.id}`;
+                    setSelectedAttachFileNames((prev) =>
+                      e.target.checked ? [...prev, name] : prev.filter((x) => x !== name),
+                    );
+                  }}
+                />
+                <span>
+                  🎥 Nexora Practice Interview — {nexoraRecording.jobTitle || 'Practice Role'} ({nexoraRecording.billedMinutes || 1} min · ${Number(nexoraRecording.billedAmountUsd || 0).toFixed(2)})
+                </span>
+              </label>
+            )}
           </div>
         )}
         {(() => {
@@ -2634,6 +2659,18 @@ export const App: React.FC = () => {
         setTranscriptWarningPending({ interviewInChat });
         return;
       }
+    }
+
+    // Warn user on submit if they have a Nexora interview recording but haven't attached it
+    if (
+      !pendingAssignmentPrereqId &&
+      !skipTranscriptWarning &&
+      activePrereqTask !== 'investors' &&
+      nexoraRecording &&
+      !selectedAttachFileNames.includes(`nexora-interview-${nexoraRecording.id}`)
+    ) {
+      setInterviewWarningPending({ interviewInChat });
+      return;
     }
 
     const choice = TASK_CHOICES.find((t) => t.id === activePrereqTask)!;
@@ -3143,6 +3180,19 @@ export const App: React.FC = () => {
             filteredAttachFileNames.length > 0 ? filteredAttachFileNames : undefined,
           investorAttachDocs:
             effectiveAgent === 'INVESTOR_AGENT' ? effectiveInvestorPolicy : undefined,
+          jobAttachPolicy: {
+            includeNexoraInterview: Boolean(
+              nexoraRecording &&
+                selectedAttachFileNames.includes(`nexora-interview-${nexoraRecording.id}`),
+            ),
+            includeAssessmentTranscript: savedTranscripts.some(
+              (t) => t.pdfFileName && selectedAttachFileNames.includes(t.pdfFileName),
+            ),
+            assignmentTranscriptId:
+              savedTranscripts.find(
+                (t) => t.pdfFileName && selectedAttachFileNames.includes(t.pdfFileName),
+              )?.id || undefined,
+          },
         }),
       });
 
@@ -5395,6 +5445,7 @@ export const App: React.FC = () => {
                 `JOB notes: ${prereqFields.draftingNotes || candidateNotes || 'none provided'}`,
               ].join('\n'),
             }}
+            onNexoraRecordingSaved={setNexoraRecording}
             receiptIds={Array.from(new Set(conversations.flatMap((c) => (c.tasks || []).map((t) => t.receiptId).filter(Boolean))))}
             apiFetch={apiFetch}
             emailInterviews={emailInterviews}
@@ -8451,6 +8502,78 @@ export const App: React.FC = () => {
                 style={{ padding: '9px 14px' }}
               >
                 Continue Without Transcript
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Nexora Interview Recording Attachment Warning Modal */}
+      {interviewWarningPending && (
+        <div
+          className="auth-modal-overlay"
+          onClick={() => setInterviewWarningPending(null)}
+          style={{ zIndex: 1250 }}
+        >
+          <div
+            className="auth-modal-card"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '440px', padding: '24px' }}
+          >
+            <div className="flex items-center justify-between" style={{ marginBottom: '12px' }}>
+              <h3 className="font-bold text-base text-white" style={{ margin: 0 }}>
+                🎥 Attach Your Nexora Interview?
+              </h3>
+              <button onClick={() => setInterviewWarningPending(null)} className="sidebar-icon-btn">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-slate-300" style={{ lineHeight: 1.55, marginBottom: '18px' }}>
+              You have a completed Nexora practice interview recording ({Number(
+                nexoraRecording?.billedAmountUsd || 0,
+              ).toFixed(2)} charged · {nexoraRecording?.billedMinutes || 1} started minute(s)). Attach it to this application so employers can review it alongside your CV.
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedAttachFileNames((prev) =>
+                    prev.includes(`nexora-interview-${nexoraRecording?.id}`)
+                      ? prev
+                      : [...prev, `nexora-interview-${nexoraRecording?.id}`],
+                  );
+                  setInterviewWarningPending(null);
+                  void handleSubmitPrerequisites(
+                    { preventDefault: () => { } } as React.FormEvent,
+                    interviewWarningPending.interviewInChat,
+                    true,
+                  );
+                }}
+                className="chat-action-btn primary"
+                style={{
+                  padding: '10px 14px',
+                  background: '#7c3aed',
+                  borderColor: '#a855f7',
+                  color: '#ffffff',
+                  fontWeight: 700,
+                }}
+              >
+                ✓ Attach My Interview & Continue
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInterviewWarningPending(null);
+                  void handleSubmitPrerequisites(
+                    { preventDefault: () => { } } as React.FormEvent,
+                    interviewWarningPending.interviewInChat,
+                    true,
+                  );
+                }}
+                className="chat-action-btn"
+                style={{ padding: '9px 14px' }}
+              >
+                Continue Without Interview
               </button>
             </div>
           </div>

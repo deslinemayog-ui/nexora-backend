@@ -35,6 +35,7 @@ interface InterviewsViewProps {
   emailInterviews?: EmailInterviewItem[];
   onOpenSubmissionChat?: (item: EmailInterviewItem) => void;
   nexoraPracticeProfile: NexoraPracticeProfile;
+  onNexoraRecordingSaved?: (recording: any) => void;
 }
 
 export const InterviewsView: React.FC<InterviewsViewProps> = ({
@@ -46,6 +47,7 @@ export const InterviewsView: React.FC<InterviewsViewProps> = ({
   emailInterviews = [],
   onOpenSubmissionChat,
   nexoraPracticeProfile,
+  onNexoraRecordingSaved,
 }) => {
   const [interviews, setInterviews] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<'scheduled' | 'completed' | 'detected' | 'cancelled' | 'nexora'>(() =>
@@ -308,7 +310,10 @@ export const InterviewsView: React.FC<InterviewsViewProps> = ({
               candidateName={nexoraPracticeProfile.candidateName || 'Candidate'}
               linkedInterview={{ id: `nexora-practice-${userUid}`, jobTitle: nexoraPracticeProfile.jobTitle || 'Professional role', companyName: 'Nexora AI Practice' }}
               nexoraPractice={nexoraPracticePayload}
-              onRecordingSaved={(recording) => setNexoraRecording(recording)}
+              onRecordingSaved={(recording) => {
+                setNexoraRecording(recording);
+                onNexoraRecordingSaved?.(recording);
+              }}
             />
           ) : (
             <>

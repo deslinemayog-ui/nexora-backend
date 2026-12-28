@@ -55,6 +55,7 @@ export interface ConciergeHandlingResult {
     preferredAgent: AgentType;
     maxSubmissions?: number;
     activeFirestoreTaskId?: string;
+    jobAttachments?: { includeNexoraInterview: boolean; includeAssessmentTranscript: boolean; assignmentTranscriptId?: string };
   };
 }
 
@@ -121,6 +122,16 @@ interface ActiveSubmissionCountSession {
   updatedAtMs: number;
 }
 
+interface ActiveSubmissionAttachmentsSession {
+  kind: 'SUBMISSION_ATTACHMENTS';
+  agentType: AgentType;
+  count: number;
+  includeInterviewAvailable: boolean;
+  includeTranscriptAvailable: boolean;
+  assignmentTranscriptId?: string;
+  updatedAtMs: number;
+}
+
 interface ActiveGrowWizardSession {
   kind: 'GROW_WIZARD';
   step: 'COMPANY_OFFER' | 'TARGET_CUSTOMER' | 'TARGET_REGION';
@@ -140,6 +151,7 @@ type ActiveWhatsAppSession =
   | ActiveMeetingWizardSession
   | ActiveRedesignBriefSession
   | ActiveSubmissionCountSession
+  | ActiveSubmissionAttachmentsSession
   | ActiveGrowWizardSession
   | ActiveEmailSmtpSession;
 
@@ -1143,6 +1155,13 @@ export class WhatsAppConciergeService {
         );
       }
     }
+    if (activeSession?.kind === 'SUBMISSION_ATTACHMENTS' && !hasMedia) {
+      return this.handleSubmissionAttachmentChoice(
+        identity,
+        activeSession,
+        text.trim().toLowerCase(),
+      );
+    }
     if (activeSession?.kind === 'EMAIL_SMTP_SETUP' && !hasMedia) {
       return this.handleWhatsAppSmtpInput(identity, customerId, text);
     }
@@ -1432,6 +1451,18 @@ export class WhatsAppConciergeService {
     if (actionId.startsWith('SUBMIT_PICK:')) {
       const ag = mapStringToAgentType(actionId.split(':')[1]);
       return this.buildSubmissionCountPicker(identity, customerId, ag, repository);
+    }
+    if (actionId.startsWith('SUBMISSION_ATTACH:')) {
+      const session = this.getSession(phone);
+      if (!session || session.kind !== 'SUBMISSION_ATTACHMENTS') {
+        return interactiveResult({
+          kind: 'buttons',
+          header: 'Application Choice Expired',
+          body: waCardSections(['Please start the application again so we can record your attachment choices before sending.']),
+          buttons: [{ id: 'NAV_AGENT_JOB', title: 'Start Job Application' }, { id: 'NAV_MENU', title: 'Main Menu' }],
+        }, AgentType.JOB_AGENT);
+      }
+      return this.completeSubmissionAttachmentChoice(identity, session, actionId.split(':')[1] || 'none');
     }
     if (actionId.startsWith('APPROVE_SUBMIT:')) {
       const parts = actionId.split(':');
@@ -1826,6 +1857,10 @@ export class WhatsAppConciergeService {
       );
     }
 
+    if (agentType === AgentType.JOB_AGENT) {
+      return this.buildSubmissionAttachmentPicker(identity, count);
+    }
+
     this.activeSessions.delete(identity.phoneDigits);
     const isInv = agentType === AgentType.INVESTOR_AGENT;
     return {
@@ -1834,6 +1869,126 @@ export class WhatsAppConciergeService {
         prompt: `Approved. Please submit ${isInv ? 'my investor pitches' : 'the applications'} now.`,
         preferredAgent: agentType,
         maxSubmissions: count,
+      },
+    };
+  }
+
+  private async buildSubmissionAttachmentPicker(
+    identity: ResolvedWhatsAppIdentity,
+    count: number,
+  ): Promise<ConciergeHandlingResult> {
+    await platformStore.ensureFresh(8000);
+    const state = platformStore.getState();
+    const hasInterview = state.interviewRecordings.some(
+      (recording) => recording.userUid === identity.userUid && recording.companyName === 'Nexora AI Practice',
+    );
+    const transcript = state.transcripts.find(
+      (record) => record.userUid === identity.userUid && record.category === 'EMPLOYMENT',
+    );
+    const hasTranscript = Boolean(transcript?.pdfDownloadUrl);
+
+    if (!hasInterview && !hasTranscript) {
+      return this.completeSubmissionAttachmentChoice(identity, {
+        kind: 'SUBMISSION_ATTACHMENTS',
+        agentType: AgentType.JOB_AGENT,
+        count,
+        includeInterviewAvailable: false,
+        includeTranscriptAvailable: false,
+        updatedAtMs: Date.now(),
+      }, 'none');
+    }
+
+    const session: ActiveSubmissionAttachmentsSession = {
+      kind: 'SUBMISSION_ATTACHMENTS',
+      agentType: AgentType.JOB_AGENT,
+      count,
+      includeInterviewAvailable: hasInterview,
+      includeTranscriptAvailable: hasTranscript,
+      assignmentTranscriptId: transcript?.id,
+      updatedAtMs: Date.now(),
+    };
+    this.activeSessions.set(identity.phoneDigits, session);
+
+    const rows: WhatsAppListRow[] = [];
+    if (hasInterview && hasTranscript) {
+      rows.push({ id: 'SUBMISSION_ATTACH:both', title: 'Both attachments', description: 'Video URL + assignment transcript' });
+    }
+    if (hasInterview) {
+      rows.push({ id: 'SUBMISSION_ATTACH:interview', title: 'Video interview', description: 'Attach the Nexora interview URL' });
+    }
+    if (hasTranscript) {
+      rows.push({ id: 'SUBMISSION_ATTACH:assignment', title: 'Assignment transcript', description: 'Attach the completed employment transcript' });
+    }
+    rows.push({ id: 'SUBMISSION_ATTACH:none', title: 'Neither', description: 'Submit with my CV only' });
+
+    return interactiveResult({
+      kind: 'list',
+      header: 'Choose Application Attachments',
+      body: waCardSections([
+        `Before I send ${count} job application${count === 1 ? '' : 's'}, choose what may be shared with employers. Your CV is included with JOB applications.`,
+        hasInterview ? 'Your Nexora video interview is ready. It is a Nexora practice interview, not an employer interview.' : '',
+        hasTranscript ? `Completed employment assignment found: ${transcript?.assignmentTitle} (${transcript?.percentageScore}%). Sharing its transcript is optional.` : '',
+        'Choose Both, one attachment, or Neither. Applications will not be sent until you choose.',
+      ].filter(Boolean)),
+      footer: 'Your choice applies to this application run',
+      buttonLabel: 'Choose attachments',
+      sections: [{ title: 'Share with employers', rows }],
+    }, AgentType.JOB_AGENT);
+  }
+
+  private async handleSubmissionAttachmentChoice(
+    identity: ResolvedWhatsAppIdentity,
+    session: ActiveSubmissionAttachmentsSession,
+    text: string,
+  ): Promise<ConciergeHandlingResult> {
+    const choice = /^(?:both|all|yess+both)$/i.test(text)
+      ? 'both'
+      : /^(?:video|interview|videos+interview)$/i.test(text)
+        ? 'interview'
+        : /^(?:transcript|assignment|assignments+transcript)$/i.test(text)
+          ? 'assignment'
+          : /^(?:neither|no|skip|none|cvs+only)$/i.test(text)
+            ? 'none'
+            : null;
+    if (!choice) {
+      return interactiveResult({
+        kind: 'buttons',
+        header: 'Choose Before Sending',
+        body: waCardSections(['Please choose Both, Video interview, Assignment transcript, or Neither from the attachment menu before I send the applications.']),
+        buttons: [{ id: 'NAV_MENU', title: 'Cancel Application' }],
+      }, AgentType.JOB_AGENT);
+    }
+    return this.completeSubmissionAttachmentChoice(identity, session, choice);
+  }
+
+  private async completeSubmissionAttachmentChoice(
+    identity: ResolvedWhatsAppIdentity,
+    session: ActiveSubmissionAttachmentsSession,
+    choice: string,
+  ): Promise<ConciergeHandlingResult> {
+    const includeNexoraInterview = session.includeInterviewAvailable && (choice === 'both' || choice === 'interview');
+    const includeAssessmentTranscript = session.includeTranscriptAvailable && (choice === 'both' || choice === 'assignment');
+    this.activeSessions.delete(identity.phoneDigits);
+    const attachmentsText = [
+      includeNexoraInterview ? 'Nexora practice interview video URL' : '',
+      includeAssessmentTranscript ? 'completed employment assignment transcript PDF' : '',
+    ].filter(Boolean);
+    return {
+      handled: false,
+      forwardToAgent: {
+        prompt: [
+          `Approved. Please submit ${session.count} job application${session.count === 1 ? '' : 's'} now.`,
+          attachmentsText.length
+            ? `[Candidate explicitly consented to share with employers: ${attachmentsText.join(' and ')}. Include only these selected attachments with each applicable application.]`
+            : '[Candidate explicitly chose CV only. Do not attach the Nexora interview or assessment transcript.]',
+        ].join('\n\n'),
+        preferredAgent: session.agentType,
+        maxSubmissions: session.count,
+        jobAttachments: {
+          includeNexoraInterview,
+          includeAssessmentTranscript,
+          assignmentTranscriptId: includeAssessmentTranscript ? session.assignmentTranscriptId : undefined,
+        },
       },
     };
   }

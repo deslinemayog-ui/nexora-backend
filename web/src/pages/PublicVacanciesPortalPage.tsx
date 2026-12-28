@@ -326,7 +326,7 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
   const openModalForVacancy = (mode: Exclude<ModalMode, null>, vacancy: PortalVacancy | null) => {
     setReceiptCode('');
     setApplyTarget(vacancy);
-    setAttachAssessmentTranscript(false);
+    setAttachAssessmentTranscript(employmentTranscripts.length > 0);
     setSelectedSupportingDocIds([]);
     setPrereqValues((prev) => ({
       ...prev,
