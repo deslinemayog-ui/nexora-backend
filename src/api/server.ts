@@ -698,8 +698,8 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           identity: res.identity,
           customerId: custResolved.customer.id,
           repository: deps.repository,
-          headerTitle: 'Your Details',
-          headline: '*Nexora AI Account Linked*',
+          headerTitle: 'Welcome to Nexora AI',
+          headline: '*Your Details*',
         });
         await deps.whatsappService.sendInteractive(
           `${res.identity.phoneDigits}@s.whatsapp.net`,
@@ -2463,7 +2463,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return reply.send(buffer);
   });
 
-  registerPlatformRoutes(app, { openclawService: deps.openclawService });
+  registerPlatformRoutes(app, { openclawService: deps.openclawService, repository: deps.repository });
   registerHireAgentRoutes(app);
 
   app.post('/api/v1/tasks/delete', { preHandler: [requireAuthenticated] }, async (request) => {

@@ -1079,6 +1079,7 @@ export class PlatformService {
     companyName: string;
     interviewType: string;
     interviewProvider?: InterviewProviderType;
+    billingRateOverrideUsd?: number;
     durationSeconds: number;
     hasVideo: boolean;
     mimeType: string;
@@ -1096,7 +1097,10 @@ export class PlatformService {
 
     const provider: InterviewProviderType =
       linkedInterview?.interviewProvider || input.interviewProvider || 'GOOGLE_LIVE';
-    const ratePerMinuteUsd = INTERVIEW_PROVIDER_RATES_USD[provider] ?? 0.5;
+    const ratePerMinuteUsd =
+      typeof input.billingRateOverrideUsd === 'number'
+        ? input.billingRateOverrideUsd
+        : INTERVIEW_PROVIDER_RATES_USD[provider] ?? 0.5;
     const durationSeconds = Math.max(1, Math.round(input.durationSeconds || 1));
     const billedMinutes = Math.max(1, Math.ceil(durationSeconds / 60));
     const billedAmountUsd = Math.round(billedMinutes * ratePerMinuteUsd * 100) / 100;

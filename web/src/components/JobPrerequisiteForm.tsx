@@ -343,6 +343,7 @@ export interface JobPrerequisiteModalProps extends JobPrerequisiteFormProps {
   subtitle?: string;
   topBanner?: React.ReactNode;
   children?: React.ReactNode;
+  hideForm?: boolean;
 }
 
 export const JobPrerequisiteModal: React.FC<JobPrerequisiteModalProps> = ({
@@ -352,6 +353,7 @@ export const JobPrerequisiteModal: React.FC<JobPrerequisiteModalProps> = ({
   subtitle = 'Provide your personal details and CV, or ask Nexora AI to draft your CV on your behalf.',
   topBanner,
   children,
+  hideForm = false,
   ...formProps
 }) => {
   if (!open) return null;
@@ -390,7 +392,8 @@ export const JobPrerequisiteModal: React.FC<JobPrerequisiteModalProps> = ({
 
         {topBanner}
 
-        {children ? children : <JobPrerequisiteForm {...formProps} />}
+        {children}
+        {!hideForm && <JobPrerequisiteForm {...formProps} />}
       </div>
     </div>
   );

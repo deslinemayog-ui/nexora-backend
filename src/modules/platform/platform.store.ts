@@ -270,6 +270,9 @@ export interface VacancyApplicationRecord {
   transcriptId?: string;
   transcriptScore?: number;
   transcriptPdfUrl?: string;
+  nexoraInterviewVideoUrl?: string;
+  nexoraInterviewTranscript?: string;
+  supportingDocuments?: Array<{ fileName: string; downloadUrl: string; docType?: string }>;
   qualifications?: string;
   workExperience?: string;
   skills: string[];

@@ -12,13 +12,17 @@ import { PlatformService } from '../modules/platform/platform.service';
 import { platformStore } from '../modules/platform/platform.store';
 import { buildSignedDocumentDownloadUrl } from '../utils/signed-url';
 import { runExclusiveScheduledJob } from '../utils/scheduler-lock';
+import { NexoraRepository } from '../database/repository';
+import { AgentType } from '../database/types';
+import { hireAgentService } from '../modules/hire-agent/hire-agent.service';
 
 export function registerPlatformRoutes(
   app: FastifyInstance,
-  deps: { openclawService: OpenClawService },
+  deps: { openclawService: OpenClawService; repository?: NexoraRepository },
 ): void {
   const assessmentService = new AssessmentService(deps.openclawService);
   const platformService = new PlatformService(deps.openclawService);
+  const nexoraPracticeSessions = new Map<string, { userUid: string; startedAt: number; endedAt?: number }>();
 
   // Keep in-memory platformStore synchronized with Firebase Firestore across local & live servers
   app.addHook('preHandler', async (request) => {
@@ -682,6 +686,9 @@ export function registerPlatformRoutes(
         role: z.string().optional(),
         companyName: z.string().optional(),
         candidateName: z.string().optional(),
+        nexoraPractice: z.boolean().optional(),
+        practiceQuestions: z.array(z.string().min(3).max(500)).max(12).optional(),
+        cvContext: z.string().max(12000).optional(),
       })
       .parse(request.body || {});
 
@@ -703,16 +710,46 @@ export function registerPlatformRoutes(
     const role = scheduled?.jobTitle || body.role || 'Senior Professional';
     const company = scheduled?.companyName || body.companyName || 'Nexora AI Partner';
     const candidateName = scheduled?.candidateName || body.candidateName || 'Candidate';
+    let activeReplicaId = body.replicaId;
+    let activeReplicaName = body.replicaName;
     const employerQuestions = scheduled?.aiQuestions || scheduled?.interviewerNotes || '';
     const instructions = scheduled?.instructions || '';
 
+    if (body.nexoraPractice) {
+      if (scheduled) return reply.status(400).send({ ok: false, error: 'Nexora practice interviews cannot use an employer interview.' });
+      if (!deps.repository) return reply.status(503).send({ ok: false, error: 'Candidate wallet billing is unavailable.' });
+      const wallet = await deps.repository.getCustomerWallet(body.userUid, body.userUid);
+      if (wallet.balanceCents < 50) return reply.status(402).send({ ok: false, error: 'Add at least $0.50 to your Nexora wallet to start this interview.' });
+      const availableFaces = (await hireAgentService.listFaces(body.userUid)).stockFaces;
+      if (availableFaces.length) {
+        const selectedFace = availableFaces[Math.floor(Math.random() * availableFaces.length)];
+        activeReplicaId = selectedFace.faceId;
+        activeReplicaName = selectedFace.faceName;
+      }
+    }
+
+    const practiceQuestions = body.nexoraPractice ? (body.practiceQuestions || []).slice(0, 12) : [];
+    const practiceContext = body.nexoraPractice
+      ? [
+          'You are a Nexora AI practice interviewer. This is a Nexora candidate preparation interview, not an employer interview. Do not claim to represent the employer and do not say these are employer questions.',
+          `Candidate: ${candidateName}. Target role: ${role}.`,
+          'Use the resume context only to ask relevant, fair questions. Ask these Nexora-generated questions one at a time and use brief follow-ups grounded in the candidate answers:',
+          practiceQuestions.map((q, i) => `${i + 1}. ${q}`).join('\n'),
+          body.cvContext ? `Candidate CV context:\n${body.cvContext}` : '',
+          'End warmly after the questions and invite the candidate to end the call.',
+        ].filter(Boolean).join('\n\n')
+      : '';
+
     const systemPrompt = [
-      `You are ${body.replicaName}, a warm, sharp, photorealistic senior interviewer representing ${company} on Nexora AI.`,
+      body.nexoraPractice
+        ? `You are ${activeReplicaName}, a warm, sharp Nexora AI practice interviewer. You are not the employer's interviewer.`
+        : `You are ${activeReplicaName}, a warm, sharp, photorealistic senior interviewer representing ${company} on Nexora AI.`,
       `You are conducting a live face-to-face video interview with ${candidateName} for the role of "${role}".`,
       employerQuestions.trim()
         ? `\nMANDATORY EMPLOYER INTERVIEW QUESTIONS (ask these in order, one at a time, with brief natural follow-ups based on what ${candidateName} says):\n${employerQuestions.trim()}`
         : '',
       instructions.trim() ? `\nAdditional employer context:\n${instructions.trim()}` : '',
+      practiceContext,
       `\nSpeak naturally like a real human interviewer (2-4 concise sentences per turn). Never read bullet symbols or numbering aloud. Listen carefully, react naturally, and once all questions are covered, thank ${candidateName} warmly and invite them to click End Call.`,
     ]
       .filter(Boolean)
@@ -727,11 +764,13 @@ export function registerPlatformRoutes(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          persona_name: `Nexora Interviewer - ${role}`.slice(0, 80),
+          persona_name: `${body.nexoraPractice ? 'Nexora Practice' : 'Nexora Interviewer'} - ${role}`.slice(0, 80),
           pipeline_mode: 'full',
           system_prompt: systemPrompt.slice(0, 6000),
-          context: `Candidate: ${candidateName}. Role: ${role}. Company: ${company}.`,
-          default_replica_id: body.replicaId,
+          context: body.nexoraPractice
+            ? `Candidate: ${candidateName}. Target role: ${role}. Nexora practice interview only.`
+            : `Candidate: ${candidateName}. Role: ${role}. Company: ${company}.`,
+          default_replica_id: activeReplicaId,
         }),
         signal: AbortSignal.timeout(15000),
       });
@@ -744,10 +783,12 @@ export function registerPlatformRoutes(
 
       // 2. Create the live Tavus CVI conversation room
       const convPayload: Record<string, any> = {
-        replica_id: body.replicaId,
-        conversation_name: `Nexora Interview: ${role} — ${candidateName}`.slice(0, 100),
+        replica_id: activeReplicaId,
+        conversation_name: `${body.nexoraPractice ? 'Nexora Practice' : 'Nexora Interview'}: ${role} — ${candidateName}`.slice(0, 100),
         conversational_context: systemPrompt.slice(0, 4000),
-        custom_greeting: `Hi ${candidateName}! Welcome to your ${role} interview with ${company}. I'm ${body.replicaName}, and it's great to meet you. Whenever you're ready, let's dive into our first question.`,
+        custom_greeting: body.nexoraPractice
+          ? `Hi ${candidateName}! Welcome to your Nexora practice interview for the ${role} role. This is a preparation interview created by Nexora, not an interview conducted by the employer. I'm ${activeReplicaName}. When you're ready, let's begin.`
+          : `Hi ${candidateName}! Welcome to your ${role} interview with ${company}. I'm ${activeReplicaName}, and it's great to meet you. Whenever you're ready, let's dive into our first question.`,
       };
       if (personaId) {
         convPayload.persona_id = personaId;
@@ -779,6 +820,13 @@ export function registerPlatformRoutes(
         conversationId: convJson.conversation_id,
         conversationUrl: convJson.conversation_url,
         status: convJson.status || 'active',
+        ...(body.nexoraPractice
+          ? (() => {
+              const sessionToken = crypto.randomUUID();
+              nexoraPracticeSessions.set(sessionToken, { userUid: body.userUid, startedAt: Date.now() });
+              return { nexoraSessionToken: sessionToken };
+            })()
+          : {}),
       };
     } catch (err: any) {
       return reply
@@ -790,6 +838,9 @@ export function registerPlatformRoutes(
   app.post('/api/v1/tavus/conversations/:conversationId/end', async (request, reply) => {
     const tavusKey = (process.env.TAVUS_API_KEY || '').trim();
     const params = z.object({ conversationId: z.string().min(1) }).parse(request.params);
+    const body = z.object({ nexoraSessionToken: z.string().optional() }).parse(request.body || {});
+    const session = body.nexoraSessionToken ? nexoraPracticeSessions.get(body.nexoraSessionToken) : undefined;
+    if (session) session.endedAt = Date.now();
     if (!tavusKey) {
       return reply.status(503).send({ ok: false, error: 'TAVUS_API_KEY not configured' });
     }
@@ -826,6 +877,7 @@ export function registerPlatformRoutes(
           companyName: z.string().default('Nexora AI Practice'),
           interviewType: z.string().default('Technical & Behavioral'),
           interviewProvider: z.enum(['GOOGLE_LIVE', 'NUANCE', 'TAVUS', 'EXTERNAL']).optional(),
+          billingRateOverrideUsd: z.number().min(0).max(10).optional(),
           durationSeconds: z.number().min(0).default(1),
           hasVideo: z.boolean().default(false),
           mimeType: z.string().default('video/webm'),
@@ -839,9 +891,58 @@ export function registerPlatformRoutes(
               }),
             )
             .default([]),
+          nexoraCandidateInterview: z.boolean().optional(),
+          nexoraSessionToken: z.string().optional(),
         })
         .parse(request.body);
       try {
+        const practiceSession = body.nexoraSessionToken
+          ? nexoraPracticeSessions.get(body.nexoraSessionToken)
+          : undefined;
+        const isCandidatePractice = Boolean(body.nexoraCandidateInterview || body.nexoraSessionToken);
+        if (isCandidatePractice && (!practiceSession || practiceSession.userUid !== body.userUid)) {
+          return reply.status(403).send({ ok: false, error: 'This Nexora practice interview session is invalid or expired.' });
+        }
+        const billedDurationSeconds = practiceSession
+          ? Math.max(1, Math.ceil(((practiceSession.endedAt || Date.now()) - practiceSession.startedAt) / 1000))
+          : body.durationSeconds;
+        const billingRateOverrideUsd = isCandidatePractice ? 0.5 : undefined;
+        if (isCandidatePractice) {
+          if (!deps.repository) throw new Error('Candidate wallet billing is unavailable.');
+          const billedMinutes = Math.max(1, Math.ceil(Math.max(1, billedDurationSeconds) / 60));
+          const totalCostCents = billedMinutes * 50;
+          const wallet = await deps.repository.getCustomerWallet(body.userUid, body.userUid);
+          if (wallet.balanceCents < totalCostCents) {
+            return reply.status(402).send({
+              ok: false,
+              error: `This interview used ${billedMinutes} minute${billedMinutes === 1 ? '' : 's'} ($${(totalCostCents / 100).toFixed(2)}), but your wallet balance is $${wallet.balanceDollars}. Add credits to save the video and transcript.`,
+            });
+          }
+          const result = await platformService.saveInterviewRecording({
+            ...body,
+            durationSeconds: billedDurationSeconds,
+            billingRateOverrideUsd,
+          });
+          const charge = await deps.repository.deductSubmissionCredits(
+            body.userUid,
+            AgentType.JOB_AGENT,
+            billedMinutes,
+            50,
+            body.userUid,
+          );
+          if (body.nexoraSessionToken) nexoraPracticeSessions.delete(body.nexoraSessionToken);
+          return {
+            ok: true,
+            data: result.recording,
+            invoice: null,
+            candidateCharge: {
+              chargedCents: charge.chargedCents,
+              chargedUsd: (charge.chargedCents / 100).toFixed(2),
+              billedMinutes,
+              remainingBalanceDollars: charge.remainingBalanceDollars,
+            },
+          };
+        }
         const result = await platformService.saveInterviewRecording(body);
         return { ok: true, data: result.recording, invoice: result.invoice || null };
       } catch (err: any) {

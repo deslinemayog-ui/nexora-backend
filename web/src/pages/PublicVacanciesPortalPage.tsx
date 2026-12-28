@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { NexoraLogo } from '../components/NexoraLogo';
+import { TavusInterviewStudio } from '../components/TavusInterviewStudio';
 import {
   JobPrerequisiteModal,
   type JobPrerequisiteCvDoc,
@@ -57,6 +58,21 @@ function formatPublicVacancySource(source?: string): string {
   return 'Live · Web Listing';
 }
 
+function buildNexoraPracticeQuestions(role: string, skills: string[], cvContext: string): string[] {
+  const skillList = skills.slice(0, 4).join(', ');
+  const evidenceHint = cvContext.trim()
+    ? 'Use a specific project, responsibility, or result from the candidate CV when you can.'
+    : 'Ask the candidate to use a concrete example from their experience.';
+  return [
+    `Please introduce yourself and explain which parts of your background make you a strong match for the ${role} role.`,
+    `Tell me about a relevant achievement from your CV and how you measured its impact. ${evidenceHint}`,
+    `What is a difficult situation you handled that would help you succeed as a ${role}? What did you do and what happened?`,
+    `How have you used ${skillList || 'the most relevant skills from your CV'} to solve a practical work problem?`,
+    `Imagine you join as a ${role} and face a high-priority task with limited time. How would you decide what to do first and communicate progress?`,
+    `What skill or area are you currently improving, and how would that help you perform well in this role?`,
+  ];
+}
+
 interface PublicVacanciesPortalPageProps {
   onNavigate: (to: string) => void;
 }
@@ -93,6 +109,16 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
   const [applyTarget, setApplyTarget] = useState<PortalVacancy | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [receiptCode, setReceiptCode] = useState('');
+  const [employmentTranscripts, setEmploymentTranscripts] = useState<Array<Record<string, any>>>([]);
+  const [employmentAssignments, setEmploymentAssignments] = useState<Array<Record<string, any>>>([]);
+  const [candidateSupportingDocs, setCandidateSupportingDocs] = useState<Array<Record<string, any>>>([]);
+  const [selectedSupportingDocIds, setSelectedSupportingDocIds] = useState<string[]>([]);
+  const [attachAssessmentTranscript, setAttachAssessmentTranscript] = useState(false);
+  const [includeNexoraInterview, setIncludeNexoraInterview] = useState(false);
+  const [nexoraRecording, setNexoraRecording] = useState<Record<string, any> | null>(null);
+  const [nexoraInterviewOpen, setNexoraInterviewOpen] = useState(false);
+  const [nexoraCvText, setNexoraCvText] = useState('');
+  const [extractingNexoraCv, setExtractingNexoraCv] = useState(false);
 
   const hasUserTypedSearchRef = useRef(false);
   const searchRef = useRef('');
@@ -150,7 +176,22 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
           .catch(() => null),
       ]);
 
+      const [transcriptsJson, assignmentsJson] = await Promise.all([
+        fetch(`${API_BASE}/api/v1/transcripts?userUid=${encodeURIComponent(uid)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch(`${API_BASE}/api/v1/assignments?userUid=${encodeURIComponent(uid)}&category=EMPLOYMENT`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+
       if (!active) return;
+      setEmploymentTranscripts(
+        Array.isArray(transcriptsJson?.data)
+          ? transcriptsJson.data.filter((transcript: Record<string, any>) => transcript.category === 'EMPLOYMENT')
+          : [],
+      );
+      setEmploymentAssignments(Array.isArray(assignmentsJson?.data) ? assignmentsJson.data : []);
 
       const supportingList: Array<Record<string, any>> = Array.isArray(docsJson?.data)
         ? docsJson.data
@@ -158,6 +199,7 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
       const savedCvSupporting = supportingList.find(
         (d) => d.agentType === 'JOB_AGENT' || d.docType === 'CV',
       );
+      setCandidateSupportingDocs(supportingList.filter((doc) => doc.docType !== 'CV'));
 
       if (dossier) {
         setSavedDossier(dossier);
@@ -305,6 +347,11 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
   const openModalForVacancy = (mode: Exclude<ModalMode, null>, vacancy: PortalVacancy | null) => {
     setReceiptCode('');
     setApplyTarget(vacancy);
+    setAttachAssessmentTranscript(false);
+    setSelectedSupportingDocIds([]);
+    setIncludeNexoraInterview(false);
+    setNexoraRecording(null);
+    setNexoraInterviewOpen(false);
     setPrereqValues((prev) => ({
       ...prev,
       targetRole: prev.targetRole || vacancy?.title || '',
@@ -317,6 +364,52 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
     setModalMode(null);
     setApplyTarget(null);
     setReceiptCode('');
+    setNexoraInterviewOpen(false);
+  };
+
+  const startNexoraInterview = async () => {
+    setExtractingNexoraCv(true);
+    try {
+      let dataUrl = cvFileDataUrl;
+      if (!dataUrl && cvDoc.downloadUrl) {
+        const cvUrl = /^https?:\/\//i.test(cvDoc.downloadUrl)
+          ? cvDoc.downloadUrl
+          : `${API_BASE}${cvDoc.downloadUrl}`;
+        const fileRes = await fetch(cvUrl);
+        if (!fileRes.ok) throw new Error('Could not read your saved CV. Re-upload it and try again.');
+        const file = await fileRes.blob();
+        dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Could not read your CV file.'));
+          reader.readAsDataURL(file);
+        });
+      }
+      if (dataUrl) {
+        const comma = dataUrl.indexOf(',');
+        const contentBase64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+        const extraction = await fetch(`${API_BASE}/api/v1/documents/extract`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            files: [{
+              fileName: cvDoc.fileName || 'candidate-cv.pdf',
+              mimeType: dataUrl.match(/^data:([^;]+)/)?.[1] || 'application/pdf',
+              contentBase64,
+            }],
+          }),
+        });
+        const extracted = await extraction.json().catch(() => null);
+        if (extraction.ok && extracted?.ok) {
+          setNexoraCvText(String(extracted.data?.[0]?.extractedText || '').slice(0, 10000));
+        }
+      }
+      setNexoraInterviewOpen(true);
+    } catch (error: any) {
+      alert(error?.message || 'Could not prepare the CV-based interview.');
+    } finally {
+      setExtractingNexoraCv(false);
+    }
   };
 
   const handleModalSubmit = async (e: React.FormEvent) => {
@@ -400,6 +493,19 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
               userUid: signedInUid || undefined,
               cvFileName: cvDoc.fileName || undefined,
               cvDownloadUrl: cvDoc.downloadUrl || cvFileDataUrl || undefined,
+              transcriptId: employmentTranscripts[0]?.id,
+              attachTranscript: attachAssessmentTranscript,
+              nexoraInterviewVideoUrl: includeNexoraInterview ? nexoraRecording?.recordingUrl : undefined,
+              nexoraInterviewTranscript: includeNexoraInterview
+                ? (nexoraRecording?.transcript || [])
+                    .map((line: any) => `${line.speaker === 'ai' ? 'Nexora interviewer' : prereqValues.fullName}: ${line.text}`)
+                    .join('\n')
+                : undefined,
+              supportingDocuments: candidateSupportingDocs
+                .filter((doc) => selectedSupportingDocIds.includes(doc.id))
+                .map((doc) => ({
+                  id: doc.id,
+                })),
             }),
           },
         );
@@ -1077,6 +1183,7 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
       <JobPrerequisiteModal
         open={Boolean(modalMode)}
         onClose={closeModal}
+        hideForm={Boolean(receiptCode)}
         title={
           modalMode === 'direct_apply'
             ? 'Direct Application — Prerequisites'
@@ -1141,6 +1248,119 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
         }
         onSubmit={handleModalSubmit}
       >
+        {modalMode === 'direct_apply' && !receiptCode && (
+          <div style={{ display: 'grid', gap: '12px', margin: '12px 0 16px' }}>
+            <div style={{ padding: '12px', borderRadius: '11px', background: 'rgba(148,163,184,0.08)', border: '1px solid rgba(148,163,184,0.2)' }}>
+              <label style={{ display: 'flex', gap: '9px', alignItems: 'flex-start', color: '#e2e8f0', fontSize: '12px', fontWeight: 700 }}>
+                <input
+                  type="checkbox"
+                  checked={attachAssessmentTranscript}
+                  onChange={(event) => setAttachAssessmentTranscript(event.target.checked)}
+                  disabled={employmentTranscripts.length === 0}
+                  style={{ marginTop: '2px' }}
+                />
+                Attach my Nexora employment assignment transcript
+              </label>
+              {employmentTranscripts.length > 0 ? (
+                <div style={{ margin: '7px 0 0 23px', color: '#94a3b8', fontSize: '11.5px' }}>
+                  Completed: {employmentTranscripts[0].assignmentTitle} · {employmentTranscripts[0].percentageScore}%
+                  {employmentTranscripts[0].passed ? ' · Passed' : ''}. Sharing it is optional.
+                </div>
+              ) : (
+                <div style={{ margin: '7px 0 0 23px', color: '#fbbf24', fontSize: '11.5px', lineHeight: 1.5 }}>
+                  No completed employment assignment transcript found. Taking the Nexora assignment can give the employer a verified skills score and may help them move faster toward a final interview.
+                  <button type="button" onClick={() => onNavigate('/app?view=assignments')} style={{ display: 'block', marginTop: '5px', padding: 0, border: 0, background: 'none', color: '#7dd3fc', fontWeight: 800, cursor: 'pointer' }}>Take an employment assignment →</button>
+                </div>
+              )}
+              {employmentAssignments.some((assignment) => ['IN_PROGRESS', 'READY_TO_START', 'NOT_STARTED'].includes(assignment.status)) && employmentTranscripts.length === 0 && (
+                <div style={{ margin: '6px 0 0 23px', color: '#94a3b8', fontSize: '11px' }}>You have an employment assignment available to complete.</div>
+              )}
+            </div>
+
+            {candidateSupportingDocs.length > 0 && (
+              <div style={{ padding: '12px', borderRadius: '11px', background: 'rgba(148,163,184,0.08)', border: '1px solid rgba(148,163,184,0.2)' }}>
+                <div style={{ color: '#e2e8f0', fontSize: '12px', fontWeight: 800, marginBottom: '7px' }}>Supporting documents (optional)</div>
+                <div style={{ display: 'grid', gap: '6px' }}>
+                  {candidateSupportingDocs.map((doc) => (
+                    <label key={doc.id} style={{ display: 'flex', gap: '8px', alignItems: 'center', color: '#cbd5e1', fontSize: '11.5px' }}>
+                      <input
+                        type="checkbox"
+                        checked={selectedSupportingDocIds.includes(doc.id)}
+                        onChange={(event) => setSelectedSupportingDocIds((current) => event.target.checked
+                          ? [...current, doc.id]
+                          : current.filter((id) => id !== doc.id))}
+                      />
+                      {doc.label || doc.fileName} {doc.fileName && doc.label ? `(${doc.fileName})` : ''}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div style={{ padding: '12px', borderRadius: '11px', background: 'rgba(56,189,248,0.07)', border: '1px solid rgba(56,189,248,0.24)' }}>
+              <label style={{ display: 'flex', gap: '9px', alignItems: 'flex-start', color: '#e2e8f0', fontSize: '12px', fontWeight: 700 }}>
+                <input
+                  type="checkbox"
+                  checked={includeNexoraInterview}
+                  onChange={(event) => {
+                    setIncludeNexoraInterview(event.target.checked);
+                    if (!event.target.checked) setNexoraInterviewOpen(false);
+                  }}
+                  disabled={!signedInUid}
+                  style={{ marginTop: '2px' }}
+                />
+                Add an optional Nexora video interview to my application
+              </label>
+              <div style={{ margin: '6px 0 0 23px', color: '#a5b4c5', fontSize: '11.5px', lineHeight: 1.5 }}>
+                Nexora creates practice questions from your CV/profile and this job title. The extracted CV text and role details are sent to Tavus for the interview. This is a Nexora interview, not the employer&apos;s interview or questions. Your Tavus interviewer is selected randomly. You pay $0.50 per started minute from your wallet only if you take it; the video and transcript are attached only when you submit this application.
+                {!signedInUid && <div style={{ color: '#fbbf24', marginTop: '5px' }}>Sign in to use wallet billing and attach your interview.</div>}
+              </div>
+              {includeNexoraInterview && signedInUid && (
+                <div style={{ margin: '10px 0 0 23px' }}>
+                  {nexoraRecording ? (
+                    <div style={{ color: '#6ee7b7', fontSize: '11.5px' }}>
+                      <CheckCircle2 size={15} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                      Video and transcript ready to attach. Charged ${Number(nexoraRecording.billedAmountUsd || 0).toFixed(2)}.
+                      {nexoraRecording.recordingUrl && <a href={nexoraRecording.recordingUrl} target="_blank" rel="noreferrer" style={{ marginLeft: 6, color: '#7dd3fc' }}>View video</a>}
+                    </div>
+                  ) : (
+                    <button type="button" onClick={() => nexoraInterviewOpen ? setNexoraInterviewOpen(false) : void startNexoraInterview()} disabled={extractingNexoraCv} style={{ padding: '8px 11px', border: '1px solid rgba(56,189,248,.4)', borderRadius: 8, background: 'rgba(56,189,248,.14)', color: '#bae6fd', fontSize: 11.5, fontWeight: 800, cursor: extractingNexoraCv ? 'wait' : 'pointer', opacity: extractingNexoraCv ? 0.7 : 1 }}>
+                      {extractingNexoraCv ? 'Preparing CV-based questions…' : nexoraInterviewOpen ? 'Close interview room' : 'Start Nexora interview'}
+                    </button>
+                  )}
+                  {nexoraInterviewOpen && !nexoraRecording && applyTarget && (
+                    <div style={{ marginTop: '10px' }}>
+                      <TavusInterviewStudio
+                        userUid={signedInUid}
+                        apiFetch={(path, init) => fetch(`${API_BASE}${path}`, init)}
+                        candidateName={prereqValues.fullName || 'Candidate'}
+                        linkedInterview={{ id: `nexora-practice-${applyTarget.id}`, jobTitle: applyTarget.title, companyName: 'Nexora AI Practice' }}
+                        nexoraPractice={{
+                          questions: buildNexoraPracticeQuestions(
+                            applyTarget.title,
+                            applyTarget.requiredSkills || [],
+                            `${prereqValues.draftingNotes}\n${prereqValues.targetRole}\n${cvDoc.fileName || ''}`,
+                          ),
+                          cvContext: [
+                            `CV text: ${nexoraCvText || 'No machine-readable CV text; use the candidate profile and listed skills.'}`,
+                            `CV file: ${cvDoc.fileName || 'not attached'}`,
+                            `Candidate profile notes: ${prereqValues.draftingNotes || 'none provided'}`,
+                            `Candidate target role: ${prereqValues.targetRole || applyTarget.title}`,
+                            `Relevant vacancy skills: ${(applyTarget.requiredSkills || []).join(', ') || 'not listed'}`,
+                          ].join('\n'),
+                        }}
+                        onRecordingSaved={(recording) => {
+                          setNexoraRecording(recording);
+                          setNexoraInterviewOpen(false);
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
         {receiptCode ? (
           <div
             style={{

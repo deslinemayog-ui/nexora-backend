@@ -36,6 +36,7 @@ interface TavusInterviewStudioProps {
   apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
   candidateName?: string;
   linkedInterview: LinkedScheduledInterview;
+  nexoraPractice?: { questions: string[]; cvContext: string };
   onRecordingSaved?: (recording: any) => void;
 }
 
@@ -44,9 +45,12 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
   apiFetch,
   candidateName = 'Candidate',
   linkedInterview,
+  nexoraPractice,
   onRecordingSaved,
 }) => {
-  const [replicaId, setReplicaId] = useState(TAVUS_REPLICAS[0].id);
+  const [replicaId, setReplicaId] = useState(() =>
+    TAVUS_REPLICAS[Math.floor(Math.random() * TAVUS_REPLICAS.length)].id,
+  );
   const [callState, setCallState] = useState<'idle' | 'connecting' | 'live' | 'ended'>('idle');
   const [statusLabel, setStatusLabel] = useState('Ready to join');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -65,6 +69,7 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
 
   const callObjRef = useRef<DailyCall | null>(null);
   const conversationIdRef = useRef<string | null>(null);
+  const nexoraSessionTokenRef = useRef<string | null>(null);
   const replicaVideoRef = useRef<HTMLVideoElement | null>(null);
   const replicaAudioRef = useRef<HTMLAudioElement | null>(null);
   const userVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -230,6 +235,10 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
                   text,
                   timestamp,
                 })),
+                nexoraCandidateInterview: Boolean(nexoraPractice),
+                ...(nexoraPractice && nexoraSessionTokenRef.current
+                  ? { nexoraSessionToken: nexoraSessionTokenRef.current }
+                  : {}),
               }),
             });
             const json = await res.json().catch(() => null);
@@ -281,6 +290,10 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
     if (cid) {
       void apiFetch(`/api/v1/tavus/conversations/${encodeURIComponent(cid)}/end`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: nexoraPractice && nexoraSessionTokenRef.current
+          ? JSON.stringify({ nexoraSessionToken: nexoraSessionTokenRef.current })
+          : undefined,
       }).catch(() => undefined);
     }
 
@@ -336,6 +349,13 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
           role: linkedInterview.jobTitle,
           companyName: linkedInterview.companyName,
           candidateName,
+          ...(nexoraPractice
+            ? {
+                nexoraPractice: true,
+                practiceQuestions: nexoraPractice.questions,
+                cvContext: nexoraPractice.cvContext,
+              }
+            : {}),
         }),
       });
       const json = await res.json().catch(() => null);
@@ -344,6 +364,7 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
       }
 
       conversationIdRef.current = json.conversationId;
+      nexoraSessionTokenRef.current = json.nexoraSessionToken || null;
       setStatusLabel(`Connecting to ${selectedReplica.name}...`);
 
       // Join headlessly with Daily Call Object — 100% white-label Nexora UI (zero Daily/Tavus UI!)
@@ -564,7 +585,9 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
                 ) : null}
               </div>
               <div style={{ fontSize: '11.5px', color: '#a7f3d0', marginTop: '3px' }}>
-                Your employer&apos;s interview questions are loaded into {selectedReplica.name}, and both voices + video save automatically to Firebase on End Call.
+                {nexoraPractice
+                  ? 'This is a Nexora practice interview, not an employer interview. It costs $0.50 per started minute and is charged when you end the call.'
+                  : `Your employer's interview questions are loaded into ${selectedReplica.name}, and both voices + video save automatically to Firebase on End Call.`}
               </div>
               {linkedInterview.instructions && (
                 <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '4px' }}>

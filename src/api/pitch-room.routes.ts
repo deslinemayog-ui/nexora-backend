@@ -8,6 +8,7 @@ import { investorDiscoveryService } from '../tools/investor-discovery.service';
 import { paystackService } from '../tools/paystack.service';
 import { jobSearchApiService, type JobApiListing } from '../tools/job-search-api.service';
 import { getLivePricingConfig } from '../tools/pricing.service';
+import { buildSignedDocumentDownloadUrl } from '../utils/signed-url';
 
 interface PortalVacancyView {
   id: string;
@@ -859,6 +860,11 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
         cvFileName: z.string().optional(),
         cvDownloadUrl: z.string().optional(),
         skills: z.array(z.string()).optional(),
+        transcriptId: z.string().optional(),
+        attachTranscript: z.boolean().optional(),
+        nexoraInterviewVideoUrl: z.string().url().optional(),
+        nexoraInterviewTranscript: z.string().max(24000).optional(),
+        supportingDocuments: z.array(z.object({ id: z.string() })).max(20).optional(),
       })
       .parse(request.body ?? {});
 
@@ -872,6 +878,24 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
 
     const now = new Date().toISOString();
     const referenceCode = `VAC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const selectedTranscript = body.attachTranscript && body.userUid
+      ? platformStore.getState().transcripts.find(
+          (transcript) => transcript.id === body.transcriptId && transcript.userUid === body.userUid,
+        )
+      : undefined;
+    const selectedSupportingDocuments = body.userUid
+      ? (body.supportingDocuments || []).flatMap((selected) => {
+          const stored = platformStore.getState().supportingDocuments.find(
+            (document) => document.id === selected.id && document.userUid === body.userUid,
+          );
+          if (!stored) return [];
+          const storedFileName = stored.storedFileName || decodeURIComponent(stored.downloadUrl.split('/').pop() || '');
+          const downloadUrl = stored.downloadUrl.startsWith('/api/v1/documents/download/')
+            ? buildSignedDocumentDownloadUrl(storedFileName)
+            : stored.downloadUrl;
+          return [{ fileName: stored.fileName, downloadUrl, docType: stored.docType }];
+        })
+      : [];
     const appRecord = {
       id: `app-${crypto.randomUUID().slice(0, 10)}`,
       referenceCode,
@@ -886,6 +910,12 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
       candidatePhone: body.candidatePhone?.trim(),
       cvFileName: body.cvFileName?.trim(),
       cvDownloadUrl: body.cvDownloadUrl?.trim(),
+      transcriptId: selectedTranscript?.id,
+      transcriptScore: selectedTranscript?.percentageScore,
+      transcriptPdfUrl: selectedTranscript?.pdfDownloadUrl,
+      nexoraInterviewVideoUrl: body.nexoraInterviewVideoUrl,
+      nexoraInterviewTranscript: body.nexoraInterviewTranscript,
+      supportingDocuments: selectedSupportingDocuments,
       skills: body.skills && body.skills.length > 0 ? body.skills : vac.requiredSkills || [],
       coverNote: body.coverNote?.trim(),
       consentToShare: true,
