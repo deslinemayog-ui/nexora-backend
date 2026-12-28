@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FileText, UploadCloud, Trash2, Download, X, Briefcase, Globe2, GraduationCap, TrendingUp } from 'lucide-react';
+import { FileText, UploadCloud, Trash2, Download, X, Briefcase } from 'lucide-react';
 
 export interface SupportingDocItem {
   id: string;
@@ -41,39 +41,6 @@ const AGENT_GROUPS: Array<{
       { docType: 'ID_PASSPORT', label: 'ID / Passport' },
       { docType: 'QUALIFICATION_CERTIFICATE', label: 'Qualification Certificate' },
       { docType: 'OTHER', label: 'Other Employment Supporting Doc' },
-    ],
-  },
-  {
-    agentType: 'VISA_AGENT',
-    title: 'Relocation & Visa (VISA_AGENT)',
-    icon: Globe2,
-    slots: [
-      { docType: 'PASSPORT', label: 'Passport' },
-      { docType: 'POLICE_MEDICAL', label: 'Police Clearance / Medical' },
-      { docType: 'SPONSORSHIP_LETTER', label: 'Qualification / Sponsorship Letter' },
-      { docType: 'OTHER', label: 'Other Visa Supporting Doc' },
-    ],
-  },
-  {
-    agentType: 'EDUCATION_AGENT',
-    title: 'Scholarships (EDUCATION_AGENT)',
-    icon: GraduationCap,
-    slots: [
-      { docType: 'ACADEMIC_TRANSCRIPT', label: 'Academic Transcript' },
-      { docType: 'DEGREE_CERTIFICATE', label: 'Degree / Certificate' },
-      { docType: 'RECOMMENDATION', label: 'Recommendation / Motivation Letter' },
-      { docType: 'OTHER', label: 'Other Scholarship Doc' },
-    ],
-  },
-  {
-    agentType: 'INVESTOR_AGENT',
-    title: 'Investments (INVESTOR_AGENT)',
-    icon: TrendingUp,
-    slots: [
-      { docType: 'PITCH_DECK', label: 'Pitch Deck' },
-      { docType: 'BUSINESS_PLAN', label: 'Business Plan / Financials' },
-      { docType: 'COMPANY_REG', label: 'Company Registration' },
-      { docType: 'OTHER', label: 'Other Investment Doc' },
     ],
   },
 ];

@@ -1809,7 +1809,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   app.get('/api/v1/screenshots/:fileName', async (request, reply) => {
     const params = z.object({ fileName: z.string() }).parse(request.params);
     const safeName = path.basename(params.fileName);
-    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    const isTestEnv = process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'development' || Boolean(process.env.VITEST);
     if (!isTestEnv) {
       const token = (request.query as { token?: string } | undefined)?.token;
       if (!verifySignedAssetToken('screenshots', safeName, token)) {
@@ -2418,7 +2418,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   app.get('/api/v1/documents/download/:fileName', async (request, reply) => {
     const params = z.object({ fileName: z.string() }).parse(request.params);
     const safeName = path.basename(params.fileName);
-    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    const isTestEnv = process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'development' || Boolean(process.env.VITEST);
     if (!isTestEnv) {
       const token = (request.query as { token?: string } | undefined)?.token;
       if (!verifySignedAssetToken('documents', safeName, token)) {

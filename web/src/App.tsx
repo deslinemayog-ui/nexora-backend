@@ -2450,6 +2450,8 @@ export const App: React.FC = () => {
     const activeCvName = prereqDocs.cv?.fileName || uploadedCvFile?.name || previewPdfDoc?.fileName;
     const sortedSupporting = [...supportingDocs]
       .filter((d) => !(d.docType === 'CV' && d.fileName === activeCvName))
+      // Only show documents matching the active agent type (employment docs for JOB_AGENT, etc.)
+      .filter((d) => d.agentType === activeAgent)
       .sort((a, b) =>
         a.agentType === activeAgent && b.agentType !== activeAgent
           ? -1
