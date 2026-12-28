@@ -797,7 +797,10 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         const isExplicitEditOrRegen =
           cvEditOrRegenIntentRe.test(context.userMessage || '') ||
           (recentUserRequestedCvEdit && !/^(?:yes|ok|okay|approve|submit|apply|cancel|menu)\b/i.test(msgLower.trim()));
-        const doNotDraft = msgLower.includes('[do_not_draft_new_document]');
+        const doNotDraft =
+          msgLower.includes('[do_not_draft_new_document]') ||
+          /already attached their original (?:cv|resume)/i.test(msgLower) ||
+          /do not (?:draft|rewrite|generate)/i.test(msgLower);
         const hasSubstantialBackground = (context.userMessage || '').trim().length >= 160;
 
         // Check if a CV already exists for this user — if so, never auto-generate a new one
