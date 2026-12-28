@@ -1746,6 +1746,56 @@ export class VapiVoiceService {
           };
         }
 
+        case 'set_attachment_policy': {
+          const caller = await this.resolveCaller({
+            phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
+            email: typeof args.email === 'string' ? args.email : undefined,
+            call,
+          });
+          if (!caller.found) {
+            return {
+              toolCallId,
+              result: JSON.stringify({
+                ok: false,
+                found: false,
+                requiresAccount: true,
+                message: 'No registered Nexora AI account found in users. Register or link the caller account first.',
+              }),
+            };
+          }
+          const includeNexoraInterview = Boolean(args.includeNexoraInterview);
+          const includeAssessmentTranscript = Boolean(args.includeAssessmentTranscript);
+          const assignmentTranscriptId = typeof args.assignmentTranscriptId === 'string' ? args.assignmentTranscriptId.trim() : undefined;
+
+          if (call?.id) {
+            vapiStore.upsertCall(call.id, {
+              attachmentPolicy: {
+                includeNexoraInterview,
+                includeAssessmentTranscript,
+                assignmentTranscriptId,
+              },
+            });
+          }
+
+          const summary = [];
+          if (includeNexoraInterview) summary.push('Nexora practice interview recording');
+          if (includeAssessmentTranscript) summary.push('employment assignment transcript');
+          if (summary.length === 0) summary.push('no attachments');
+
+          return {
+            toolCallId,
+            result: JSON.stringify({
+              ok: true,
+              attachmentPolicy: {
+                includeNexoraInterview,
+                includeAssessmentTranscript,
+                assignmentTranscriptId,
+              },
+              message: `Attachment preferences saved: ${summary.join(', ')}. These will be included with your job applications when you're ready to submit.`,
+            }),
+          };
+        }
+
         case 'submit_applications': {
           const caller = await this.resolveCaller({
             phoneNumber: typeof args.phoneNumber === 'string' ? args.phoneNumber : undefined,
@@ -1773,6 +1823,24 @@ export class VapiVoiceService {
           const maxSubmissions = Math.max(1, Math.min(50, Math.round(Number(args.maxSubmissions || 5))));
           const additionalNotes = typeof args.additionalNotes === 'string' ? args.additionalNotes.trim() : '';
           const confirmedByCaller = Boolean(args.confirmedByCaller);
+
+          // Resolve attachment policy: prefer explicit args, fall back to stored call policy
+          const callRecord = call?.id ? vapiStore.getCall(call.id) : undefined;
+          const storedPolicy = callRecord?.attachmentPolicy;
+          const attachmentPolicy = {
+            includeNexoraInterview:
+              typeof args.includeNexoraInterview === 'boolean'
+                ? args.includeNexoraInterview
+                : storedPolicy?.includeNexoraInterview ?? false,
+            includeAssessmentTranscript:
+              typeof args.includeAssessmentTranscript === 'boolean'
+                ? args.includeAssessmentTranscript
+                : storedPolicy?.includeAssessmentTranscript ?? false,
+            assignmentTranscriptId:
+              typeof args.assignmentTranscriptId === 'string' && args.assignmentTranscriptId.trim()
+                ? args.assignmentTranscriptId.trim()
+                : storedPolicy?.assignmentTranscriptId,
+          };
 
           if (!targetRoleOrField) {
             return {
@@ -1871,6 +1939,7 @@ export class VapiVoiceService {
             targetRoleOrField,
             targetCountry,
             requestedSubmissions: maxSubmissions,
+            attachmentPolicy,
             status: 'QUEUED',
             summary: `Queued ${maxSubmissions} ${agencyFriendlyLabel(agency)} applications for ${targetRoleOrField} in ${targetCountry}.`,
             submittedCount: 0,
@@ -2271,6 +2340,7 @@ export class VapiVoiceService {
           skipWhatsAppSend: true,
           preferredAgent: job.agency,
           maxSubmissions: job.requestedSubmissions,
+          jobAttachPolicy: job.attachmentPolicy,
         },
       );
 

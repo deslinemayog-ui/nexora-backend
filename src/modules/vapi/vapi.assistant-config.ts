@@ -75,7 +75,9 @@ CORE CALL WORKFLOW:
      * The exact target role/field and country,
      * The exact number of applications and total credit cost,
      * And ask: "Would you like me to go ahead and submit those now?"
+     * Whether they want to attach their completed Nexora practice interview recording and/or employment assignment transcript,
    - ONLY pass \`confirmedByCaller: true\` to \`submit_applications\` after the caller explicitly says yes / go ahead / submit.
+   - If the caller wants to attach their Nexora interview or assignment transcript, call \`set_attachment_policy\` first with \`includeNexoraInterview\` and/or \`includeAssessmentTranscript\` set accordingly, then call \`submit_applications\`.
 
 5. TRACKING & FOLLOW-UP:
    - \`submit_applications\` launches Nexora's autonomous workforce immediately in the background and returns a \`jobId\`.
@@ -442,9 +444,38 @@ export function buildVapiToolDefinitions(baseUrl?: string): VapiToolDefinition[]
     {
       type: 'function',
       function: {
+        name: 'set_attachment_policy',
+        description:
+          'Record whether the caller wants to attach their completed Nexora practice interview recording and/or employment assignment transcript PDF to upcoming job applications. Call this BEFORE submit_applications so the selected attachments are included with every application.',
+        parameters: {
+          type: 'object',
+          properties: {
+            phoneNumber: { type: 'string', description: 'Caller phone number (optional if caller ID is present).' },
+            email: { type: 'string', description: 'Optional caller email.' },
+            includeNexoraInterview: {
+              type: 'boolean',
+              description: 'Set true if the caller wants to attach their completed Nexora practice interview recording URL to each job application.',
+            },
+            includeAssessmentTranscript: {
+              type: 'boolean',
+              description: 'Set true if the caller wants to attach their completed employment assignment transcript PDF to each job application.',
+            },
+            assignmentTranscriptId: {
+              type: 'string',
+              description: 'Optional transcript ID (from list_user_documents) when attaching a specific assignment transcript.',
+            },
+          },
+          required: ['includeNexoraInterview', 'includeAssessmentTranscript'],
+        },
+      },
+      server,
+    },
+    {
+      type: 'function',
+      function: {
         name: 'submit_applications',
         description:
-          'Launch Nexora AI autonomous applications on the caller behalf (Jobs, Scholarships, Visas, or Business Growth). MUST ONLY be called after checking wallet balance and receiving explicit verbal confirmation from the caller.',
+          'Launch Nexora AI autonomous applications on the caller behalf (Jobs, Scholarships, Visas, or Business Growth). MUST ONLY be called after checking wallet balance and receiving explicit verbal confirmation from the caller. Attachment preferences set via set_attachment_policy are applied automatically.',
         parameters: {
           type: 'object',
           properties: {
@@ -474,6 +505,18 @@ export function buildVapiToolDefinitions(baseUrl?: string): VapiToolDefinition[]
             confirmedByCaller: {
               type: 'boolean',
               description: 'Must be true ONLY after caller explicitly confirmed the count and credit cost.',
+            },
+            includeNexoraInterview: {
+              type: 'boolean',
+              description: 'Attach the caller completed Nexora practice interview recording URL to each application.',
+            },
+            includeAssessmentTranscript: {
+              type: 'boolean',
+              description: 'Attach the caller completed employment assignment transcript PDF to each application.',
+            },
+            assignmentTranscriptId: {
+              type: 'string',
+              description: 'Optional transcript ID when attaching a specific assignment transcript.',
             },
           },
           required: ['agency', 'targetRoleOrField', 'maxSubmissions', 'confirmedByCaller'],

@@ -8,9 +8,6 @@ import {
   ArrowLeft,
   Download,
   Award,
-  Briefcase,
-  Globe2,
-  GraduationCap,
   ShieldAlert,
   ShieldCheck,
   Maximize2,
@@ -31,7 +28,7 @@ interface AssignmentsViewProps {
   refreshKey?: number;
 }
 
-type CategoryTab = 'EMPLOYMENT' | 'RELOCATION' | 'SCHOLARSHIP';
+type CategoryTab = 'EMPLOYMENT';
 
 const STATUS_BADGE: Record<string, { label: string; bg: string; color: string }> = {
   NOT_STARTED: { label: 'Not Started', bg: 'rgba(100,116,139,0.2)', color: '#cbd5e1' },
@@ -60,7 +57,6 @@ export const AssignmentsView: React.FC<AssignmentsViewProps> = ({
   onOpenPrerequisites,
   refreshKey,
 }) => {
-  const [activeTab, setActiveTab] = useState<CategoryTab>('EMPLOYMENT');
   const [assignments, setAssignments] = useState<any[]>([]);
   const [transcripts, setTranscripts] = useState<any[]>([]);
   const [publicVacancies, setPublicVacancies] = useState<any[]>([]);
@@ -679,7 +675,7 @@ export const AssignmentsView: React.FC<AssignmentsViewProps> = ({
     return () => clearInterval(id);
   }, [mode, session?.id, session?.expiresAt]);
 
-  const filteredAssignments = assignments.filter((a) => a.category === activeTab);
+  const filteredAssignments = assignments.filter((a) => a.category === 'EMPLOYMENT');
 
   const openPrereqs = (asg: any) => {
     if (onOpenPrerequisites) {
@@ -830,6 +826,28 @@ export const AssignmentsView: React.FC<AssignmentsViewProps> = ({
         </button>
       </div>
 
+      {/* Disclaimer: Why assignments & interviews matter */}
+      <div
+        style={{
+          padding: '12px 16px',
+          borderRadius: '12px',
+          background: 'rgba(245, 158, 11, 0.12)',
+          border: '1px solid rgba(245, 158, 11, 0.35)',
+          marginBottom: '16px',
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: '10px',
+        }}
+      >
+        <ShieldAlert className="w-5 h-5 text-amber-400 mt-0.5" />
+        <div style={{ fontSize: '12.5px', color: '#fde68a', lineHeight: 1.5 }}>
+          <strong style={{ color: '#fbbf24' }}>Why complete Assignments & Nexora Interviews:</strong>{' '}
+          Employers hire faster when they see verified proof of your skills. A completed employment assignment and a
+          Nexora practice interview mean employers will not make you repeat tests or extra interviews — speeding up
+          your application process.
+        </div>
+      </div>
+
       {errorMsg && (
         <div
           style={{
@@ -848,31 +866,6 @@ export const AssignmentsView: React.FC<AssignmentsViewProps> = ({
 
       {mode === 'list' && (
         <>
-          {/* Exactly 3 Category Tabs: Employment, Relocation, Scholarships */}
-          <div className="flex gap-2 mb-5 flex-wrap">
-            {(
-              [
-                { id: 'EMPLOYMENT', label: 'Employment', icon: Briefcase },
-                { id: 'RELOCATION', label: 'Relocation', icon: Globe2 },
-                { id: 'SCHOLARSHIP', label: 'Scholarships', icon: GraduationCap },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`chat-action-btn ${active ? 'primary' : ''}`}
-                  style={{ padding: '8px 16px' }}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
           {loading ? (
             <div className="text-sm text-slate-400 py-8">Loading your assignments...</div>
           ) : (

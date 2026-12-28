@@ -119,6 +119,7 @@ interface ActiveRedesignBriefSession {
 interface ActiveSubmissionCountSession {
   kind: 'SUBMISSION_COUNT';
   agentType: AgentType;
+  count: number;
   updatedAtMs: number;
 }
 
@@ -416,6 +417,9 @@ export class WhatsAppConciergeService {
       unclaimedFreeCredits
         ? `🎁 *Get $5.00 FREE starter credits*\nTap *Sign In & Sync* below and sign in or create your Nexora account. New accounts receive $5.00 automatically, then your wallet and workspace sync to WhatsApp.\n\n✅ *How to start:*\n✅ Sign in or create your account\n✅ Send your CV (PDF or photo)\n✅ Send a voice note with your goal`
         : `✅ *How to start:*\n✅ Send your CV (PDF or photo)\n✅ Send a voice note with your goal\n✅ Tap *Open Nexora Menu* below`,
+      sep,
+      '💡 *Why take Assignments & Nexora Interviews:*',
+      'Completing your employment assignment and Nexora practice interview gives employers verified proof of your skills. Candidates with attachments get reviewed faster and employers will not make you repeat assignments or extra interviews.',
     ]);
 
     return {
@@ -465,22 +469,22 @@ export class WhatsAppConciergeService {
           rows: [
             {
               id: 'NAV_ASSIGNMENTS',
-              title: 'Assignments',
+              title: '5️⃣ Assignments',
               description: 'Open employment assignments and transcript scores',
             },
             ...(overview.documents.some((doc) => doc.docType === 'CV') || overview.profile?.cvFileName || (
               overview.profile?.displayName && overview.profile?.email && overview.profile?.phone && overview.profile?.targetRole
             ) ? [{
               id: 'NAV_NEXORA_INTERVIEW',
-              title: 'Nexora Interview',
+              title: '6️⃣ Nexora Interview',
               description: 'One CV-based Tavus interview ($0.50/min)',
             }] : []),
             {
               id: 'NAV_DOCS',
               title: shortLabel(
                 overview.documents.length > 0
-                  ? `5️⃣ My Docs (${overview.documents.length})`
-                  : '5️⃣ My CVs & Docs',
+                  ? `7️⃣ My Docs (${overview.documents.length})`
+                  : '7️⃣ My CVs & Docs',
                 24,
               ),
               description: 'View, reuse, or AI-redesign your saved PDFs',
@@ -489,15 +493,15 @@ export class WhatsAppConciergeService {
               id: 'NAV_TASKS',
               title: shortLabel(
                 overview.tasks.length > 0
-                  ? `6️⃣ My Tasks (${overview.tasks.length})`
-                  : '6️⃣ My Tasks',
+                  ? `8️⃣ My Tasks (${overview.tasks.length})`
+                  : '8️⃣ My Tasks',
                 24,
               ),
               description: 'Track submissions, replies & past AI runs',
             },
             {
               id: 'NAV_WALLET',
-              title: shortLabel(`7️⃣ Wallet ($${wallet.balanceDollars})`, 24),
+              title: shortLabel(`9️⃣ Wallet ($${wallet.balanceDollars})`, 24),
               description: 'Check credit balance or top up via Paystack',
             },
             ...(!identity.isWebLinked
@@ -513,18 +517,18 @@ export class WhatsAppConciergeService {
               : [
                   {
                     id: 'NAV_EMAIL_SENDER',
-                    title: '8️⃣ My Email Sender',
+                    title: '🔟 My Email Sender',
                     description: 'Send apps & outreach from your own Gmail/Outlook/SMTP',
                   },
                 ]),
             {
               id: 'NAV_WORKSPACE_MORE',
-              title: '9️⃣ Autopilot & Sync',
+              title: 'Autopilot & Sync',
               description: 'Morning job autopilot & Web account sync',
             },
             {
               id: 'NAV_CALL_ME_NOW',
-              title: '🔟 Call Me Now (Voice)',
+              title: 'Call Me Now (Voice)',
               description: 'Get an instant live phone call from Nexora AI',
             },
           ],
@@ -749,6 +753,7 @@ export class WhatsAppConciergeService {
         'Tap below to open Interviews → *Nexora Interview*. The studio uses your loaded CV/JOB profile and randomly selects a Tavus interviewer.',
         'This is a Nexora interview, not an employer interview. You are charged $0.50 per started minute when you finish.',
         'If you have not completed the employment assignment, Nexora will prompt you to take it and let you attach its transcript with your application.',
+        '💡 *Why it matters:* Employers hire faster when they see a completed assignment + verified interview. You avoid repeating tests.',
       ]),
       footer: 'Camera and microphone are used in Nexora Web',
       displayText: 'Open Nexora Interview',
@@ -1351,6 +1356,51 @@ export class WhatsAppConciergeService {
     }
     if (actionId === 'NAV_WALLET') return this.buildWalletView(identity, customerId, repository);
     if (actionId === 'NAV_TOPUP') return this.buildTopupPackagesList();
+    if (actionId.startsWith('SUBMISSION_COUNT_PICK:')) {
+      const raw = actionId.split(':')[1] || '';
+      if (raw === 'custom') {
+        // Keep session active and prompt user to type a number
+        const session = this.getSession(identity.phoneDigits);
+        if (session?.kind === 'SUBMISSION_COUNT') {
+          return interactiveResult(
+            {
+              kind: 'buttons',
+              header: 'Enter Custom Submission Count',
+              body: waCardSections([
+                `Type and send the number of submissions you want (between 1 and ${session.count || 'max affordable'}).`,
+              ]),
+              footer: 'Numbers above your balance will be rejected',
+              buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
+            },
+            session.agentType,
+          );
+        }
+        const fallbackAgent = this.getSession(identity.phoneDigits)?.kind === 'SUBMISSION_COUNT'
+          ? (this.getSession(identity.phoneDigits) as ActiveSubmissionCountSession).agentType
+          : AgentType.RESEARCH_AGENT;
+        return interactiveResult(
+          await this.buildMainMenuInteractive(identity, customerId, repository),
+          fallbackAgent,
+        );
+      }
+      const count = parseInt(raw, 10);
+      if (!isNaN(count) && count >= 1) {
+        const session = this.getSession(identity.phoneDigits);
+        if (session?.kind === 'SUBMISSION_COUNT') {
+          return this.handleSubmissionCountPick(
+            identity,
+            customerId,
+            session.agentType,
+            count,
+            repository,
+          );
+        }
+      }
+      return interactiveResult(
+        await this.buildMainMenuInteractive(identity, customerId, repository),
+        AgentType.RESEARCH_AGENT,
+      );
+    }
     if (actionId === 'NAV_AUTOPILOT') return this.handleAutopilotCommand(identity, '');
     if (actionId === 'NAV_LOGIN') return this.buildLoginFlow(identity);
     if (actionId === 'NAV_CALL_ME_NOW') return this.triggerOutboundVapiCallForUser(identity);
@@ -1749,12 +1799,28 @@ export class WhatsAppConciergeService {
     this.activeSessions.set(identity.phoneDigits, {
       kind: 'SUBMISSION_COUNT',
       agentType,
+      count: maxAffordable,
       updatedAtMs: Date.now(),
     });
 
+    // Build preset submission count options (max 10 rows per WhatsApp list section)
+    const presetCounts = [1, 2, 3, 5, 10].filter((n) => n <= maxAffordable);
+    const rows: WhatsAppListRow[] = presetCounts.map((n) => ({
+      id: `SUBMISSION_COUNT_PICK:${n}`,
+      title: `${n} submission${n === 1 ? '' : 's'}`,
+      description: `$${(safeUnit * n / 100).toFixed(2)} total`,
+    }));
+    if (maxAffordable > 10 || !presetCounts.includes(maxAffordable)) {
+      rows.push({
+        id: 'SUBMISSION_COUNT_PICK:custom',
+        title: 'Custom number',
+        description: `Type any number between 1 and ${maxAffordable}`,
+      });
+    }
+
     return interactiveResult(
       {
-        kind: 'buttons',
+        kind: 'list',
         header: 'Enter Submission Count',
         body: waCardSections([
           waBorderedRows([
@@ -1766,7 +1832,7 @@ export class WhatsAppConciergeService {
           ]),
           maxAffordable >= 1
             ? waCallout(
-                `Type and send the number of submissions you want (between 1 and ${maxAffordable}), e.g. *${Math.min(5, maxAffordable)}*.`,
+                `Pick a preset number below, or choose *Custom number* and type any value between 1 and ${maxAffordable}.`,
               )
             : !identity.isWebLinked
               ? waCallout(
@@ -1777,17 +1843,8 @@ export class WhatsAppConciergeService {
                 ),
         ]),
         footer: 'Numbers above your balance will be rejected',
-        buttons:
-          maxAffordable === 0 && !identity.isWebLinked
-            ? [
-                { id: `NAV_CLAIM_FREE:${agentType}`, title: 'Sign In & Sync' },
-                { id: 'NAV_TOPUP', title: 'Top Up Credits' },
-                { id: 'NAV_MENU', title: 'Main Menu' },
-              ]
-            : [
-                { id: 'NAV_TOPUP', title: 'Top Up Credits' },
-                { id: 'NAV_MENU', title: 'Main Menu' },
-              ],
+        buttonLabel: 'Choose count',
+        sections: [{ title: 'Submissions', rows }],
       },
       agentType,
     );
@@ -1817,6 +1874,7 @@ export class WhatsAppConciergeService {
       this.activeSessions.set(identity.phoneDigits, {
         kind: 'SUBMISSION_COUNT',
         agentType,
+        count: maxAffordable,
         updatedAtMs: Date.now(),
       });
       return interactiveResult(

@@ -292,6 +292,8 @@ export const App: React.FC = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 900 : false,
   );
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [showTasksDrawer, setShowTasksDrawer] = useState(false);
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [activeMainView, setActiveMainView] = useState<AppMainView>(parseInitialMainView);
@@ -328,7 +330,7 @@ export const App: React.FC = () => {
     }>;
   } | null>(null);
   const [activeAutopilotTab, setActiveAutopilotTab] = useState<
-    'JOB_AGENT' | 'VISA_AGENT' | 'INVESTOR_AGENT' | 'EDUCATION_AGENT'
+    'JOB_AGENT' | 'INVESTOR_AGENT'
   >('JOB_AGENT');
   const [loadingAutopilotSubs, setLoadingAutopilotSubs] = useState(false);
   const [pendingAssignmentPrereqId, setPendingAssignmentPrereqId] = useState<string | null>(null);
@@ -2191,6 +2193,12 @@ export const App: React.FC = () => {
 
   const totalInterviewBadgeCount = emailInterviews.length + portalInterviewsCount;
 
+  const filteredConversations = searchQuery
+    ? conversations.filter((conv) =>
+        conv.title.toLowerCase().includes(searchQuery.toLowerCase()),
+      )
+    : conversations;
+
   const renderAttachmentSelector = (compact = false) => {
     const activeAgent =
       activePrereqTask === 'relocate'
@@ -3408,23 +3416,17 @@ export const App: React.FC = () => {
 
         const routedAgent =
           json.data?.routedAgentType || json.data?.orchestration?.routedAgent || agentOverride || 'SUPERVISOR';
-        const prereqKeyByAgent: Record<string, 'employment' | 'relocate' | 'investors' | 'scholarships'> = {
+        const prereqKeyByAgent: Record<string, 'employment' | 'investors'> = {
           JOB_AGENT: 'employment',
-          VISA_AGENT: 'relocate',
           INVESTOR_AGENT: 'investors',
-          EDUCATION_AGENT: 'scholarships',
         };
         const prereqLabelByKey: Record<string, string> = {
           employment: '📋 Open Job Search Prerequisites Form',
-          relocate: '📋 Open Relocation & Visa Form',
           investors: '📋 Open Investor Pitch Form',
-          scholarships: '📋 Open Scholarships Form',
         };
-        const inferPrereqFromText = (txt: string): 'employment' | 'relocate' | 'investors' | 'scholarships' | undefined => {
+        const inferPrereqFromText = (txt: string): 'employment' | 'investors' | undefined => {
           if (/\b(?:cv|resume|job|employment|work\s+experience)\b/i.test(txt)) return 'employment';
-          if (/\b(?:visa|relocat|immigration|passport)\b/i.test(txt)) return 'relocate';
           if (/\b(?:investor|pitch|fundraising|startup|venture)\b/i.test(txt)) return 'investors';
-          if (/\b(?:scholarship|university|study|academic|motivation\s+letter)\b/i.test(txt)) return 'scholarships';
           return undefined;
         };
         const matchedPrereqKey =
@@ -4130,7 +4132,14 @@ export const App: React.FC = () => {
             <span className="font-extrabold tracking-tight">Nexora AI</span>
           </button>
           <div className="flex items-center gap-1">
-            <button className="sidebar-icon-btn" title="Search chats">
+            <button
+              className="sidebar-icon-btn"
+              title="Search chats"
+              onClick={() => {
+                setShowSearch(!showSearch);
+                if (showSearch) setSearchQuery('');
+              }}
+            >
               <Search className="w-4 h-4" />
             </button>
             <button
@@ -4142,6 +4151,60 @@ export const App: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Search overlay for previous tasks */}
+        {showSearch && (
+          <div style={{ padding: '10px 16px', borderBottom: '1px solid rgba(255,255,255,0.08)', background: '#0b141a' }}>
+            <div style={{ position: 'relative' }}>
+              <Search className="w-4 h-4 text-slate-400" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
+              <input
+                type="text"
+                placeholder="Search conversations..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setShowSearch(false);
+                    setSearchQuery('');
+                  }
+                }}
+                autoFocus
+                style={{
+                  width: '100%',
+                  padding: '8px 10px 8px 36px',
+                  borderRadius: '8px',
+                  background: 'rgba(255,255,255,0.05)',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  color: '#fff',
+                  fontSize: '13px',
+                  outline: 'none',
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  style={{
+                    position: 'absolute',
+                    right: '8px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#94a3b8',
+                    cursor: 'pointer',
+                    padding: '2px',
+                  }}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <p style={{ fontSize: '11px', color: '#94a3b8', marginTop: '6px' }}>
+              Press Escape to close
+            </p>
+          </div>
+        )}
 
         {/* Scrollable Sidebar Body (Nav items + Previous tasks scroll smoothly together) */}
         <div className="sidebar-scroll-body">
@@ -4554,7 +4617,7 @@ export const App: React.FC = () => {
           >
             <span className="flex items-center" style={{ gap: '10px' }}>
               <Clock className="w-4 h-4 text-slate-400" />
-              <span>Previous tasks ({conversations.length})</span>
+              <span>Previous tasks ({searchQuery ? filteredConversations.length : conversations.length})</span>
             </span>
             {previousTasksExpanded ? (
               <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
@@ -4620,12 +4683,18 @@ export const App: React.FC = () => {
               </div>
             )}
             <div className="sidebar-recents">
-              {conversations.length === 0 ? (
+              {searchQuery && conversations.length > 0 && !conversations.some((conv) =>
+                conv.title.toLowerCase().includes(searchQuery.toLowerCase()),
+              ) ? (
+                <div style={{ margin: '0 10px', padding: '8px 14px 8px 40px', fontSize: '12px', color: '#94a3b8' }}>
+                  No matches found
+                </div>
+              ) : conversations.length === 0 ? (
                 <div style={{ margin: '0 10px', padding: '8px 14px 8px 40px', fontSize: '12px', color: '#64748b' }}>
                   No previous tasks
                 </div>
               ) : (
-                conversations.map((conv) => (
+                filteredConversations.map((conv) => (
                   <a
                     key={conv.id}
                     href={`/app?task=${encodeURIComponent(conv.id)}`}
@@ -4879,7 +4948,7 @@ export const App: React.FC = () => {
 
         {activeMainView === 'autopilot' ? (() => {
           const AUTOPILOT_TABS: Array<{
-            type: 'JOB_AGENT' | 'VISA_AGENT' | 'INVESTOR_AGENT' | 'EDUCATION_AGENT';
+            type: 'JOB_AGENT' | 'INVESTOR_AGENT';
             icon: string;
             label: string;
             shortName: string;
@@ -4900,17 +4969,6 @@ export const App: React.FC = () => {
               submissionsHeading: 'Employment Autopilot Submissions',
             },
             {
-              type: 'VISA_AGENT',
-              icon: '✈️',
-              label: 'Relocate Abroad',
-              shortName: 'Relocation',
-              description:
-                'Submits up to 10 international visa-sponsored applications every morning at 08:00 using your saved Relocation Dossier & licensed sponsor targets. Includes free 4-day follow-ups.',
-              doneLabel: '✈️ Sponsorship Secured',
-              doneMsg: 'Congratulations! Relocation Autopilot stopped.',
-              submissionsHeading: 'Relocation Autopilot Submissions',
-            },
-            {
               type: 'INVESTOR_AGENT',
               icon: '🚀',
               label: 'Find Investors',
@@ -4920,17 +4978,6 @@ export const App: React.FC = () => {
               doneLabel: '🚀 Funding Raised',
               doneMsg: 'Congratulations! Investor Autopilot stopped.',
               submissionsHeading: 'Investor Autopilot Submissions',
-            },
-            {
-              type: 'EDUCATION_AGENT',
-              icon: '🎓',
-              label: 'Find Scholarships',
-              shortName: 'Scholarship',
-              description:
-                'Submits up to 10 matched global scholarship applications every morning at 08:00 using your saved academic dossier & Motivation Letter PDF. Includes free 4-day follow-ups.',
-              doneLabel: '🎓 Scholarship Awarded',
-              doneMsg: 'Congratulations! Scholarship Autopilot stopped.',
-              submissionsHeading: 'Scholarship Autopilot Submissions',
             },
           ];
 

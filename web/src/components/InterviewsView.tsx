@@ -290,6 +290,27 @@ export const InterviewsView: React.FC<InterviewsViewProps> = ({
           <p style={{ color: '#aab6c5', fontSize: '12.5px', lineHeight: 1.6, margin: '7px 0 16px' }}>
             One reusable interview based on your CV and loaded JOB profile. This is a Nexora interview, not an employer interview or employer question set. Your video is available to attach with your CV when applying; sharing a completed employment assignment transcript remains optional.
           </p>
+
+          {/* Disclaimer: Why interviews & assignments matter */}
+          <div
+            style={{
+              padding: '10px 14px',
+              borderRadius: '10px',
+              background: 'rgba(168, 85, 247, 0.12)',
+              border: '1px solid rgba(168, 85, 247, 0.35)',
+              marginBottom: '16px',
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '10px',
+            }}
+          >
+            <Sparkles className="w-5 h-5 text-purple-400 mt-0.5" />
+            <div style={{ fontSize: '12.5px', color: '#e9d5ff', lineHeight: 1.5 }}>
+              <strong style={{ color: '#d8b4fe' }}>Why it matters:</strong>{' '}
+              Employers hire faster when they see a completed assignment and verified Nexora interview. You avoid
+              repeating tests or extra interviews — speeding up your path to hired.
+            </div>
+          </div>
           {!nexoraPracticeProfile.isReady ? (
             <div style={{ padding: '15px', borderRadius: '12px', background: 'rgba(251,191,36,.08)', border: '1px solid rgba(251,191,36,.25)', color: '#fde68a', fontSize: '12px', lineHeight: 1.6 }}>
               Load your CV or complete the JOB prerequisites before starting.{' '}

@@ -84,6 +84,11 @@ export interface VapiApplicationJob {
   documentFileName?: string;
   documentDownloadUrl?: string;
   cvConfirmedCharged?: boolean;
+  attachmentPolicy?: {
+    includeNexoraInterview: boolean;
+    includeAssessmentTranscript: boolean;
+    assignmentTranscriptId?: string;
+  };
   submissions: Array<{
     receiptId: string;
     targetName: string;
@@ -113,6 +118,11 @@ export interface VapiCallRecord {
   recordingUrl?: string;
   toolCallsUsed: string[];
   jobIds: string[];
+  attachmentPolicy?: {
+    includeNexoraInterview: boolean;
+    includeAssessmentTranscript: boolean;
+    assignmentTranscriptId?: string;
+  };
   startedAt: string;
   endedAt?: string;
   updatedAt: string;

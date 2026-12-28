@@ -214,7 +214,7 @@ export class OrchestratorService {
 
   public async handleIncomingWhatsAppMessage(
     incoming: IncomingWhatsAppMessage,
-    options?: { skipWhatsAppSend?: boolean; preferredAgent?: AgentType; maxSubmissions?: number; deepThink?: boolean },
+    options?: { skipWhatsAppSend?: boolean; preferredAgent?: AgentType; maxSubmissions?: number; deepThink?: boolean; jobAttachPolicy?: { includeNexoraInterview: boolean; includeAssessmentTranscript: boolean; assignmentTranscriptId?: string } },
   ): Promise<OrchestrationResult> {
     // Step 1: Check database-level deduplication
     const alreadyProcessed = await this.conversationService.isDuplicateMessage(
@@ -495,6 +495,12 @@ export class OrchestratorService {
           jobAttachments = concierge.forwardToAgent.jobAttachments;
           autonomousWorkerService.registerSessionJobAttachPolicy(customer.id, jobAttachments);
         }
+      }
+
+      // VAPI voice calls can pass attachment policy directly via options
+      if (options?.jobAttachPolicy) {
+        jobAttachments = options.jobAttachPolicy;
+        autonomousWorkerService.registerSessionJobAttachPolicy(customer.id, jobAttachments);
       }
 
       // Security & Compliance Guardrail: Reject OS manipulation, unrelated file access, and certificate/gov doc edits
