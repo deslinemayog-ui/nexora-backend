@@ -2749,7 +2749,7 @@ export const App: React.FC = () => {
 
     let prompt = '';
     if (activePrereqTask === 'employment') {
-      const hasCv = Boolean((prereqDocs.cv?.fileName || uploadedCvFile?.name) && !prereqDocs.cv?.draftRequested);
+      const hasCv = Boolean(prereqDocs.cv?.fileName || uploadedCvFile?.name);
       const needsCvDraft = prereqDocs.cv?.draftRequested || (!prereqDocs.cv?.fileName && !uploadedCvFile);
       const cvName = prereqDocs.cv?.fileName || uploadedCvFile?.name;
       const empMarkers: string[] = [];
@@ -2767,7 +2767,7 @@ export const App: React.FC = () => {
         hasCv
           ? existingDocInstruction('Resume / CV', cvName)
           : interviewInChat
-            ? `I do not have a CV ready yet. Please interview me step-by-step about what I do, my work experience, skills, and education so we can build a professional CV PDF for my review before submitting.`
+            ? `I do not have a CV ready yet. Would you like me to interview you step-by-step to build a professional CV PDF, or would you prefer to upload your CV first? Please confirm before I draft anything.`
             : needsCvDraft
               ? `Please draft a clean, ATS-optimized Executive CV PDF from my background details for my review before submitting applications.`
               : `Please review my uploaded CV and prepare matching applications for my approval.`,
