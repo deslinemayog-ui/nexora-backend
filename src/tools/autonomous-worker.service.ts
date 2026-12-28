@@ -61,6 +61,7 @@ import {
   type InvestorConflictAndPolymorphResult,
 } from './investor-conflict-shield.service';
 import { pitchRoomService } from './pitch-room.service';
+import { buildSignedDocumentDownloadUrl, buildSignedScreenshotUrl } from '../utils/signed-url';
 
 export interface InvestorAttachPolicy {
   includePitchDeck: boolean;
@@ -1396,7 +1397,7 @@ export class AutonomousWorkerService {
             filePath: primaryAtt.path,
             fileSizeBytes: st.size,
             estimatedPages: 1,
-            downloadUrl: `/api/v1/documents/download/${encodeURIComponent(primaryAtt.filename)}`,
+            downloadUrl: buildSignedDocumentDownloadUrl(primaryAtt.filename),
             createdAt: new Date().toISOString(),
           };
         } catch {
@@ -1418,7 +1419,7 @@ export class AutonomousWorkerService {
             filePath: cachePath,
             fileSizeBytes: st.size,
             estimatedPages: 1,
-            downloadUrl: `/api/v1/documents/download/${safeName}`,
+            downloadUrl: buildSignedDocumentDownloadUrl(safeName),
             createdAt: new Date().toISOString(),
           };
         } catch {
@@ -1482,7 +1483,7 @@ export class AutonomousWorkerService {
         fileSizeBytes: supportingCv?.fileSizeBytes || 0,
         estimatedPages: 1,
         downloadUrl:
-          supportingCv?.downloadUrl || `/api/v1/documents/download/${encodeURIComponent(cvFileName)}`,
+          supportingCv?.downloadUrl || buildSignedDocumentDownloadUrl(cvFileName),
         createdAt: supportingCv?.createdAt || new Date().toISOString(),
       };
     }
@@ -2467,9 +2468,11 @@ export class AutonomousWorkerService {
       const emailKey = (t.contactEmail || '').trim().toLowerCase();
       const urlKey = (t.applicationUrl || t.portalUrl || '').trim().toLowerCase();
       const companyKey = (t.name || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (emailKey && seenTargetEmails.has(emailKey)) return false;
       if (urlKey && seenTargetUrls.has(urlKey)) return false;
-      if (companyKey.length >= 3 && seenTargetCompanies.has(companyKey)) return false;
+      if (!t.nexoraVacancyId) {
+        if (emailKey && seenTargetEmails.has(emailKey)) return false;
+        if (companyKey.length >= 3 && seenTargetCompanies.has(companyKey)) return false;
+      }
       if (emailKey) seenTargetEmails.add(emailKey);
       if (urlKey) seenTargetUrls.add(urlKey);
       if (companyKey.length >= 3) seenTargetCompanies.add(companyKey);
@@ -3526,7 +3529,7 @@ export class AutonomousWorkerService {
         ? `\`${sub.deliveredToEmail}\` *(for \`${sub.contactEmail || 'Portal'}\`)*`
         : `\`${sub.contactEmail || 'Portal Form'}\``;
       const proofCol = sub.browserFormProof?.screenshotFileName
-        ? `[📸 View Filled Form](http://127.0.0.1:3000/api/v1/screenshots/${sub.browserFormProof.screenshotFileName})`
+        ? `[📸 View Filled Form](${process.env.PUBLIC_WEB_URL || 'https://nexora.empirelabs.digital'}${buildSignedScreenshotUrl(sub.browserFormProof.screenshotFileName)})`
         : `Portal API`;
       const statusBadge =
         sub.status === 'FORM_FILLED_AND_EMAILED'

@@ -1,3 +1,4 @@
+import path from 'path';
 import { ApprovalService } from './approvals/approval.service';
 import { buildApiServer } from './api/server';
 import { businessGrowthService } from './modules/business-growth/business-growth.service';
@@ -27,13 +28,23 @@ export interface CreateNexoraApplicationOptions {
   whatsappProvider?: IWhatsAppProvider;
   openclawExecutor?: CustomTurnExecutor;
   storageDir?: string;
+  stateFilePath?: string;
 }
 
 export async function createNexoraApplication(options: CreateNexoraApplicationOptions = {}) {
   const useInMemory = options.useInMemoryStores ?? env.NODE_ENV === 'test';
+  const stateFilePath =
+    options.stateFilePath ??
+    (useInMemory
+      ? undefined
+      : path.resolve(
+          process.cwd(),
+          process.env.NEXORA_STATE_PATH || path.join('storage', 'nexora-repository.json'),
+        ));
 
   const repository = new NexoraRepository({
     useInMemory: true,
+    stateFilePath,
   });
 
   const whatsappService = new WhatsAppService(options.whatsappProvider);
@@ -41,7 +52,6 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
   setCvMatcherOpenClawService(openclawService);
   autopilotService.bindRepository(repository);
   autopilotService.bindWhatsAppService(whatsappService);
-  autopilotService.startScheduler();
   businessGrowthService.bindServices({ repository, whatsappService });
   const queueService = new QueueService({ useInMemoryDriver: useInMemory });
 
@@ -124,6 +134,7 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
         }
       }
       await whatsappService.start();
+      autopilotService.startScheduler();
       hireAgentService.startScheduler();
       businessGrowthService.startScheduler();
       await apiServer.listen({ host: env.HOST, port: env.PORT });
@@ -139,8 +150,10 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
     },
     async stop() {
       logger.info('Initiating graceful shutdown of Nexora AI...');
+      autopilotService.stopScheduler();
       hireAgentService.stopScheduler();
       businessGrowthService.stopScheduler();
+      repository.flushState();
       await whatsappService.stop();
       await openclawService.getClient().disconnect();
       await queueService.close();

@@ -10,6 +10,13 @@ const booleanFromString = z
     return val.toLowerCase() === 'true' || val === '1';
   });
 
+export const DEFAULT_ENCRYPTION_KEY_HEX =
+  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const INSECURE_ADMIN_KEYS = new Set([
+  'nexora-dev-admin-api-key-change-in-prod',
+  'replace_with_strong_admin_api_key_min_32_chars',
+]);
+
 export const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -82,10 +89,21 @@ export const EnvSchema = z.object({
   ENCRYPTION_KEY_HEX: z
     .string()
     .regex(/^[0-9a-fA-F]{64}$/, 'ENCRYPTION_KEY_HEX must be a 64-character hex string (32 bytes)')
-    .default('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'),
+    .default(DEFAULT_ENCRYPTION_KEY_HEX),
   ADMIN_API_KEY: z.string().min(16).default('nexora-dev-admin-api-key-change-in-prod'),
+  ADMIN_ALLOWED_EMAILS: z.string().optional().default(''),
+  DOWNLOAD_URL_SECRET: z.string().optional().default(''),
+  ORG_SESSION_SECRET: z.string().optional().default(''),
   API_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
   API_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
+
+  // Firebase sync/auth configuration (API key is a public client identifier; project id configures resources)
+  FIREBASE_PROJECT_ID: z.string().min(1).default('nexora-d7346'),
+  FIREBASE_API_KEY: z.string().min(1).default('AIzaSyBjRi92-GpP71HcBUUXknw3vPhX3lSh7dk'),
+  FIREBASE_STORAGE_BUCKET: z.string().min(1).default('nexora-d7346.firebasestorage.app'),
+
+  // Comma-separated browser origins allowed to call the API (same-origin is always allowed)
+  CORS_ORIGINS: z.string().optional().default(''),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;
@@ -97,6 +115,24 @@ export function validateEnv(rawEnv: NodeJS.ProcessEnv = process.env): AppEnv {
       .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
       .join('; ');
     throw new Error(`Invalid environment configuration: ${formatted}`);
+  }
+  if (parsed.data.NODE_ENV === 'production') {
+    const weakEncryption =
+      parsed.data.ENCRYPTION_KEY_HEX.toLowerCase() === DEFAULT_ENCRYPTION_KEY_HEX;
+    const weakAdminKey =
+      INSECURE_ADMIN_KEYS.has(parsed.data.ADMIN_API_KEY) ||
+      parsed.data.ADMIN_API_KEY.toLowerCase().includes('change-in-prod') ||
+      parsed.data.ADMIN_API_KEY.toLowerCase().includes('replace_with');
+    if (weakEncryption) {
+      throw new Error(
+        'Invalid environment configuration: ENCRYPTION_KEY_HEX must not use the public example key in production',
+      );
+    }
+    if (weakAdminKey) {
+      throw new Error(
+        'Invalid environment configuration: ADMIN_API_KEY must be a unique strong secret in production',
+      );
+    }
   }
   if (!process.env.DATABASE_URL) {
     process.env.DATABASE_URL = parsed.data.DATABASE_URL;

@@ -588,3 +588,43 @@ export async function loadOrSeedFirestoreAgents(): Promise<FirestoreAgentConfig[
 }
 
 export { onAuthStateChanged, type User };
+
+// Attach the signed-in user's Firebase ID token to all backend API requests so
+// protected endpoints can verify identity server-side without changing every call site.
+if (typeof window !== 'undefined' && typeof globalThis.fetch === 'function') {
+  const nativeFetch = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = (async (
+    input: Parameters<typeof fetch>[0],
+    init?: Parameters<typeof fetch>[1],
+  ): Promise<Response> => {
+    try {
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input instanceof Request
+              ? input.url
+              : String(input);
+      const resolved = new URL(rawUrl, window.location.origin);
+      const isApiRequest = resolved.pathname.startsWith('/api/');
+      const isTrustedOrigin =
+        resolved.origin === window.location.origin ||
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(resolved.origin);
+      const currentUser = auth.currentUser;
+      if (isApiRequest && isTrustedOrigin && currentUser) {
+        const headers = new Headers(
+          init?.headers ?? (input instanceof Request ? input.headers : undefined),
+        );
+        if (!headers.has('Authorization')) {
+          const token = await currentUser.getIdToken();
+          if (token) headers.set('Authorization', `Bearer ${token}`);
+        }
+        return nativeFetch(input, { ...(init || {}), headers });
+      }
+    } catch {
+      // fall through to the original fetch behavior
+    }
+    return nativeFetch(input, init);
+  }) as typeof fetch;
+}

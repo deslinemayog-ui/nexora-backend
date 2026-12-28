@@ -735,6 +735,7 @@ class PlatformStore {
   }
 
   public async syncFromFirebase(): Promise<void> {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
     if (this.syncPromise) return this.syncPromise;
     this.syncPromise = (async () => {
       try {

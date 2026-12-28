@@ -7,6 +7,7 @@ import { whatsappAuthService } from '../channels/whatsapp/whatsapp-auth.service'
 import { toWhatsAppJid } from '../channels/whatsapp/whatsapp.events';
 import { platformStore, type VacancyRecord } from '../modules/platform/platform.store';
 import { logger } from '../utils/logger';
+import { runExclusiveScheduledJob } from '../utils/scheduler-lock';
 import { autonomousWorkerService } from './autonomous-worker.service';
 import { imapMonitorService } from './imap-monitor.service';
 
@@ -116,6 +117,7 @@ class AutopilotService {
   private lastFollowUpSweepAt = 0;
   private activeUserRuns = new Set<string>();
   private sentWaFollowUpPhones = new Set<string>();
+  private testUserDocs = new Map<string, Record<string, any>>();
 
   public bindRepository(repo: NexoraRepository): void {
     this.repository = repo;
@@ -141,9 +143,9 @@ class AutopilotService {
 
     // Run an initial WhatsApp follow-up sweep 25s after boot so newly deployed fixes reach waiting users
     this.startupFollowUpTimer = setTimeout(() => {
-      void this.runWhatsAppFollowUpSweep().catch((err) => {
-        logger.warn({ err }, 'Startup WhatsApp follow-up sweep failed');
-      });
+      void runExclusiveScheduledJob('autopilot-whatsapp-followup', 10 * 60 * 1000, () =>
+        this.runWhatsAppFollowUpSweep(),
+      );
     }, 25_000);
 
     logger.info('Nexora Autopilot & Free Follow-Up Scheduler started (15-min tick)');
@@ -161,25 +163,30 @@ class AutopilotService {
   }
 
   private async tickScheduler(): Promise<void> {
-    try {
-      const hour = new Date().getHours();
-      // Run daily morning autopilot once local hour >= 8 (each user runs at most once per YYYY-MM-DD)
-      if (hour >= 8) {
-        await this.runMorningAutopilotSweep();
+    await runExclusiveScheduledJob('autopilot-tick', 14 * 60 * 1000, async () => {
+      try {
+        const hour = new Date().getHours();
+        // Run daily morning autopilot once local hour >= 8 (each user runs at most once per YYYY-MM-DD)
+        if (hour >= 8) {
+          await this.runMorningAutopilotSweep();
+        }
+        // Run free 4-5 day follow-up sweep every 6 hours
+        if (Date.now() - this.lastFollowUpSweepAt >= 6 * 60 * 60 * 1000) {
+          this.lastFollowUpSweepAt = Date.now();
+          await this.runFreeFollowUpSweep();
+        }
+        // Run WhatsApp unclaimed-credit & incomplete-task follow-up sweep every 15-min tick
+        await this.runWhatsAppFollowUpSweep();
+      } catch (err) {
+        logger.warn({ err }, 'Autopilot scheduler tick encountered error');
       }
-      // Run free 4-5 day follow-up sweep every 6 hours
-      if (Date.now() - this.lastFollowUpSweepAt >= 6 * 60 * 60 * 1000) {
-        this.lastFollowUpSweepAt = Date.now();
-        await this.runFreeFollowUpSweep();
-      }
-      // Run WhatsApp unclaimed-credit & incomplete-task follow-up sweep every 15-min tick
-      await this.runWhatsAppFollowUpSweep();
-    } catch (err) {
-      logger.warn({ err }, 'Autopilot scheduler tick encountered error');
-    }
+    });
   }
 
   private async fetchUserDoc(userUid: string): Promise<Record<string, any> | null> {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+      return this.testUserDocs.get(userUid) ?? null;
+    }
     try {
       const res = await fetch(
         `${FIRESTORE_BASE}/users/${encodeURIComponent(userUid)}?key=${FIREBASE_API_KEY}`,
@@ -201,6 +208,11 @@ class AutopilotService {
       appliedCompanies: Array.from(new Set(config.appliedCompanies || [])).slice(-500),
       updatedAt: new Date().toISOString(),
     };
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+      const existing = this.testUserDocs.get(userUid) ?? {};
+      this.testUserDocs.set(userUid, { ...existing, autopilot: clean, updatedAt: clean.updatedAt });
+      return;
+    }
     const url = `${FIRESTORE_BASE}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=autopilot&updateMask.fieldPaths=updatedAt&key=${FIREBASE_API_KEY}`;
     await fetch(url, {
       method: 'PATCH',

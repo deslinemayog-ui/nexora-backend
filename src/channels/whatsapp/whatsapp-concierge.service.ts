@@ -2011,7 +2011,10 @@ export class WhatsAppConciergeService {
       caption?: string;
     }> = [];
 
-    for (const face of withVideo) {
+    const allowExternalMediaFetch =
+      process.env.NODE_ENV !== 'test' && !process.env.VITEST;
+
+    for (const face of allowExternalMediaFetch ? withVideo : []) {
       try {
         const res = await fetch(face.thumbnailVideoUrl, { signal: AbortSignal.timeout(8000) });
         if (res.ok) {
@@ -2030,7 +2033,7 @@ export class WhatsAppConciergeService {
       }
     }
 
-    if (mediaToSend.length === 0) {
+    if (allowExternalMediaFetch && mediaToSend.length === 0) {
       for (const face of withImage) {
         try {
           const res = await fetch(face.thumbnailImageUrl, { signal: AbortSignal.timeout(6000) });

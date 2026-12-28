@@ -40,6 +40,7 @@ import { ConversationService } from '../conversation/conversation.service';
 import { CustomerService } from '../customer/customer.service';
 import { DetectedIntent, IntentDetector, intentDetector } from './intent.detector';
 import { evaluateRestrictedRequest } from '../permissions/security-guard';
+import { buildSignedDocumentDownloadUrl } from '../../utils/signed-url';
 
 export interface OrchestrationResult {
   customerId: string;
@@ -1154,7 +1155,7 @@ export class OrchestratorService {
         storedFileName: safeStoredName,
         mimeType: params.mimeType,
         fileSizeBytes: params.buffer.byteLength,
-        downloadUrl: firebaseUrl || `/api/v1/documents/download/${safeStoredName}`,
+        downloadUrl: firebaseUrl || buildSignedDocumentDownloadUrl(safeStoredName),
         createdAt: new Date().toISOString(),
       });
       platformStore.save();

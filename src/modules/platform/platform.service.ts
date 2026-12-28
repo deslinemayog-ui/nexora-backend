@@ -9,6 +9,7 @@ import { documentGeneratorService } from '../../tools/document-generator.service
 import { paystackService } from '../../tools/paystack.service';
 import { uploadToFirebaseStorage } from '../../tools/firebase-storage.service';
 import { OpenClawService } from '../../openclaw/openclaw.service';
+import { createOrgSessionToken } from '../../utils/org-session';
 import {
   ApplicationStatusType,
   DocumentAccessLogRecord,
@@ -26,6 +27,14 @@ import {
   VacancyApplicationRecord,
   VacancyRecord,
 } from './platform.store';
+
+
+type SafeOrganisation = Omit<OrganisationRecord, 'passwordHash' | 'verificationToken'>;
+
+function sanitizeOrganisation(org: OrganisationRecord): SafeOrganisation {
+  const { passwordHash: _pw, verificationToken: _vt, ...safe } = org;
+  return safe;
+}
 
 function addDaysIso(dateIso: string, days: number): string {
   const base = dateIso ? new Date(dateIso) : new Date();
@@ -78,7 +87,7 @@ export class PlatformService {
     billingEmail?: string;
     additionalRecipients?: string[];
     verificationDocs?: Array<{ fileName: string; url?: string }>;
-  }): Promise<{ organisation: Omit<OrganisationRecord, 'passwordHash'>; verificationToken: string; requiresEmailVerification: boolean }> {
+  }): Promise<{ organisation: SafeOrganisation; verificationToken?: string; requiresEmailVerification: boolean; sessionToken: string }> {
     const state = platformStore.getState();
     const emailNorm = input.businessEmail.trim().toLowerCase();
     if (state.organisations.some((o) => o.businessEmail === emailNorm)) {
@@ -153,14 +162,22 @@ export class PlatformService {
       // non-fatal if SMTP unavailable
     }
 
-    const { passwordHash: _pw, ...safeOrg } = org;
-    return { organisation: safeOrg, verificationToken, requiresEmailVerification: true };
+    const safeOrg = sanitizeOrganisation(org);
+    const exposeVerificationToken =
+      process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    return {
+      organisation: safeOrg,
+      ...(exposeVerificationToken ? { verificationToken } : {}),
+      requiresEmailVerification: true,
+      sessionToken: createOrgSessionToken(org.id),
+    };
   }
 
   public loginOrganisation(email: string, password: string): {
-    organisation: Omit<OrganisationRecord, 'passwordHash'>;
+    organisation: SafeOrganisation;
     activeUser?: Omit<OrganisationUserRecord, 'passwordHash'>;
     capabilities: ReturnType<PlatformService['getOrganisationCapabilities']>;
+    sessionToken: string;
   } {
     const state = platformStore.getState();
     const cleanEmail = email.trim().toLowerCase();
@@ -168,10 +185,11 @@ export class PlatformService {
 
     const org = state.organisations.find((o) => o.businessEmail === cleanEmail);
     if (org && org.passwordHash === pwHash) {
-      const { passwordHash: _pw, ...safeOrg } = org;
+      const safeOrg = sanitizeOrganisation(org);
       return {
         organisation: safeOrg,
         capabilities: this.getOrganisationCapabilities(org.category),
+        sessionToken: createOrgSessionToken(org.id),
       };
     }
 
@@ -184,12 +202,13 @@ export class PlatformService {
       }
       const parentOrg = state.organisations.find((o) => o.id === teamUser.organisationId);
       if (parentOrg) {
-        const { passwordHash: _pw, ...safeOrg } = parentOrg;
+        const safeOrg = sanitizeOrganisation(parentOrg);
         const { passwordHash: _upw, ...safeUser } = teamUser;
         return {
           organisation: safeOrg,
           activeUser: safeUser,
           capabilities: this.getOrganisationCapabilities(parentOrg.category),
+          sessionToken: createOrgSessionToken(parentOrg.id, teamUser.id),
         };
       }
     }
@@ -197,7 +216,7 @@ export class PlatformService {
     throw new Error('Invalid organisation email or password');
   }
 
-  public verifyAndApproveOrganisation(organisationId: string, token?: string): Omit<OrganisationRecord, 'passwordHash'> {
+  public verifyAndApproveOrganisation(organisationId: string, token?: string): SafeOrganisation & { sessionToken: string } {
     const state = platformStore.getState();
     const org = state.organisations.find((o) => o.id === organisationId);
     if (!org) throw new Error('Organisation not found');
@@ -211,9 +230,10 @@ export class PlatformService {
     org.emailVerified = true;
     org.status = 'VERIFIED';
     org.updatedAt = new Date().toISOString();
+    org.verificationToken = undefined;
     platformStore.save();
-    const { passwordHash: _pw, ...safeOrg } = org;
-    return safeOrg;
+    const safeOrg = sanitizeOrganisation(org);
+    return { ...safeOrg, sessionToken: createOrgSessionToken(org.id) };
   }
 
   public async resendOrganisationVerificationCode(organisationId: string): Promise<{ sent: boolean; email: string }> {
@@ -232,11 +252,10 @@ export class PlatformService {
     return { sent: true, email: org.businessEmail };
   }
 
-  public getOrganisationById(organisationId: string): Omit<OrganisationRecord, 'passwordHash'> | null {
+  public getOrganisationById(organisationId: string): SafeOrganisation | null {
     const org = platformStore.getState().organisations.find((o) => o.id === organisationId);
     if (!org) return null;
-    const { passwordHash: _pw, ...safeOrg } = org;
-    return safeOrg;
+    return sanitizeOrganisation(org);
   }
 
   public updateOrganisationSettings(
@@ -256,14 +275,13 @@ export class PlatformService {
         | 'additionalRecipients'
       >
     >,
-  ): Omit<OrganisationRecord, 'passwordHash'> {
+  ): SafeOrganisation {
     const state = platformStore.getState();
     const org = state.organisations.find((o) => o.id === organisationId);
     if (!org) throw new Error('Organisation not found');
     Object.assign(org, updates, { updatedAt: new Date().toISOString() });
     platformStore.save();
-    const { passwordHash: _pw, ...safeOrg } = org;
-    return safeOrg;
+    return sanitizeOrganisation(org);
   }
 
   public getDashboardStats(organisationId: string) {

@@ -8,6 +8,7 @@ import type { WhatsAppService } from '../../channels/whatsapp/whatsapp.service';
 import type { NexoraRepository } from '../../database/repository';
 import { AgentType } from '../../database/types';
 import { logger } from '../../utils/logger';
+import { runExclusiveScheduledJob } from '../../utils/scheduler-lock';
 import { callOpenClawJson } from '../../tools/cv-ai-matcher.service';
 import {
   documentGeneratorService,
@@ -1141,8 +1142,8 @@ export class BusinessGrowthService {
   public startScheduler(): void {
     if (this.schedulerTimer || process.env.NODE_ENV === 'test' || process.env.VITEST) return;
     this.schedulerTimer = setInterval(() => {
-      void this.runAutonomousTick().catch((err) =>
-        logger.warn({ err }, 'BusinessGrowthService autonomous tick error'),
+      void runExclusiveScheduledJob('business-growth-tick', 14 * 60 * 1000, () =>
+        this.runAutonomousTick(),
       );
     }, 15 * 60 * 1000);
     logger.info('Nexora Business Growth AI Sales & Marketing scheduler started (15-min tick)');

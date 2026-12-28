@@ -1445,6 +1445,7 @@ export const App: React.FC = () => {
           phone,
           email,
           packageId,
+          userUid: currentUser?.uid || undefined,
           callbackUrl: window.location.origin + window.location.pathname,
         }),
       });

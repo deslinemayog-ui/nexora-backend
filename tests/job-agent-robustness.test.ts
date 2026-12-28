@@ -92,25 +92,46 @@ describe('JOB_AGENT Robustness — ATS Adapters, Persistent Dedupe, Non-Tech Par
     // Seed Nexora platform vacancies: 1 duplicate, 1 expired, 1 scam, 1 valid
     const pState = platformStore.getState();
     const orgId = `org-robust-${Date.now()}`;
+    const nowIso = new Date().toISOString();
     pState.organisations.push({
       id: orgId,
-      ownerUid: 'owner-robust',
-      name: 'Apex Health Group',
-      industry: 'Healthcare',
+      registeredName: 'Apex Health Group Ltd',
+      tradingName: 'Apex Health Group',
       country: 'United Kingdom',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      businessAddress: '1 Harley Street, London, UK',
+      description: 'Private healthcare provider',
+      category: 'HIRING_COMPANY',
+      contactFullName: 'Jane Doe',
+      contactPosition: 'HR Director',
+      businessEmail: 'hr@apexhealth.example',
+      passwordHash: 'test-hash',
+      telephone: '+442071234567',
+      recruitmentEmail: 'careers@apexhealth.example',
+      additionalRecipients: [],
+      emailVerified: true,
+      verificationDocs: [],
+      status: 'VERIFIED',
+      createdAt: nowIso,
+      updatedAt: nowIso,
     });
     const baseVac = {
       organisationId: orgId,
       organisationName: 'Apex Health Group',
+      organisationCategory: 'HIRING_COMPANY' as const,
+      vacancyType: 'FULL_TIME' as const,
+      workArrangement: 'ON_SITE' as const,
       category: 'EMPLOYMENT' as const,
       location: 'London, UK',
-      workMode: 'ONSITE' as const,
+      description: 'Nursing vacancy',
+      requirements: 'Registered Nurse qualification',
+      minYearsExperience: 2,
       requiredSkills: ['ICU', 'SANC'],
+      requiresAssessment: false,
+      passingScorePercent: 60,
+      assessmentDurationMin: 30,
       status: 'PUBLISHED' as const,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
     // Pre-seed one duplicate vacancy in persisted history
     await workerAfterRestart.recordPersistentJobExclusions(customerId, [

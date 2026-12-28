@@ -10,6 +10,8 @@ import { getEmailDeliveryConfig, setEmailDeliveryConfig } from '../tools/email.s
 import { AssessmentService } from '../modules/platform/assessment.service';
 import { PlatformService } from '../modules/platform/platform.service';
 import { platformStore } from '../modules/platform/platform.store';
+import { buildSignedDocumentDownloadUrl } from '../utils/signed-url';
+import { runExclusiveScheduledJob } from '../utils/scheduler-lock';
 
 export function registerPlatformRoutes(
   app: FastifyInstance,
@@ -1079,7 +1081,12 @@ export function registerPlatformRoutes(
       .getState()
       .supportingDocuments.filter(
         (d) => d.userUid === q.userUid && (!q.agentType || d.agentType === q.agentType),
-      );
+      )
+      .map((d) => {
+        if (!d.downloadUrl || !d.downloadUrl.startsWith('/api/v1/documents/download/')) return d;
+        const stored = d.storedFileName || decodeURIComponent(d.downloadUrl.split('/').pop() || '');
+        return { ...d, downloadUrl: buildSignedDocumentDownloadUrl(stored) };
+      });
     return { ok: true, data: docs };
   });
 
@@ -1136,7 +1143,7 @@ export function registerPlatformRoutes(
       storedFileName,
       mimeType: body.mimeType,
       fileSizeBytes: buffer.length,
-      downloadUrl: firebaseUrl || `/api/v1/documents/download/${encodeURIComponent(storedFileName)}`,
+      downloadUrl: firebaseUrl || buildSignedDocumentDownloadUrl(storedFileName),
       createdAt: new Date().toISOString(),
     };
     const state = platformStore.getState();
@@ -1334,7 +1341,17 @@ export function registerPlatformRoutes(
 
   // Zero-touch automated monthly 10% CTC billing cycle
   if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
-    setTimeout(() => void platformService.runAutomatedMonthlyBillingCycle(), 15_000);
-    setInterval(() => void platformService.runAutomatedMonthlyBillingCycle(), 6 * 60 * 60 * 1000);
+    const runMonthlyBilling = () =>
+      runExclusiveScheduledJob('monthly-billing-cycle', 60 * 60 * 1000, async () => {
+        await platformService.runAutomatedMonthlyBillingCycle();
+      });
+    const initialBillingTimer = setTimeout(() => void runMonthlyBilling(), 15_000);
+    const monthlyBillingTimer = setInterval(() => void runMonthlyBilling(), 6 * 60 * 60 * 1000);
+    initialBillingTimer.unref?.();
+    monthlyBillingTimer.unref?.();
+    app.addHook('onClose', async () => {
+      clearTimeout(initialBillingTimer);
+      clearInterval(monthlyBillingTimer);
+    });
   }
 }

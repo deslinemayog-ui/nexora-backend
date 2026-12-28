@@ -150,6 +150,7 @@ export interface GrowBusinessLeadItem {
     submitTriggered: boolean;
     finalUrl?: string;
     screenshotFileName?: string;
+    screenshotUrl?: string;
     confirmationText?: string;
     blockedReason?: string;
     fieldsFilledCount?: number;
@@ -2826,7 +2827,10 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                               <a
                                 href={
                                   lead.formProof.screenshotFileName
-                                    ? resolveApiUrl(`/api/v1/screenshots/${lead.formProof.screenshotFileName}`)
+                                    ? resolveApiUrl(
+                                        lead.formProof.screenshotUrl ||
+                                          `/api/v1/screenshots/${lead.formProof.screenshotFileName}`,
+                                      )
                                     : lead.formProof.finalUrl || lead.websiteUrl
                                 }
                                 target="_blank"

@@ -318,12 +318,18 @@ export class MetaCloudWhatsAppClient implements IWhatsAppProvider {
   }
 
   public verifyWebhookSignature(rawBody: string, signatureHeader?: string): boolean {
-    if (!this.appSecret) return true; // Optional when app secret not configured yet
+    if (!this.appSecret) {
+      // Never accept unsigned webhooks in production; allow in dev/test when secret is unset.
+      return process.env.NODE_ENV !== 'production';
+    }
     if (!signatureHeader || !signatureHeader.startsWith('sha256=')) return false;
     const expected =
       'sha256=' + crypto.createHmac('sha256', this.appSecret).update(rawBody).digest('hex');
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    const providedBuf = Buffer.from(signatureHeader, 'utf8');
+    if (expectedBuf.length !== providedBuf.length) return false;
     try {
-      return crypto.timingSafeEqual(Buffer.from(signatureHeader), Buffer.from(expected));
+      return crypto.timingSafeEqual(expectedBuf, providedBuf);
     } catch {
       return false;
     }

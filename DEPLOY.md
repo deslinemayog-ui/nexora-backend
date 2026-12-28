@@ -36,11 +36,6 @@ pm2 status
 pm2 logs nexora-backend --lines 30 --nostream
 ```
 
-### Restart OpenClaw Gateway (if needed)
-```bash
-ssh proxxy-server "pm2 restart openclaw-gateway && pm2 status"
-```
-
 ### Trigger Auto-Deploy Script Manually
 ```bash
 ssh proxxy-server "~/auto-deploy.sh && tail -n 20 ~/auto-deploy.log"

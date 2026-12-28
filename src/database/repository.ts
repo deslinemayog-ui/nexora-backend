@@ -65,9 +65,119 @@ export class NexoraRepository {
   private readonly notifications = new Map<string, Notification>();
   private readonly memories = new Map<string, CustomerMemory>();
 
-  constructor(options: { prisma?: PrismaService; useInMemory?: boolean } = {}) {
+  private readonly stateFilePath?: string;
+  private stateSnapshotLoaded = false;
+
+  constructor(options: { prisma?: PrismaService; useInMemory?: boolean; stateFilePath?: string } = {}) {
     this.prisma = options.prisma;
     this.useInMemory = options.useInMemory ?? !options.prisma;
+    this.stateFilePath = options.stateFilePath ? path.resolve(options.stateFilePath) : undefined;
+    if (this.stateFilePath) {
+      this.loadStateSnapshot();
+    }
+  }
+
+  private reviveDates<T>(value: T): T {
+    if (Array.isArray(value)) {
+      return value.map((item) => this.reviveDates(item)) as unknown as T;
+    }
+    if (!value || typeof value !== 'object') return value;
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (
+        typeof val === 'string' &&
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(val) &&
+        (key.endsWith('At') || key === 'timestamp')
+      ) {
+        out[key] = new Date(val);
+      } else {
+        out[key] = this.reviveDates(val);
+      }
+    }
+    return out as T;
+  }
+
+  private loadStateSnapshot(): void {
+    if (!this.stateFilePath || this.stateSnapshotLoaded) return;
+    this.stateSnapshotLoaded = true;
+    try {
+      if (!fs.existsSync(this.stateFilePath)) return;
+      const parsed = JSON.parse(fs.readFileSync(this.stateFilePath, 'utf8')) as Partial<{
+        customers: Customer[];
+        profiles: CustomerProfile[];
+        subscriptions: Subscription[];
+        conversations: Conversation[];
+        messages: Message[];
+        projects: Project[];
+        tasks: Task[];
+        agents: Agent[];
+        executions: AgentExecution[];
+        documents: Document[];
+        approvals: Approval[];
+        auditLogs: AuditLog[];
+        notifications: Notification[];
+        memories: CustomerMemory[];
+      }>;
+      const revive = <T>(items: T[] | undefined): T[] => this.reviveDates(items || []);
+      for (const customer of revive(parsed.customers)) {
+        this.customers.set(customer.id, customer);
+        this.customersByPhone.set(customer.whatsappNumber, customer.id);
+      }
+      for (const profile of revive(parsed.profiles)) this.profiles.set(profile.customerId, profile);
+      for (const subscription of revive(parsed.subscriptions)) {
+        this.subscriptions.set(subscription.customerId, subscription);
+      }
+      for (const conversation of revive(parsed.conversations)) {
+        this.conversations.set(conversation.id, conversation);
+      }
+      for (const message of revive(parsed.messages)) {
+        this.messages.set(message.id, message);
+        if (message.externalMessageId) {
+          this.messagesByExternalId.set(message.externalMessageId, message.id);
+        }
+      }
+      for (const project of revive(parsed.projects)) this.projects.set(project.id, project);
+      for (const task of revive(parsed.tasks)) this.tasks.set(task.id, task);
+      for (const agent of revive(parsed.agents)) this.agents.set(agent.agentType, agent);
+      for (const execution of revive(parsed.executions)) this.executions.set(execution.id, execution);
+      for (const doc of revive(parsed.documents)) this.documents.set(doc.id, doc);
+      for (const approval of revive(parsed.approvals)) this.approvals.set(approval.id, approval);
+      this.auditLogs.push(...revive(parsed.auditLogs));
+      for (const notification of revive(parsed.notifications)) {
+        this.notifications.set(notification.id, notification);
+      }
+      for (const memory of revive(parsed.memories)) {
+        this.memories.set(`${memory.customerId}::${memory.category}::${memory.key}`, memory);
+      }
+    } catch (err) {
+      console.warn('[repository] Failed to load persisted state snapshot:', err);
+    }
+  }
+
+  public flushState(): void {
+    if (!this.stateFilePath) return;
+    try {
+      this.writeJsonAtomicSync(this.stateFilePath, {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        customers: Array.from(this.customers.values()),
+        profiles: Array.from(this.profiles.values()),
+        subscriptions: Array.from(this.subscriptions.values()),
+        conversations: Array.from(this.conversations.values()),
+        messages: Array.from(this.messages.values()),
+        projects: Array.from(this.projects.values()),
+        tasks: Array.from(this.tasks.values()),
+        agents: Array.from(this.agents.values()),
+        executions: Array.from(this.executions.values()),
+        documents: Array.from(this.documents.values()),
+        approvals: Array.from(this.approvals.values()),
+        auditLogs: this.auditLogs,
+        notifications: Array.from(this.notifications.values()),
+        memories: Array.from(this.memories.values()),
+      });
+    } catch (err) {
+      console.warn('[repository] Failed to persist state snapshot:', err);
+    }
   }
 
   public setInMemoryMode(enabled: boolean): void {
@@ -154,6 +264,7 @@ export class NexoraRepository {
         customer.displayName = params.displayName;
       }
       const profile = this.profiles.get(customer.id)!;
+      this.flushState();
       return { customer: { ...customer }, profile: { ...profile }, isNew: false };
     }
 
@@ -216,6 +327,7 @@ export class NexoraRepository {
     this.customersByPhone.set(params.whatsappNumber, customerId);
     this.profiles.set(customerId, profile);
     this.subscriptions.set(customerId, subscription);
+    this.flushState();
 
     return { customer: { ...customer }, profile: { ...profile }, isNew: true };
   }
@@ -302,6 +414,7 @@ export class NexoraRepository {
       updatedAt: new Date(),
     };
     this.profiles.set(customerId, updated);
+    this.flushState();
     return { ...updated };
   }
 
@@ -351,6 +464,7 @@ export class NexoraRepository {
       updatedAt: now,
     };
     this.conversations.set(convId, conv);
+    this.flushState();
     return { ...conv };
   }
 
@@ -373,6 +487,7 @@ export class NexoraRepository {
     conv.activeProjectId = projectId;
     conv.lastMessageAt = new Date();
     conv.updatedAt = new Date();
+    this.flushState();
     return { ...conv };
   }
 
@@ -450,6 +565,7 @@ export class NexoraRepository {
     }
     conv.lastMessageAt = now;
     conv.updatedAt = now;
+    this.flushState();
 
     if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       const projectId = process.env.FIREBASE_PROJECT_ID || 'nexora-d7346';
@@ -618,6 +734,7 @@ export class NexoraRepository {
       return { ...task };
     });
 
+    this.flushState();
     return { project: { ...project }, tasks: createdTasks };
   }
 
@@ -715,6 +832,7 @@ export class NexoraRepository {
       existing.finalResults = finalResults as Prisma.JsonValue;
     }
     existing.updatedAt = new Date();
+    this.flushState();
     return { ...existing };
   }
 
@@ -758,6 +876,7 @@ export class NexoraRepository {
       existing.completedAt = new Date();
     }
     existing.updatedAt = new Date();
+    this.flushState();
     return { ...existing };
   }
 
@@ -811,6 +930,7 @@ export class NexoraRepository {
       expiresAt,
     };
     this.approvals.set(approval.id, approval);
+    this.flushState();
     return { ...approval };
   }
 
@@ -878,6 +998,7 @@ export class NexoraRepository {
       existing.executedAt = new Date();
       existing.executionResult = params.executionResult as Prisma.JsonValue;
     }
+    this.flushState();
     return { ...existing };
   }
 
@@ -919,6 +1040,7 @@ export class NexoraRepository {
       createdAt: new Date(),
     };
     this.auditLogs.push(log);
+    this.flushState();
     return { ...log };
   }
 
@@ -999,6 +1121,7 @@ export class NexoraRepository {
       updatedAt: now,
     };
     this.documents.set(doc.id, doc);
+    this.flushState();
     return { ...doc };
   }
 
@@ -1092,6 +1215,7 @@ export class NexoraRepository {
       updatedAt: now,
     };
     this.memories.set(compositeKey, record);
+    this.flushState();
     return { ...record };
   }
 
@@ -1191,6 +1315,7 @@ export class NexoraRepository {
       createdAt: now,
     };
     this.executions.set(exec.id, exec);
+    this.flushState();
     return { ...exec };
   }
 
@@ -1245,6 +1370,7 @@ export class NexoraRepository {
       createdAt: now,
     };
     this.notifications.set(notif.id, notif);
+    this.flushState();
     return { ...notif };
   }
 
@@ -1255,9 +1381,52 @@ export class NexoraRepository {
   private readonly walletFilePath = path.resolve(process.cwd(), 'storage', 'nexora-wallets.json');
   private readonly walletBalances = new Map<string, number>();
   private readonly creditedPaystackRefs = new Set<string>();
+  private walletStoreLoaded = false;
+  private readonly walletMutationChains = new Map<string, Promise<void>>();
+
+  private writeJsonAtomicSync(filePath: string, payload: unknown): void {
+    const dir = path.dirname(filePath);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+      fs.renameSync(tmpPath, filePath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Serializes all balance mutations (even across async Firestore round-trips) so
+   * concurrent deductions/top-ups cannot overwrite each other's balance updates.
+   */
+  private async withWalletLock<T>(walletKey: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.walletMutationChains.get(walletKey) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = previous.then(() => gate);
+    this.walletMutationChains.set(walletKey, chained);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.walletMutationChains.get(walletKey) === chained) {
+        this.walletMutationChains.delete(walletKey);
+      }
+    }
+  }
 
   private loadWalletStore(): void {
-    if (this.walletBalances.size > 0) return;
+    if (this.walletStoreLoaded) return;
+    this.walletStoreLoaded = true;
     try {
       if (fs.existsSync(this.walletFilePath)) {
         const raw = JSON.parse(fs.readFileSync(this.walletFilePath, 'utf8')) as
@@ -1283,14 +1452,14 @@ export class NexoraRepository {
 
   private saveWalletStore(): void {
     try {
-      fs.mkdirSync(path.dirname(this.walletFilePath), { recursive: true });
       const payload = {
         balances: Object.fromEntries(this.walletBalances.entries()),
         refs: Array.from(this.creditedPaystackRefs.values()),
       };
-      fs.writeFileSync(this.walletFilePath, JSON.stringify(payload, null, 2), 'utf8');
-    } catch {
-      // non-fatal
+      this.writeJsonAtomicSync(this.walletFilePath, payload);
+    } catch (err) {
+      // non-fatal for local cache; authoritative Firestore sync already succeeded
+      console.warn('[wallet] Failed to persist local wallet cache:', err);
     }
   }
 
@@ -1448,6 +1617,7 @@ export class NexoraRepository {
     }
 
     const now = new Date();
+    let changed = false;
     for (const s of seeds) {
       if (!this.agents.has(s.agentType)) {
         this.agents.set(s.agentType, {
@@ -1456,8 +1626,10 @@ export class NexoraRepository {
           createdAt: now,
           updatedAt: now,
         });
+        changed = true;
       }
     }
+    if (changed) this.flushState();
   }
 
   public async listAgents(): Promise<Agent[]> {
@@ -1521,7 +1693,7 @@ export class NexoraRepository {
     walletKey: string,
     userUid?: string,
   ): Promise<
-    | { status: 'FOUND'; cents: number; source: 'users' | 'nexora_wallets' }
+    | { status: 'FOUND'; cents: number; source: 'users' | 'nexora_wallets'; updateTime?: string }
     | { status: 'NOT_FOUND' }
     | { status: 'SKIPPED' }
     | { status: 'ERROR'; error: string }
@@ -1546,14 +1718,19 @@ export class NexoraRepository {
         if (!res.ok) {
           return { status: 'ERROR', error: `HTTP ${res.status}` };
         }
-        const json = (await res.json()) as { fields?: Record<string, any> };
+        const json = (await res.json()) as { fields?: Record<string, any>; updateTime?: string };
         const raw =
           json.fields?.creditBalanceCents?.integerValue ??
           json.fields?.creditBalanceCents?.doubleValue;
         if (raw !== undefined && raw !== null) {
           const num = Number(raw);
           if (Number.isFinite(num)) {
-            return { status: 'FOUND', cents: Math.max(0, Math.round(num)), source: 'users' };
+            return {
+              status: 'FOUND',
+              cents: Math.max(0, Math.round(num)),
+              source: 'users',
+              updateTime: typeof json.updateTime === 'string' ? json.updateTime : undefined,
+            };
           }
         }
         return { status: 'NOT_FOUND' };
@@ -1572,12 +1749,17 @@ export class NexoraRepository {
       if (!res.ok) {
         return { status: 'ERROR', error: `HTTP ${res.status}` };
       }
-      const json = (await res.json()) as { fields?: Record<string, any> };
+      const json = (await res.json()) as { fields?: Record<string, any>; updateTime?: string };
       const raw = json.fields?.balanceCents?.integerValue ?? json.fields?.balanceCents?.doubleValue;
       if (raw !== undefined && raw !== null) {
         const num = Number(raw);
         if (Number.isFinite(num)) {
-          return { status: 'FOUND', cents: Math.max(0, Math.round(num)), source: 'nexora_wallets' };
+          return {
+            status: 'FOUND',
+            cents: Math.max(0, Math.round(num)),
+            source: 'nexora_wallets',
+            updateTime: typeof json.updateTime === 'string' ? json.updateTime : undefined,
+          };
         }
       }
       return { status: 'NOT_FOUND' };
@@ -1586,7 +1768,27 @@ export class NexoraRepository {
     }
   }
 
-  private async syncWalletToFirebase(walletKey: string, balanceCents: number, userUid?: string): Promise<void> {
+  private async isFirestoreConflictResponse(res: Response): Promise<boolean> {
+    if (res.status === 409 || res.status === 412) return true;
+    if (res.status !== 400) return false;
+    try {
+      const text = await res.clone().text();
+      const parsed = JSON.parse(text) as { error?: { status?: string } };
+      return (
+        parsed?.error?.status === 'ABORTED' ||
+        parsed?.error?.status === 'FAILED_PRECONDITION'
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private async syncWalletToFirebase(
+    walletKey: string,
+    balanceCents: number,
+    userUid?: string,
+    opts: { expectedUpdateTime?: string; expectedExists?: boolean } = {},
+  ): Promise<void> {
     if ((process.env.NODE_ENV === 'test' || process.env.VITEST) && !this.forceRemoteWalletInTests) {
       return;
     }
@@ -1595,66 +1797,102 @@ export class NexoraRepository {
     const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
     const cleanCents = Math.max(0, Math.round(balanceCents));
     const nowIso = new Date().toISOString();
+    const preconditionQuery = opts.expectedUpdateTime
+      ? `currentDocument.updateTime=${encodeURIComponent(opts.expectedUpdateTime)}`
+      : opts.expectedExists === false
+        ? ''
+        : 'currentDocument.exists=true';
 
-    // Persist to BOTH users/<userUid> (if rules allow) AND nexora_wallets/<walletKey> so deductions are never lost
+    // For signed-in users, users/<userUid>.creditBalanceCents is the authoritative balance.
     if (userUid && userUid !== 'guest-user') {
-      try {
-        const userUrl = `${base}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt&currentDocument.exists=true&key=${apiKey}`;
-        await fetch(userUrl, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fields: {
-              creditBalanceCents: { integerValue: String(cleanCents) },
-              updatedAt: { stringValue: nowIso },
-            },
-          }),
-          signal: AbortSignal.timeout(5000),
-        });
-      } catch {
-        // continue to nexora_wallets mirror
-      }
-    }
-
-    try {
-      const url = `${base}/nexora_wallets/${encodeURIComponent(walletKey)}?key=${apiKey}`;
-      await fetch(url, {
+      const userUrl =
+        `${base}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt` +
+        `${preconditionQuery ? `&${preconditionQuery}` : ''}&key=${apiKey}`;
+      const userRes = await fetch(userUrl, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fields: {
-            walletKey: { stringValue: walletKey },
-            balanceCents: { integerValue: String(cleanCents) },
+            creditBalanceCents: { integerValue: String(cleanCents) },
             updatedAt: { stringValue: nowIso },
           },
         }),
         signal: AbortSignal.timeout(5000),
       });
-    } catch {
-      // non-fatal
+      if (!userRes.ok) {
+        const conflict = await this.isFirestoreConflictResponse(userRes);
+        const err = new Error(
+          `Failed to persist wallet balance for ${userUid} (HTTP ${userRes.status})`,
+        ) as Error & { code?: string };
+        err.code = conflict ? 'WALLET_CONFLICT' : 'WALLET_PERSIST_FAILED';
+        throw err;
+      }
+    }
+
+    // Mirror into nexora_wallets. For guest wallets this is the authoritative write.
+    const mirrorUrl = `${base}/nexora_wallets/${encodeURIComponent(walletKey)}?key=${apiKey}`;
+    const mirrorRes = await fetch(mirrorUrl, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fields: {
+          walletKey: { stringValue: walletKey },
+          balanceCents: { integerValue: String(cleanCents) },
+          updatedAt: { stringValue: nowIso },
+        },
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const isSignedInUser = Boolean(userUid && userUid !== 'guest-user');
+    if (!mirrorRes.ok) {
+      if (isSignedInUser) {
+        // Authoritative users/<uid> write already succeeded; do not fail/retry and double-apply.
+        console.warn(
+          `[wallet] Mirror write failed for ${walletKey} (HTTP ${mirrorRes.status}); authoritative balance persisted`,
+        );
+        return;
+      }
+      const conflict = await this.isFirestoreConflictResponse(mirrorRes);
+      const err = new Error(
+        `Failed to persist wallet balance for ${walletKey} (HTTP ${mirrorRes.status})`,
+      ) as Error & { code?: string };
+      err.code = conflict ? 'WALLET_CONFLICT' : 'WALLET_PERSIST_FAILED';
+      throw err;
     }
   }
 
-  private async resolveBalanceForMutation(
+  private async readBalanceForMutation(
     customerId: string,
     walletKey: string,
     userUid: string | undefined,
     actionLabel: string,
-  ): Promise<number> {
+  ): Promise<{ cents: number; updateTime?: string; exists?: boolean }> {
     const remote = await this.fetchWalletFromFirebase(walletKey, userUid);
     if (remote.status === 'ERROR') {
       throw new Error(`Cannot ${actionLabel}: failed to verify live wallet balance (${remote.error})`);
     }
     if (remote.status === 'FOUND') {
-      return remote.cents;
+      return { cents: remote.cents, updateTime: remote.updateTime, exists: true };
     }
     if (remote.status === 'NOT_FOUND') {
       if (userUid && userUid !== 'guest-user') {
-        return 0;
+        return { cents: this.walletBalances.get(walletKey) ?? 0, exists: false };
       }
-      return this.walletBalances.get(walletKey) ?? this.customers.get(customerId)?.creditBalanceCents ?? 0;
+      return {
+        cents:
+          this.walletBalances.get(walletKey) ??
+          this.customers.get(customerId)?.creditBalanceCents ??
+          0,
+        exists: false,
+      };
     }
-    return this.walletBalances.get(walletKey) ?? this.customers.get(customerId)?.creditBalanceCents ?? 500;
+    return {
+      cents:
+        this.walletBalances.get(walletKey) ??
+        this.customers.get(customerId)?.creditBalanceCents ??
+        500,
+      exists: undefined,
+    };
   }
 
   public async getCustomerWallet(
@@ -1745,23 +1983,40 @@ export class NexoraRepository {
 
     this.loadWalletStore();
     const walletKey = this.resolveWalletKey(customerId, userUid);
-    const current = await this.resolveBalanceForMutation(
-      customerId,
-      walletKey,
-      userUid,
-      'deduct credits',
-    );
-    const next = Math.max(0, current - totalCharge);
-    this.walletBalances.set(walletKey, next);
-    this.saveWalletStore();
-    await this.syncWalletToFirebase(walletKey, next, userUid);
 
-    return {
-      chargedCents: totalCharge,
-      remainingBalanceCents: next,
-      remainingBalanceDollars: (next / 100).toFixed(2),
-      costPerSubmissionCents: unitCost,
-    };
+    return this.withWalletLock(walletKey, async () => {
+      const maxAttempts = 4;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const state = await this.readBalanceForMutation(
+          customerId,
+          walletKey,
+          userUid,
+          'deduct credits',
+        );
+        const next = Math.max(0, state.cents - totalCharge);
+        try {
+          await this.syncWalletToFirebase(walletKey, next, userUid, {
+            expectedUpdateTime: state.exists ? state.updateTime : undefined,
+            expectedExists: state.exists,
+          });
+        } catch (err: any) {
+          if (err?.code === 'WALLET_CONFLICT' && attempt < maxAttempts - 1) {
+            continue;
+          }
+          throw err;
+        }
+        // Commit local state only after the authoritative remote write succeeded.
+        this.walletBalances.set(walletKey, next);
+        this.saveWalletStore();
+        return {
+          chargedCents: totalCharge,
+          remainingBalanceCents: next,
+          remainingBalanceDollars: (next / 100).toFixed(2),
+          costPerSubmissionCents: unitCost,
+        };
+      }
+      throw new Error('Cannot deduct credits: wallet balance could not be updated after retries');
+    });
   }
 
   public async addWalletCredits(
@@ -1776,57 +2031,85 @@ export class NexoraRepository {
     balanceDollars: string;
   }> {
     this.loadWalletStore();
-    if (this.creditedPaystackRefs.has(reference)) {
-      const wallet = await this.getCustomerWallet(customerId, userUid);
-      return {
-        credited: false,
-        alreadyProcessed: true,
-        balanceCents: wallet.balanceCents,
-        balanceDollars: wallet.balanceDollars,
-      };
-    }
-
     const addAmount = Math.max(0, Math.round(amountCents));
+    const walletKey = this.resolveWalletKey(customerId, userUid);
 
     if (!this.useInMemory) {
-      this.creditedPaystackRefs.add(reference);
-      const customer = await this.db.customer.findUnique({ where: { id: customerId } });
-      const current = customer?.creditBalanceCents ?? 0;
-      const next = current + addAmount;
-      if (customer) {
-        await this.db.customer.update({
-          where: { id: customerId },
-          data: { creditBalanceCents: next },
-        });
-      }
-      this.saveWalletStore();
-      return {
-        credited: true,
-        alreadyProcessed: false,
-        balanceCents: next,
-        balanceDollars: (next / 100).toFixed(2),
-      };
+      return this.withWalletLock(walletKey, async () => {
+        if (this.creditedPaystackRefs.has(reference)) {
+          const customer = await this.db.customer.findUnique({ where: { id: customerId } });
+          const cents = customer?.creditBalanceCents ?? 0;
+          return {
+            credited: false,
+            alreadyProcessed: true,
+            balanceCents: cents,
+            balanceDollars: (cents / 100).toFixed(2),
+          };
+        }
+        const customer = await this.db.customer.findUnique({ where: { id: customerId } });
+        const current = customer?.creditBalanceCents ?? 0;
+        const next = current + addAmount;
+        if (customer) {
+          await this.db.customer.update({
+            where: { id: customerId },
+            data: { creditBalanceCents: next },
+          });
+        }
+        this.creditedPaystackRefs.add(reference);
+        this.saveWalletStore();
+        return {
+          credited: true,
+          alreadyProcessed: false,
+          balanceCents: next,
+          balanceDollars: (next / 100).toFixed(2),
+        };
+      });
     }
 
-    const walletKey = this.resolveWalletKey(customerId, userUid);
-    const current = await this.resolveBalanceForMutation(
-      customerId,
-      walletKey,
-      userUid,
-      'add credits',
-    );
-    this.creditedPaystackRefs.add(reference);
-    const next = current + addAmount;
-    this.walletBalances.set(walletKey, next);
-    this.saveWalletStore();
-    await this.syncWalletToFirebase(walletKey, next, userUid);
+    return this.withWalletLock(walletKey, async () => {
+      if (this.creditedPaystackRefs.has(reference)) {
+        const wallet = await this.getCustomerWallet(customerId, userUid);
+        return {
+          credited: false,
+          alreadyProcessed: true,
+          balanceCents: wallet.balanceCents,
+          balanceDollars: wallet.balanceDollars,
+        };
+      }
 
-    return {
-      credited: true,
-      alreadyProcessed: false,
-      balanceCents: next,
-      balanceDollars: (next / 100).toFixed(2),
-    };
+      const maxAttempts = 4;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const state = await this.readBalanceForMutation(
+          customerId,
+          walletKey,
+          userUid,
+          'add credits',
+        );
+        const next = state.cents + addAmount;
+        try {
+          await this.syncWalletToFirebase(walletKey, next, userUid, {
+            expectedUpdateTime: state.exists ? state.updateTime : undefined,
+            expectedExists: state.exists,
+          });
+        } catch (err: any) {
+          if (err?.code === 'WALLET_CONFLICT' && attempt < maxAttempts - 1) {
+            continue;
+          }
+          // Reference stays unburned so Paystack retries can safely re-apply this top-up.
+          throw err;
+        }
+        this.creditedPaystackRefs.add(reference);
+        this.walletBalances.set(walletKey, next);
+        this.saveWalletStore();
+        return {
+          credited: true,
+          alreadyProcessed: false,
+          balanceCents: next,
+          balanceDollars: (next / 100).toFixed(2),
+        };
+      }
+      throw new Error('Cannot add credits: wallet balance could not be updated after retries');
+    });
   }
 
   public async grantStarterCredits(
@@ -1836,15 +2119,37 @@ export class NexoraRepository {
   ): Promise<{ balanceCents: number; balanceDollars: string }> {
     this.loadWalletStore();
     const walletKey = this.resolveWalletKey(customerId, userUid);
-    const existing = this.walletBalances.get(walletKey) ?? 0;
-    const next = Math.max(existing, Math.round(amountCents));
-    this.walletBalances.set(walletKey, next);
-    this.saveWalletStore();
-    await this.syncWalletToFirebase(walletKey, next, userUid);
-    return {
-      balanceCents: next,
-      balanceDollars: (next / 100).toFixed(2),
-    };
+
+    return this.withWalletLock(walletKey, async () => {
+      const maxAttempts = 4;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const state = await this.readBalanceForMutation(
+          customerId,
+          walletKey,
+          userUid,
+          'grant starter credits',
+        );
+        const next = Math.max(state.cents, Math.round(amountCents));
+        try {
+          await this.syncWalletToFirebase(walletKey, next, userUid, {
+            expectedUpdateTime: state.exists ? state.updateTime : undefined,
+            expectedExists: state.exists,
+          });
+        } catch (err: any) {
+          if (err?.code === 'WALLET_CONFLICT' && attempt < maxAttempts - 1) {
+            continue;
+          }
+          throw err;
+        }
+        this.walletBalances.set(walletKey, next);
+        this.saveWalletStore();
+        return {
+          balanceCents: next,
+          balanceDollars: (next / 100).toFixed(2),
+        };
+      }
+      throw new Error('Cannot grant starter credits: wallet balance could not be updated after retries');
+    });
   }
 
   private referralStoreLoaded = false;
@@ -1885,20 +2190,11 @@ export class NexoraRepository {
     if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
     try {
       const storePath = this.getReferralStorePath();
-      fs.mkdirSync(path.dirname(storePath), { recursive: true });
-      fs.writeFileSync(
-        storePath,
-        JSON.stringify(
-          {
-            referredByUid: Object.fromEntries(this.referredByUid.entries()),
-            referralCounts: Object.fromEntries(this.referralCounts.entries()),
-            referralEarnedCents: Object.fromEntries(this.referralEarnedCents.entries()),
-          },
-          null,
-          2,
-        ),
-        'utf8',
-      );
+      this.writeJsonAtomicSync(storePath, {
+        referredByUid: Object.fromEntries(this.referredByUid.entries()),
+        referralCounts: Object.fromEntries(this.referralCounts.entries()),
+        referralEarnedCents: Object.fromEntries(this.referralEarnedCents.entries()),
+      });
     } catch {
       // non-fatal
     }
@@ -2010,14 +2306,8 @@ export class NexoraRepository {
 
   private saveDeliveredReceipts(): void {
     try {
-      const dir = path.dirname(this.getDeliveredReceiptsPath());
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       const entries = Array.from(this.deliveredReceiptsMap.entries()).slice(-2000);
-      fs.writeFileSync(
-        this.getDeliveredReceiptsPath(),
-        JSON.stringify(Object.fromEntries(entries), null, 2),
-        'utf8',
-      );
+      this.writeJsonAtomicSync(this.getDeliveredReceiptsPath(), Object.fromEntries(entries));
     } catch {
       // non-fatal
     }

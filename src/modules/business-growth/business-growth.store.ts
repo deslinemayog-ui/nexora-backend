@@ -134,6 +134,7 @@ export interface BusinessGrowthLead {
     submitTriggered: boolean;
     finalUrl?: string;
     screenshotFileName?: string;
+    screenshotUrl?: string;
     confirmationText?: string;
     blockedReason?: string;
     fieldsFilledCount?: number;

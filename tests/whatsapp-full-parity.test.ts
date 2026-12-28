@@ -634,6 +634,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     const patchRes = await app.apiServer.inject({
       method: 'PATCH',
       url: '/api/v1/whatsapp/config',
+      headers: { 'x-admin-api-key': env.ADMIN_API_KEY },
       payload: { whatsAppInDev: false },
     });
     expect(patchRes.statusCode).toBe(200);
@@ -1229,11 +1230,15 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     const app = await createNexoraApplication();
     vi.spyOn(app.whatsappService, 'sendInteractive').mockResolvedValue({
       externalMessageId: 'mock-claim-interactive',
-      sentAt: new Date(),
+      recipientJid: '27829998877@s.whatsapp.net',
+      timestamp: new Date(),
+      status: 'SENT',
     });
     vi.spyOn(app.whatsappService, 'sendText').mockResolvedValue({
       externalMessageId: 'mock-claim-text',
-      sentAt: new Date(),
+      recipientJid: '27829998877@s.whatsapp.net',
+      timestamp: new Date(),
+      status: 'SENT',
     });
 
     const phone = '27829998877';
@@ -1304,11 +1309,15 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     const app = await createNexoraApplication();
     vi.spyOn(app.whatsappService, 'sendInteractive').mockResolvedValue({
       externalMessageId: 'mock-followup-interactive',
-      sentAt: new Date(),
+      recipientJid: '27820004455@s.whatsapp.net',
+      timestamp: new Date(),
+      status: 'SENT',
     });
     vi.spyOn(app.whatsappService, 'sendText').mockResolvedValue({
       externalMessageId: 'mock-followup-text',
-      sentAt: new Date(),
+      recipientJid: '27820004455@s.whatsapp.net',
+      timestamp: new Date(),
+      status: 'SENT',
     });
 
     // 1. Post-submission message asks user to share on WhatsApp Status & to all contacts

@@ -32,9 +32,16 @@ interface CompanyPortalProps {
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL || '';
 
+const ORG_TOKEN_KEY = 'nexora_company_org_token_v1';
+
 function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const url = path.startsWith('http') ? path : `${API_BASE}${path}`;
-  return fetch(url, init);
+  const token = typeof localStorage !== 'undefined' ? localStorage.getItem(ORG_TOKEN_KEY) : null;
+  const headers = new Headers(init?.headers || undefined);
+  if (token && !headers.has('x-org-session')) {
+    headers.set('x-org-session', token);
+  }
+  return fetch(url, { ...init, headers });
 }
 
 function resolveApiUrl(url?: string): string {
@@ -387,6 +394,9 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
         return;
       }
       const orgRecord = json.data?.organisation || json.data;
+      if (json.data?.sessionToken) {
+        localStorage.setItem(ORG_TOKEN_KEY, json.data.sessionToken);
+      }
       if (orgRecord && orgRecord.emailVerified === false) {
         setPendingVerifyOrg(orgRecord);
         setVerifyCodeInput('');
@@ -613,6 +623,9 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
     });
     const json = await res.json().catch(() => null);
     if (json?.ok) {
+      if (json.data?.sessionToken) {
+        localStorage.setItem(ORG_TOKEN_KEY, json.data.sessionToken);
+      }
       showToast('Organisation email verified!');
       loadAll(org.id);
     } else {
@@ -1195,6 +1208,7 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
             type="button"
             onClick={() => {
               localStorage.removeItem(SESSION_KEY);
+              localStorage.removeItem(ORG_TOKEN_KEY);
               setOrg(null);
               onNavigate(`${prefix}/login`);
             }}

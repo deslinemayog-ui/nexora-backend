@@ -83,8 +83,8 @@ describe('Voice Note Binary Guard & Multilingual Agent Reply Preservation', () =
         careerGoals: '',
         residencyPreferences: [],
         budgetConstraints: '',
-        updatedAt: new Date().toISOString(),
-      },
+        updatedAt: new Date(),
+      } as any,
       memoryContext: '',
       conversationContext: [],
     });
@@ -186,7 +186,7 @@ describe('Voice Note Binary Guard & Multilingual Agent Reply Preservation', () =
 
     try {
       let geminiFetchCount = 0;
-      const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const mockFetch = vi.fn(async (input: string | URL | Request) => {
         const url = String(input);
         if (url.includes('generativelanguage.googleapis.com')) {
           geminiFetchCount += 1;
@@ -296,8 +296,8 @@ describe('Voice Note Binary Guard & Multilingual Agent Reply Preservation', () =
         careerGoals: '',
         residencyPreferences: [],
         budgetConstraints: '',
-        updatedAt: new Date().toISOString(),
-      },
+        updatedAt: new Date(),
+      } as any,
       memoryContext: '',
       conversationContext: [],
     });

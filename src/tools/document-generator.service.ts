@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import pdfParse from 'pdf-parse';
@@ -7,6 +8,7 @@ import { NEXORA_LOGO_BASE64, NEXORA_ICON_BASE64 } from '../assets/logo';
 import { AgentType } from '../database/types';
 import { sendMail } from './email.service';
 import { uploadToFirebaseStorage } from './firebase-storage.service';
+import { buildSignedDocumentDownloadUrl } from '../utils/signed-url';
 import {
   buildArchitectureFlowSvg,
   getEmbeddedMontserratFontCss,
@@ -204,7 +206,7 @@ export class DocumentGeneratorService {
     await fs.mkdir(this.docsDir, { recursive: true });
 
     const safeCompany = options.companyName.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase();
-    const fileName = `${safeCompany}_business_plan_${Date.now()}.pdf`;
+    const fileName = `${safeCompany}_business_plan_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.pdf`;
     const filePath = path.join(this.docsDir, fileName);
 
     const htmlContent = this.buildFullDocumentHtml(options);
@@ -227,8 +229,7 @@ export class DocumentGeneratorService {
       const embeddedFontCss = getEmbeddedMontserratFontCss();
 
       // Generate the PDF with custom headers and footers featuring Nexora AI logo
-      await page.pdf({
-        path: filePath,
+      const businessPlanPdfBuffer = await page.pdf({
         format: 'A4',
         printBackground: true,
         margin: {
@@ -259,6 +260,7 @@ export class DocumentGeneratorService {
           </div>
         `,
       });
+      await this.writePdfAtomically(filePath, businessPlanPdfBuffer);
 
       const stats = await fs.stat(filePath);
       logger.info({ filePath, size: stats.size }, 'Document PDF successfully compiled');
@@ -333,7 +335,7 @@ export class DocumentGeneratorService {
         filePath,
         fileSizeBytes: stats.size,
         estimatedPages: actualPages,
-        downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
+        downloadUrl: firebaseUrl || buildSignedDocumentDownloadUrl(fileName),
         docKind: 'BUSINESS_PLAN',
         docLabel: `${options.companyName} Business Plan`,
         emailedTo,
@@ -1085,7 +1087,7 @@ export class DocumentGeneratorService {
       .replace(/[^a-zA-Z0-9]/g, '_')
       .toLowerCase();
     const prefix = options.isAcademic ? 'academic_cv' : 'cv';
-    const fileName = `${safeName}_${prefix}_${Date.now()}.pdf`;
+    const fileName = `${safeName}_${prefix}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.pdf`;
 
     const accent = options.isAcademic ? '#6d28d9' : '#2563eb';
     const accentLightBg = options.isAcademic ? '#f5f3ff' : '#eff6ff';
@@ -1335,7 +1337,7 @@ export class DocumentGeneratorService {
     const safeName = (options.applicantName || 'scholar')
       .replace(/[^a-zA-Z0-9]/g, '_')
       .toLowerCase();
-    const fileName = `scholarship_sop_${safeName}_${Date.now()}.pdf`;
+    const fileName = `scholarship_sop_${safeName}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.pdf`;
 
     const journeySvg = buildArchitectureFlowSvg({
       companyName: options.applicantName,
@@ -1488,7 +1490,7 @@ export class DocumentGeneratorService {
       .replace(/[^a-zA-Z0-9]/g, '_')
       .toLowerCase()
       .slice(0, 20);
-    const fileName = `${safeName}_relocation_dossier_${safeDest}_${Date.now()}.pdf`;
+    const fileName = `${safeName}_relocation_dossier_${safeDest}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.pdf`;
 
     const primaryPathway = options.pathways[0]?.pathwayName || 'Skilled Employer Visa';
 
@@ -1722,7 +1724,7 @@ export class DocumentGeneratorService {
     const docTitle = rawH1 || fallback?.title || meta.defaultTitle;
     const ownerName = fallback?.candidateName || 'Candidate';
     const safeName = ownerName.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase() || 'nexora';
-    const fileName = `${meta.prefix}_${safeName}_${Date.now()}.pdf`;
+    const fileName = `${meta.prefix}_${safeName}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.pdf`;
 
     const bodyHtml = this.markdownToStyledHtml(markdownText, meta.accent);
     const contactLine = [fallback?.location, fallback?.email, fallback?.phone].filter(Boolean).join(' • ');
@@ -1819,6 +1821,21 @@ export class DocumentGeneratorService {
     return chunks.join('\n');
   }
 
+  private async writePdfAtomically(filePath: string, pdfBuffer: Buffer): Promise<void> {
+    if (!pdfBuffer || pdfBuffer.length < 5 || pdfBuffer.subarray(0, 5).toString('latin1') !== '%PDF-') {
+      throw new Error('PDF generation produced an empty or invalid PDF buffer');
+    }
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    try {
+      await fs.writeFile(tmpPath, pdfBuffer);
+      await fs.rename(tmpPath, filePath);
+    } catch (err) {
+      await fs.unlink(tmpPath).catch(() => undefined);
+      throw err;
+    }
+  }
+
   private async renderHtmlToPdf(
     htmlContent: string,
     fileName: string,
@@ -1846,8 +1863,7 @@ export class DocumentGeneratorService {
         page.setContent(htmlWithFont, { waitUntil: 'domcontentloaded', timeout: 15000 }),
       );
       await page.evaluate('document.fonts.ready').catch(() => undefined);
-      await page.pdf({
-        path: filePath,
+      const renderPdfBuffer = await page.pdf({
         format: 'A4',
         printBackground: true,
         margin: { top: '16mm', bottom: '18mm', left: '16mm', right: '16mm' },
@@ -1865,6 +1881,7 @@ export class DocumentGeneratorService {
           </div>
         `,
       });
+      await this.writePdfAtomically(filePath, renderPdfBuffer);
 
       const stats = await fs.stat(filePath);
       const pdfBuf = await fs.readFile(filePath).catch(() => null);
@@ -1888,7 +1905,7 @@ export class DocumentGeneratorService {
         filePath,
         fileSizeBytes: stats.size,
         estimatedPages: actualPages,
-        downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
+        downloadUrl: firebaseUrl || buildSignedDocumentDownloadUrl(fileName),
         createdAt: new Date().toISOString(),
       };
     } finally {
@@ -1942,7 +1959,7 @@ export class DocumentGeneratorService {
     }>;
   }): Promise<GeneratedDocumentResult> {
     const safeSlug = params.candidateName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'candidate';
-    const fileName = `transcript_${safeSlug}_${Date.now()}.pdf`;
+    const fileName = `transcript_${safeSlug}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.pdf`;
     const statusLabel = params.disqualified ? 'DISQUALIFIED' : params.passed ? 'PASSED' : 'FAILED';
     const statusColor = params.disqualified ? '#dc2626' : params.passed ? '#059669' : '#dc2626';
     const ps = params.proctorSummary;
@@ -2048,7 +2065,7 @@ export class DocumentGeneratorService {
     status: 'PENDING' | 'PAID';
   }): Promise<GeneratedDocumentResult> {
     const safeSlug = params.invoiceNumber.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
-    const fileName = `invoice_${safeSlug}_${Date.now()}.pdf`;
+    const fileName = `invoice_${safeSlug}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.pdf`;
     const html = `<!doctype html><html><head><meta charset="utf-8" />
 <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700;800&display=swap" rel="stylesheet" />
 <style>body{font-family:'Montserrat',Arial,sans-serif;color:#0f172a;margin:0;padding:0;line-height:1.5;}</style>
@@ -2104,7 +2121,7 @@ export class DocumentGeneratorService {
       .replace(/[^a-zA-Z0-9]/g, '_')
       .replace(/_+/g, '_')
       .toLowerCase();
-    const fileName = `${safeCompany}_pitch_deck_${Date.now()}.pdf`;
+    const fileName = `${safeCompany}_pitch_deck_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.pdf`;
     const filePath = path.join(this.docsDir, fileName);
 
     const slides = options.slides && options.slides.length > 0 ? options.slides : [];
@@ -2600,14 +2617,14 @@ export class DocumentGeneratorService {
         page.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 15000 }),
       );
       await page.evaluate('document.fonts.ready').catch(() => undefined);
-      await page.pdf({
-        path: filePath,
+      const pitchDeckPdfBuffer = await page.pdf({
         width: '13.333in',
         height: '7.5in',
         printBackground: true,
         margin: { top: '0', bottom: '0', left: '0', right: '0' },
         preferCSSPageSize: true,
       });
+      await this.writePdfAtomically(filePath, pitchDeckPdfBuffer);
 
       const stats = await fs.stat(filePath);
       const pdfBuf = await fs.readFile(filePath).catch(() => null);
@@ -2621,7 +2638,7 @@ export class DocumentGeneratorService {
         filePath,
         fileSizeBytes: stats.size,
         estimatedPages: totalSlides,
-        downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
+        downloadUrl: firebaseUrl || buildSignedDocumentDownloadUrl(fileName),
         docKind: 'PITCH_DECK',
         docLabel: `${options.companyName} Pitch Deck (${totalSlides} Slides)`,
         createdAt: new Date().toISOString(),
@@ -2642,7 +2659,7 @@ export class DocumentGeneratorService {
     await fs.mkdir(this.docsDir, { recursive: true });
 
     const safeCompany = options.companyName.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase() || 'company';
-    const fileName = `${safeCompany}_brochure_${Date.now()}.pdf`;
+    const fileName = `${safeCompany}_brochure_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.pdf`;
     const filePath = path.join(this.docsDir, fileName);
     const embeddedFontCss = getEmbeddedMontserratFontCss();
 
@@ -3142,12 +3159,12 @@ export class DocumentGeneratorService {
         page.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 15000 }),
       );
       await page.evaluate('document.fonts.ready').catch(() => undefined);
-      await page.pdf({
-        path: filePath,
+      const brochurePdfBuffer = await page.pdf({
         format: 'A4',
         printBackground: true,
         preferCSSPageSize: true,
       });
+      await this.writePdfAtomically(filePath, brochurePdfBuffer);
 
       const stats = await fs.stat(filePath);
       const pdfBuf = await fs.readFile(filePath).catch(() => null);
@@ -3170,7 +3187,7 @@ export class DocumentGeneratorService {
         filePath,
         fileSizeBytes: stats.size,
         estimatedPages,
-        downloadUrl: firebaseUrl || `/api/v1/documents/download/${fileName}`,
+        downloadUrl: firebaseUrl || buildSignedDocumentDownloadUrl(fileName),
         docKind: 'OTHER',
         docLabel: `${options.companyName} — 2-Page Company Brochure`,
         createdAt: new Date().toISOString(),

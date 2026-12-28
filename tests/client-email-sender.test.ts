@@ -69,7 +69,7 @@ describe('Per-Client Email Sender (Custom SMTP + Gmail/Outlook OAuth + Web & Wha
 
     try {
       const fetchCalls: Array<{ url: string; auth?: string }> = [];
-      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
         const headers = (init?.headers || {}) as Record<string, string>;
         fetchCalls.push({ url, auth: headers.Authorization });
@@ -135,11 +135,15 @@ describe('Per-Client Email Sender (Custom SMTP + Gmail/Outlook OAuth + Web & Wha
     const app = await createNexoraApplication();
     vi.spyOn(app.whatsappService, 'sendInteractive').mockResolvedValue({
       externalMessageId: 'mock-wa-interactive',
-      sentAt: new Date(),
+      recipientJid: '27820009911@s.whatsapp.net',
+      timestamp: new Date(),
+      status: 'SENT',
     });
     vi.spyOn(app.whatsappService, 'sendText').mockResolvedValue({
       externalMessageId: 'mock-wa-text',
-      sentAt: new Date(),
+      recipientJid: '27820009911@s.whatsapp.net',
+      timestamp: new Date(),
+      status: 'SENT',
     });
     const phone = '27820009911';
     const jid = toWhatsAppJid(phone);

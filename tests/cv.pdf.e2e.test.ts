@@ -57,7 +57,7 @@ describe('End-to-End CV PDF Generation', () => {
       JAMES_PHIRI_CV_MARKDOWN,
     );
 
-    expect(result.fileName).toMatch(/^james_phiri_cv_\d+\.pdf$/);
+    expect(result.fileName).toMatch(/^james_phiri_cv_\d+(?:_[a-f0-9]+)?\.pdf$/);
     expect(result.downloadUrl).toBe(`/api/v1/documents/download/${result.fileName}`);
     expect(result.fileSizeBytes).toBeGreaterThan(5000);
 

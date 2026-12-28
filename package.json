@@ -1,7 +1,7 @@
 {
   "name": "nexora-ai",
   "version": "1.0.0",
-  "description": "Nexora AI – Multi-Tenant WhatsApp AI Workforce Platform powered by Baileys and OpenClaw",
+  "description": "Nexora AI – Multi-Tenant WhatsApp AI Workforce Platform",
   "private": true,
   "type": "commonjs",
   "packageManager": "pnpm@9.15.0",

@@ -25,10 +25,15 @@ import { OrchestratorService } from '../core/orchestrator/orchestrator.service';
 import { NexoraRepository } from '../database/repository';
 import { DocumentService } from '../documents/document.service';
 import {
+  isAdminRequestAuthorized,
+  isAuthBypassEnvironment,
   requireAdminAuth,
   requireAdminOrFirebaseAdminAuth,
+  requireAuthenticated,
   requireTenantOrAdminAuth,
+  verifyFirebaseIdToken,
 } from '../middleware/auth.middleware';
+import { verifyOrgSessionToken } from '../utils/org-session';
 import { globalErrorHandler } from '../middleware/error.middleware';
 import { OpenClawService } from '../openclaw/openclaw.service';
 import { ProjectService } from '../projects/project.service';
@@ -62,6 +67,36 @@ import { registerPitchRoomRoutes } from './pitch-room.routes';
 import { registerVapiRoutes } from './vapi.routes';
 import { registerClientEmailRoutes } from './client-email.routes';
 import { logger } from '../utils/logger';
+import { runExclusiveScheduledJob } from '../utils/scheduler-lock';
+import {
+  buildSignedScreenshotUrl,
+  verifySignedAssetToken,
+} from '../utils/signed-url';
+
+
+function attachSignedScreenshotUrls<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => attachSignedScreenshotUrls(item)) as unknown as T;
+  }
+  if (!value || typeof value !== 'object') return value;
+  const obj = value as Record<string, any>;
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = attachSignedScreenshotUrls(v);
+  }
+  if (
+    out.formProof &&
+    typeof out.formProof === 'object' &&
+    out.formProof.screenshotFileName &&
+    !out.formProof.screenshotUrl
+  ) {
+    out.formProof = {
+      ...out.formProof,
+      screenshotUrl: buildSignedScreenshotUrl(String(out.formProof.screenshotFileName)),
+    };
+  }
+  return out as T;
+}
 
 export interface ApiServerDependencies {
   repository: NexoraRepository;
@@ -132,15 +167,181 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
 
   app.setErrorHandler(globalErrorHandler);
 
+  // Preserve the exact raw request bytes for HMAC webhook verification before JSON parsing.
+  app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (request, body, done) => {
+    const raw = Buffer.isBuffer(body) ? body.toString('utf8') : String(body ?? '');
+    (request as any).rawBody = raw;
+    if (!raw.trim()) {
+      return done(null, {});
+    }
+    try {
+      done(null, JSON.parse(raw));
+    } catch (err) {
+      done(err as Error, undefined);
+    }
+  });
+
   await app.register(helmet, {
     contentSecurityPolicy: false,
     crossOriginResourcePolicy: { policy: 'cross-origin' },
     xFrameOptions: false,
   });
-  await app.register(cors, { origin: true });
+  const corsAllowlist = env.CORS_ORIGINS.split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  const publicWebOrigin = (() => {
+    try {
+      return new URL(process.env.PUBLIC_WEB_URL || '').origin;
+    } catch {
+      return '';
+    }
+  })();
+  if (publicWebOrigin) corsAllowlist.push(publicWebOrigin);
+  await app.register(cors, {
+    origin: (origin, cb) => {
+      if (!origin) return cb(null, true);
+      const normalized = origin.replace(/\/+$/, '');
+      if (corsAllowlist.length > 0) return cb(null, corsAllowlist.includes(normalized));
+      // Development and test environments remain permissive; production requires an explicit allowlist.
+      return cb(null, env.NODE_ENV !== 'production');
+    },
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'x-admin-api-key',
+      'x-org-session',
+      'x-tenant-customer-id',
+      'x-vapi-secret',
+      'x-hub-signature-256',
+      'x-paystack-signature',
+    ],
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  });
   await app.register(rateLimit, {
     max: env.API_RATE_LIMIT_MAX,
     timeWindow: env.API_RATE_LIMIT_WINDOW_MS,
+  });
+
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('x-request-id', request.id);
+  });
+  app.addHook('onResponse', async (request, reply) => {
+    logger.info(
+      {
+        requestId: request.id,
+        method: request.method,
+        path: (request.url || '').split('?')[0],
+        statusCode: reply.statusCode,
+        durationMs: reply.elapsedTime,
+      },
+      'HTTP request completed',
+    );
+  });
+
+  // Global API authentication guard (production/development; tests retain deterministic bypass).
+  // Public marketing/portal endpoints and HMAC/signed webhooks are explicitly allowlisted.
+  app.addHook('onRequest', async (request, reply) => {
+    if (isAuthBypassEnvironment()) return;
+    if (request.method.toUpperCase() === 'OPTIONS') return;
+    const pathOnly = (request.url || '').split('?')[0];
+    if (!pathOnly.startsWith('/api/')) return;
+
+    if (isAdminRequestAuthorized(request)) return;
+
+    const method = request.method.toUpperCase();
+    const isPublic =
+      pathOnly === '/api/v1/health' ||
+      pathOnly.startsWith('/api/v1/public/') ||
+      (method === 'GET' &&
+        (pathOnly === '/api/v1/pricing' ||
+          pathOnly === '/api/v1/agents' ||
+          pathOnly === '/api/v1/payments/paystack/packages' ||
+          pathOnly === '/api/v1/hire-agent/config' ||
+          pathOnly === '/api/v1/hire-agent/faces' ||
+          pathOnly === '/api/v1/hire-agent/voices' ||
+          pathOnly === '/api/v1/email/preview' ||
+          pathOnly === '/api/v1/vapi/health' ||
+          pathOnly === '/api/vapi/health' ||
+          pathOnly.startsWith('/api/v1/hire-agent/media/') ||
+          pathOnly.startsWith('/api/v1/sales-room/') ||
+          /^\/api\/v1\/pitch-rooms\/donations\/verify\/[^/]+$/.test(pathOnly) ||
+          (/^\/api\/v1\/pitch-rooms\/[^/]+$/.test(pathOnly) &&
+            pathOnly !== '/api/v1/pitch-rooms/mine'))) ||
+      (method === 'POST' &&
+        (pathOnly === '/api/v1/whatsapp/webhook' ||
+          pathOnly === '/api/v1/payments/paystack/webhook' ||
+          pathOnly === '/api/v1/vapi/tools' ||
+          pathOnly === '/api/vapi/tools' ||
+          pathOnly === '/api/v1/vapi/users/phone' ||
+          pathOnly === '/api/vapi/users/phone' ||
+          pathOnly === '/api/v1/vapi/webhook' ||
+          pathOnly === '/api/vapi/webhook' ||
+          pathOnly === '/api/v1/hire-agent/webhooks/tavus' ||
+          pathOnly === '/api/v1/organisations/register' ||
+          pathOnly === '/api/v1/organisations/login' ||
+          /^\/api\/v1\/vacancies\/[^/]+\/apply$/.test(pathOnly) ||
+          /^\/api\/v1\/pitch-rooms\/[^/]+\/(telemetry|ask|nda|tavus\/start|tavus\/end|donate)$/.test(pathOnly) ||
+          pathOnly.startsWith('/api/v1/sales-room/'))) ||
+      (method === 'GET' &&
+        (pathOnly === '/api/v1/whatsapp/webhook' ||
+          /^\/api\/v1\/organisations\/[^/]+\/(verify|resend-verification)$/.test(pathOnly) ||
+          /^\/api\/v1\/email-sender\/oauth\/(google|microsoft)\/(start|callback)$/.test(pathOnly) ||
+          /^\/api\/v1\/(documents\/download|screenshots)\/[^/]+$/.test(pathOnly))) ||
+      (method === 'POST' &&
+        (/^\/api\/v1\/organisations\/[^/]+\/(verify|resend-verification)$/.test(pathOnly) ||
+          /^\/api\/v1\/(documents\/download|screenshots)\/[^/]+$/.test(pathOnly)));
+
+    if (isPublic) return;
+
+    // Organisation portal session token (signed) scoped to the organisation id in the URL.
+    const orgMatch = pathOnly.match(/^\/api\/v1\/organisations\/([^/]+)/);
+    if (orgMatch && !['register', 'login'].includes(orgMatch[1])) {
+      const orgId = decodeURIComponent(orgMatch[1]);
+      const session = verifyOrgSessionToken(
+        String(request.headers['x-org-session'] || ''),
+      );
+      if (session && session.orgId === orgId) return;
+    }
+
+    const authHeader = request.headers.authorization;
+    const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearer || bearer.split('.').length !== 3) {
+      return reply.status(401).send({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required' },
+      });
+    }
+    const account = await verifyFirebaseIdToken(bearer);
+    if (!account) {
+      return reply.status(401).send({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Invalid or expired Firebase ID token' },
+      });
+    }
+    (request as any).firebaseAccount = account;
+  });
+
+  // For ordinary signed-in users, any supplied userUid must be their own uid.
+  app.addHook('preHandler', async (request, reply) => {
+    if (isAuthBypassEnvironment()) return;
+    if (request.method.toUpperCase() === 'OPTIONS') return;
+    const account = (request as any).firebaseAccount as { uid?: string } | undefined;
+    if (!account?.uid) return;
+    const pathOnly = (request.url || '').split('?')[0];
+    if (pathOnly.startsWith('/api/v1/organisations/') || pathOnly.startsWith('/api/v1/public/')) {
+      return;
+    }
+    const supplied: string[] = [];
+    const query = request.query as Record<string, unknown> | undefined;
+    if (query && typeof query.userUid === 'string' && query.userUid) supplied.push(query.userUid);
+    const body = request.body as Record<string, unknown> | undefined;
+    if (body && typeof body.userUid === 'string' && body.userUid) supplied.push(body.userUid);
+    if (supplied.some((uid) => uid !== 'guest-user' && uid !== account.uid)) {
+      return reply.status(403).send({
+        ok: false,
+        error: { code: 'FORBIDDEN', message: 'userUid does not match the authenticated user' },
+      });
+    }
   });
 
   await app.register(swagger, {
@@ -355,7 +556,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   );
 
   // 2a-config. Firebase-backed WhatsApp Development vs LIVE switch (`nexora_system_config/whatsapp`)
-  app.get('/api/v1/whatsapp/config', async () => {
+  app.get('/api/v1/whatsapp/config', { preHandler: [requireAdminOrFirebaseAdminAuth] }, async () => {
     const cfg = await getWhatsAppRuntimeConfig(true);
     return {
       ok: true,
@@ -366,7 +567,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     };
   });
 
-  app.patch('/api/v1/whatsapp/config', async (request) => {
+  app.patch('/api/v1/whatsapp/config', { preHandler: [requireAdminOrFirebaseAdminAuth] }, async (request) => {
     const body = z
       .object({
         whatsAppInDev: z.boolean().optional(),
@@ -404,7 +605,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
 
   app.post('/api/v1/whatsapp/webhook', async (request, reply) => {
     const sig = request.headers['x-hub-signature-256'] as string | undefined;
-    const rawBody = JSON.stringify(request.body ?? {});
+    const rawBody = (request as any).rawBody ?? JSON.stringify(request.body ?? {});
     if (!deps.whatsappService.verifyMetaWebhookSignature(rawBody, sig)) {
       return reply.status(401).send({ ok: false, error: 'Invalid Meta webhook signature' });
     }
@@ -423,7 +624,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   });
 
   // 2b. WhatsApp Account Linking & Web <-> WhatsApp Sync Endpoints
-  app.get('/api/v1/whatsapp/link/status', async (request) => {
+  app.get('/api/v1/whatsapp/link/status', { preHandler: [requireAuthenticated] }, async (request) => {
     const q = z.object({ userUid: z.string().min(1) }).parse(request.query ?? {});
     const link = whatsappAuthService.findLinkByUserUid(q.userUid);
     const waStatus = deps.whatsappService.getStatus();
@@ -445,7 +646,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     };
   });
 
-  app.post('/api/v1/whatsapp/link/create-code', async (request) => {
+  app.post('/api/v1/whatsapp/link/create-code', { preHandler: [requireAuthenticated] }, async (request) => {
     const body = z
       .object({
         userUid: z.string().min(1),
@@ -470,7 +671,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     };
   });
 
-  app.post('/api/v1/whatsapp/link/complete', async (request, reply) => {
+  app.post('/api/v1/whatsapp/link/complete', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const body = z
       .object({
         token: z.string().min(6),
@@ -520,7 +721,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     };
   });
 
-  app.delete('/api/v1/whatsapp/link', async (request) => {
+  app.delete('/api/v1/whatsapp/link', { preHandler: [requireAuthenticated] }, async (request) => {
     const q = z.object({ userUid: z.string().min(1) }).parse(request.query ?? {});
     const unlinked = whatsappAuthService.unlinkPhoneForUser(q.userUid);
     return { ok: true, data: { unlinked } };
@@ -1341,7 +1542,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       }
     >();
 
-    app.get('/api/v1/webchat/job/:jobId', async (request, reply) => {
+    app.get('/api/v1/webchat/job/:jobId', { preHandler: [requireAuthenticated] }, async (request, reply) => {
       const { jobId } = request.params as { jobId: string };
       const job = bulkSubmissionJobs.get(jobId);
       if (!job) {
@@ -1350,7 +1551,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       return { ok: true, data: job };
     });
 
-    app.post('/api/v1/webchat/job/:jobId/verify', async (request, reply) => {
+    app.post('/api/v1/webchat/job/:jobId/verify', { preHandler: [requireAuthenticated] }, async (request, reply) => {
       const body = z
         .object({
           verificationId: z.string().min(1),
@@ -1380,7 +1581,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       return { ok: true };
     });
 
-    app.post('/api/v1/webchat/job/:jobId/review', async (request, reply) => {
+    app.post('/api/v1/webchat/job/:jobId/review', { preHandler: [requireAuthenticated] }, async (request, reply) => {
       const body = z
         .object({
           reviewId: z.string().min(1),
@@ -1404,7 +1605,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     app.post('/api/v1/webchat/send', handleWebChatMessage);
 
     // Always-On Morning Autopilot ($0.10/job, 10 unique jobs/day) & Free 4-Day Auto Follow-Ups
-    app.get('/api/v1/autopilot', async (request, reply) => {
+    app.get('/api/v1/autopilot', { preHandler: [requireAuthenticated] }, async (request, reply) => {
       const q = request.query as { userUid?: string };
       if (!q.userUid) {
         return reply.status(400).send({ ok: false, error: 'userUid is required' });
@@ -1413,7 +1614,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       return { ok: true, data: config };
     });
 
-    app.get('/api/v1/autopilot/submissions', async (request, reply) => {
+    app.get('/api/v1/autopilot/submissions', { preHandler: [requireAuthenticated] }, async (request, reply) => {
       const q = request.query as { userUid?: string };
       if (!q.userUid) {
         return reply.status(400).send({ ok: false, error: 'userUid is required' });
@@ -1433,7 +1634,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       return { ok: true, data: items };
     });
 
-    app.post('/api/v1/autopilot', async (request) => {
+    app.post('/api/v1/autopilot', { preHandler: [requireAuthenticated] }, async (request) => {
       const body = z
         .object({
           userUid: z.string().min(1),
@@ -1457,7 +1658,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       return { ok: true, data: config };
     });
 
-    app.post('/api/v1/autopilot/run-now', async (request) => {
+    app.post('/api/v1/autopilot/run-now', { preHandler: [requireAuthenticated] }, async (request) => {
       const body = z
         .object({
           userUid: z.string().min(1),
@@ -1468,17 +1669,17 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       return { ok: true, data: result };
     });
 
-    app.post('/api/v1/autopilot/followups/run', async () => {
+    app.post('/api/v1/autopilot/followups/run', { preHandler: [requireAdminOrFirebaseAdminAuth] }, async () => {
       const result = await autopilotService.runFreeFollowUpSweep();
       return { ok: true, data: result };
     });
 
-    app.post('/api/v1/autopilot/followups/whatsapp/run', async () => {
+    app.post('/api/v1/autopilot/followups/whatsapp/run', { preHandler: [requireAdminOrFirebaseAdminAuth] }, async () => {
       const result = await autopilotService.runWhatsAppFollowUpSweep();
       return { ok: true, data: result };
     });
 
-  app.get('/api/v1/webchat/state', async (request) => {
+  app.get('/api/v1/webchat/state', { preHandler: [requireAuthenticated] }, async (request) => {
     const query = z
       .object({
         phoneNumber: z.string().default('+447700900777'),
@@ -1543,7 +1744,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     useLocalCli: z.boolean().optional().default(true),
   });
 
-  app.post('/api/v1/openclaw/direct', async (request, reply) => {
+  app.post('/api/v1/openclaw/direct', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const body = DirectOpenClawPromptSchema.parse(request.body);
     const { evaluateRestrictedRequest } = await import('../core/permissions/security-guard');
     const guard = evaluateRestrictedRequest(body.prompt);
@@ -1595,6 +1796,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   app.get('/api/v1/screenshots/:fileName', async (request, reply) => {
     const params = z.object({ fileName: z.string() }).parse(request.params);
     const safeName = path.basename(params.fileName);
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    if (!isTestEnv) {
+      const token = (request.query as { token?: string } | undefined)?.token;
+      if (!verifySignedAssetToken('screenshots', safeName, token)) {
+        return reply.status(401).send({ ok: false, error: 'A valid signed URL is required' });
+      }
+    }
     const primaryPath = path.resolve(
       process.cwd(),
       'node_modules',
@@ -1630,7 +1838,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     recipientEmail: z.string().optional(),
   });
 
-  app.post('/api/v1/documents/generate-plan', async (request) => {
+  app.post('/api/v1/documents/generate-plan', { preHandler: [requireAuthenticated] }, async (request) => {
     const body = GeneratePlanSchema.parse(request.body ?? {});
     const bpOpts = await generateStructuredBusinessPlanWithAI(
       {
@@ -1679,7 +1887,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     };
   });
 
-  app.get('/api/v1/wallet', async (request) => {
+  app.get('/api/v1/wallet', { preHandler: [requireAuthenticated] }, async (request) => {
     const q = z
       .object({
         phone: z.string().default('27000000000'),
@@ -1716,16 +1924,26 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     };
   });
 
-  app.post('/api/v1/payments/paystack/initialize', async (request, reply) => {
+  app.post('/api/v1/payments/paystack/initialize', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const body = z
       .object({
         phone: z.string().default('27000000000'),
         email: z.string().email(),
         packageId: z.string().min(1),
         callbackUrl: z.string().url().optional(),
+        userUid: z.string().optional(),
       })
       .parse(request.body);
 
+    const account = (request as any).firebaseAccount as { uid?: string } | undefined;
+    const requestedUid = body.userUid?.trim() || undefined;
+    if (account?.uid && requestedUid && requestedUid !== account.uid) {
+      return reply.status(403).send({
+        ok: false,
+        error: { code: 'FORBIDDEN', message: 'userUid does not match authenticated user' },
+      });
+    }
+    const userUid = account?.uid || requestedUid;
     const digits = body.phone.replace(/\D/g, '') || '27000000000';
     const resolved = await deps.repository.findOrCreateCustomerByWhatsApp({
       whatsappNumber: `+${digits}`,
@@ -1738,6 +1956,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         email: body.email,
         packageId: body.packageId,
         callbackUrl: body.callbackUrl,
+        userUid,
       });
       return { ok: true, data: init };
     } catch (err) {
@@ -1751,7 +1970,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     }
   });
 
-  app.get('/api/v1/payments/paystack/verify/:reference', async (request, reply) => {
+  app.get('/api/v1/payments/paystack/verify/:reference', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ reference: z.string().min(1) }).parse(request.params);
     const query = z.object({ phone: z.string().optional(), userUid: z.string().optional() }).parse(request.query);
 
@@ -1775,11 +1994,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         return { ok: true, data: { ...verified, walletUpdated: false } };
       }
 
+      const account = (request as any).firebaseAccount as { uid?: string } | undefined;
+      const targetUserUid = account?.uid || verified.userUid || query.userUid || undefined;
       const creditResult = await deps.repository.addWalletCredits(
         customerId,
         verified.creditCents,
         verified.reference,
-        query.userUid,
+        targetUserUid,
       );
 
       return {
@@ -1805,7 +2026,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
 
   app.post('/api/v1/payments/paystack/webhook', async (request, reply) => {
     const sig = request.headers['x-paystack-signature'] as string | undefined;
-    const rawBody = JSON.stringify(request.body ?? {});
+    const rawBody = (request as any).rawBody ?? JSON.stringify(request.body ?? {});
     if (!paystackService.verifyWebhookSignature(rawBody, sig)) {
       return reply.status(401).send({ ok: false, error: 'Invalid Paystack signature' });
     }
@@ -1814,7 +2035,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       event?: string;
       data?: {
         reference?: string;
-        metadata?: { customerId?: string; creditCents?: number };
+        metadata?: { customerId?: string; creditCents?: number; userUid?: string };
       };
     };
 
@@ -1828,6 +2049,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         event.data.metadata.customerId,
         Number(event.data.metadata.creditCents),
         event.data.reference,
+        event.data.metadata.userUid,
       );
       // Proactively push payment confirmation to user's WhatsApp if connected
       try {
@@ -1847,7 +2069,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return { ok: true };
   });
 
-  app.get('/api/v1/jobs/search', async (request) => {
+  app.get('/api/v1/jobs/search', { preHandler: [requireAuthenticated] }, async (request) => {
     const q = z
       .object({
         q: z.string().optional(),
@@ -1868,7 +2090,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return { ok: true, data };
   });
 
-  app.get('/api/v1/visa/pathways', async (request) => {
+  app.get('/api/v1/visa/pathways', { preHandler: [requireAuthenticated] }, async (request) => {
     const q = z
       .object({
         destination: z.string().default('Germany'),
@@ -1894,12 +2116,12 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return { ok: true, data: { ...relocation, b2bStatus: b2b } };
   });
 
-  app.get('/api/v1/submissions/replies', async () => {
+  app.get('/api/v1/submissions/replies', { preHandler: [requireAuthenticated] }, async () => {
     const data = await imapMonitorService.fetchRepliesAndInterviews();
     return { ok: true, data };
   });
 
-  app.post('/api/v1/submissions/replies', async (request) => {
+  app.post('/api/v1/submissions/replies', { preHandler: [requireAuthenticated] }, async (request) => {
     const body = z
       .object({
         submissions: z
@@ -2007,10 +2229,17 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         // non-fatal
       }
     };
-    setInterval(() => void runBounceSweep(), 10 * 60 * 1000).unref();
+    const bounceSweepTimer = setInterval(
+      () => void runExclusiveScheduledJob('bounce-sweep', 9 * 60 * 1000, runBounceSweep),
+      10 * 60 * 1000,
+    );
+    bounceSweepTimer.unref();
+    app.addHook('onClose', async () => {
+      clearInterval(bounceSweepTimer);
+    });
   }
 
-  app.post('/api/v1/submissions/reply', async (request) => {
+  app.post('/api/v1/submissions/reply', { preHandler: [requireAuthenticated] }, async (request) => {
     const body = z
       .object({
         receiptId: z.string().min(1),
@@ -2037,7 +2266,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return { ok: true, data: sent };
   });
 
-  app.post('/api/v1/jobs/match-from-cv', async (request, reply) => {
+  app.post('/api/v1/jobs/match-from-cv', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const body = z
       .object({
         cvFilePath: z.string().optional(),
@@ -2109,7 +2338,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     };
   });
 
-  app.post('/api/v1/documents/extract', async (request) => {
+  app.post('/api/v1/documents/extract', { preHandler: [requireAuthenticated] }, async (request) => {
     const body = z
       .object({
         files: z
@@ -2144,7 +2373,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return { ok: true, data: results };
   });
 
-  app.post('/api/v1/submissions/inbound-webhook', async (request) => {
+  app.post('/api/v1/submissions/inbound-webhook', { preHandler: [requireAdminAuth] }, async (request) => {
     const body = z
       .object({
         from: z.string().min(1),
@@ -2176,6 +2405,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   app.get('/api/v1/documents/download/:fileName', async (request, reply) => {
     const params = z.object({ fileName: z.string() }).parse(request.params);
     const safeName = path.basename(params.fileName);
+    const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+    if (!isTestEnv) {
+      const token = (request.query as { token?: string } | undefined)?.token;
+      if (!verifySignedAssetToken('documents', safeName, token)) {
+        return reply.status(401).send({ ok: false, error: 'A valid signed URL is required' });
+      }
+    }
     const primaryPath = path.resolve(
       process.cwd(),
       'node_modules',
@@ -2230,7 +2466,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   registerPlatformRoutes(app, { openclawService: deps.openclawService });
   registerHireAgentRoutes(app);
 
-  app.post('/api/v1/tasks/delete', async (request) => {
+  app.post('/api/v1/tasks/delete', { preHandler: [requireAuthenticated] }, async (request) => {
     const body = z
       .object({
         conversationId: z.string().optional(),
@@ -2316,13 +2552,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   // AI Sales & Marketing Agent ("Grow My Business" B2B Outreach & Auto-Reply)
   // ============================================================================
 
-  app.get('/api/v1/grow-business/campaigns', async (request) => {
+  app.get('/api/v1/grow-business/campaigns', { preHandler: [requireAuthenticated] }, async (request) => {
     const q = z.object({ userUid: z.string().optional() }).parse(request.query ?? {});
     const campaigns = await businessGrowthService.listCampaigns(q.userUid);
     return { ok: true, data: campaigns };
   });
 
-  app.post('/api/v1/grow-business/campaigns', async (request) => {
+  app.post('/api/v1/grow-business/campaigns', { preHandler: [requireAuthenticated] }, async (request) => {
     const body = z
       .object({
         userUid: z.string().min(1).default('guest-user'),
@@ -2360,7 +2596,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return { ok: true, data: campaign };
   });
 
-  app.patch('/api/v1/grow-business/campaigns/:id', async (request, reply) => {
+  app.patch('/api/v1/grow-business/campaigns/:id', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const body = z
       .object({
@@ -2416,13 +2652,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     }
   });
 
-  app.delete('/api/v1/grow-business/campaigns/:id', async (request) => {
+  app.delete('/api/v1/grow-business/campaigns/:id', { preHandler: [requireAuthenticated] }, async (request) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const deleted = await businessGrowthStore.deleteCampaign(params.id);
     return { ok: true, deleted };
   });
 
-  app.post('/api/v1/grow-business/campaigns/:id/rebuild-kit', async (request, reply) => {
+  app.post('/api/v1/grow-business/campaigns/:id/rebuild-kit', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     try {
       const updated = await businessGrowthService.rebuildOutreachKit(params.id);
@@ -2432,13 +2668,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     }
   });
 
-  app.get('/api/v1/grow-business/campaigns/:id/leads', async (request) => {
+  app.get('/api/v1/grow-business/campaigns/:id/leads', { preHandler: [requireAuthenticated] }, async (request) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const leads = await businessGrowthService.listLeads(params.id);
-    return { ok: true, data: leads };
+    return { ok: true, data: attachSignedScreenshotUrls(leads) };
   });
 
-  app.post('/api/v1/grow-business/campaigns/:id/leads/manual', async (request, reply) => {
+  app.post('/api/v1/grow-business/campaigns/:id/leads/manual', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const body = z
       .object({
@@ -2480,7 +2716,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     }
   >();
 
-  app.post('/api/v1/grow-business/campaigns/:id/discover', async (request, reply) => {
+  app.post('/api/v1/grow-business/campaigns/:id/discover', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const body = z
       .object({
@@ -2531,7 +2767,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     }
   });
 
-  app.get('/api/v1/grow-business/campaigns/:id/discover/:jobId', async (request, reply) => {
+  app.get('/api/v1/grow-business/campaigns/:id/discover/:jobId', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ id: z.string().min(1), jobId: z.string().min(1) }).parse(request.params);
     const job = discoverJobs.get(params.jobId);
     if (!job || job.campaignId !== params.id) {
@@ -2546,7 +2782,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     };
   });
 
-  app.post('/api/v1/grow-business/campaigns/:id/leads/approve', async (request, reply) => {
+  app.post('/api/v1/grow-business/campaigns/:id/leads/approve', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     const body = z
       .object({
@@ -2564,23 +2800,23 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       .parse(request.body ?? {});
     try {
       const result = await businessGrowthService.approveAndSendLeads(params.id, body);
-      return { ok: true, data: result };
+      return { ok: true, data: attachSignedScreenshotUrls(result) };
     } catch {
       return reply.status(404).send({ ok: false, error: 'Campaign not found' });
     }
   });
 
-  app.post('/api/v1/grow-business/campaigns/:id/leads/:leadId/skip', async (request, reply) => {
+  app.post('/api/v1/grow-business/campaigns/:id/leads/:leadId/skip', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ id: z.string().min(1), leadId: z.string().min(1) }).parse(request.params);
     try {
       const lead = await businessGrowthService.skipLead(params.id, params.leadId);
-      return { ok: true, data: lead };
+      return { ok: true, data: attachSignedScreenshotUrls(lead) };
     } catch {
       return reply.status(404).send({ ok: false, error: 'Lead not found' });
     }
   });
 
-  app.post('/api/v1/grow-business/campaigns/:id/poll-inbox', async (request, reply) => {
+  app.post('/api/v1/grow-business/campaigns/:id/poll-inbox', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     try {
       const result = await businessGrowthService.pollInboxAndAutoReply(params.id);
@@ -2590,7 +2826,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     }
   });
 
-  app.post('/api/v1/grow-business/campaigns/:id/social-posts', async (request, reply) => {
+  app.post('/api/v1/grow-business/campaigns/:id/social-posts', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     try {
       const posts = await businessGrowthService.generateSelfPromoSocialPosts(params.id);
@@ -2600,7 +2836,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     }
   });
 
-  app.get('/api/v1/referrals/summary', async (request, reply) => {
+  app.get('/api/v1/referrals/summary', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const query = z.object({ userUid: z.string().min(1) }).parse(request.query);
     if (!query.userUid || query.userUid === 'guest-user') {
       return reply.status(400).send({ ok: false, error: 'Valid signed-in userUid required' });
@@ -2608,7 +2844,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     return { ok: true, data: deps.repository.getReferralSummary(query.userUid) };
   });
 
-  app.post('/api/v1/referrals/claim', async (request, reply) => {
+  app.post('/api/v1/referrals/claim', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const body = z
       .object({
         userUid: z.string().min(1),
@@ -2624,7 +2860,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
 
   app.post(
     '/api/v1/grow-business/campaigns/:id/leads/:leadId/approve-reply',
-    async (request, reply) => {
+    { preHandler: [requireAuthenticated] }, async (request, reply) => {
       const params = z.object({ id: z.string().min(1), leadId: z.string().min(1) }).parse(request.params);
       const body = z
         .object({
@@ -2638,14 +2874,14 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           params.leadId,
           body,
         );
-        return { ok: true, data: lead };
+        return { ok: true, data: attachSignedScreenshotUrls(lead) };
       } catch {
         return reply.status(404).send({ ok: false, error: 'Lead or campaign not found' });
       }
     },
   );
 
-  app.post('/api/v1/grow-business/campaigns/:id/whatsapp-report', async (request, reply) => {
+  app.post('/api/v1/grow-business/campaigns/:id/whatsapp-report', { preHandler: [requireAuthenticated] }, async (request, reply) => {
     const params = z.object({ id: z.string().min(1) }).parse(request.params);
     try {
       const result = await businessGrowthService.sendDailyWhatsAppReport(params.id);

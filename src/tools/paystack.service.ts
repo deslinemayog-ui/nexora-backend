@@ -88,6 +88,7 @@ export class PaystackService {
     email: string;
     packageId: string;
     callbackUrl?: string;
+    userUid?: string;
   }): Promise<{
     authorizationUrl: string;
     accessCode: string;
@@ -120,6 +121,7 @@ export class PaystackService {
         customerId: params.customerId,
         packageId: pkg.id,
         creditCents: pkg.creditCents,
+        ...(params.userUid ? { userUid: params.userUid } : {}),
       },
     });
 
@@ -274,6 +276,7 @@ export class PaystackService {
     status: string;
     reference: string;
     customerId?: string;
+    userUid?: string;
     creditCents: number;
   }> {
     if (!this.secretKey) {
@@ -296,7 +299,7 @@ export class PaystackService {
       data?: {
         status: string;
         reference: string;
-        metadata?: { customerId?: string; creditCents?: number; packageId?: string };
+        metadata?: { customerId?: string; creditCents?: number; packageId?: string; userUid?: string };
       };
     };
 
@@ -314,6 +317,7 @@ export class PaystackService {
       status: json.data.status,
       reference: json.data.reference,
       customerId: meta?.customerId,
+      userUid: meta?.userUid,
       creditCents,
     };
   }
@@ -327,7 +331,10 @@ export class PaystackService {
       .createHmac('sha512', this.secretKey)
       .update(rawBody)
       .digest('hex');
-    return hash === signatureHeader;
+    const expectedBuf = Buffer.from(hash, 'utf8');
+    const providedBuf = Buffer.from(signatureHeader, 'utf8');
+    if (expectedBuf.length !== providedBuf.length) return false;
+    return crypto.timingSafeEqual(expectedBuf, providedBuf);
   }
 }
 
