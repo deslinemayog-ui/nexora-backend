@@ -800,9 +800,17 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         const doNotDraft = msgLower.includes('[do_not_draft_new_document]');
         const hasSubstantialBackground = (context.userMessage || '').trim().length >= 160;
 
+        // Check if a CV already exists for this user — if so, never auto-generate a new one
+        const existingCvForJob = platformStore
+          .getState()
+          .supportingDocuments.find(
+            (d) => d.userUid === context.customerId && d.docType === 'CV',
+          );
+
         if (
           !wantsInterviewFirst &&
           !doNotDraft &&
+          !existingCvForJob?.storedFileName &&
           (isExplicitEditOrRegen ||
             msgLower.includes('[redesign_with_ai]') ||
             (wantsCvDraft && hasSubstantialBackground))

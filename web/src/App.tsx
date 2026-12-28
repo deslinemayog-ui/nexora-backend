@@ -2752,17 +2752,18 @@ export const App: React.FC = () => {
     let prompt = '';
     if (activePrereqTask === 'employment') {
       const hasCv = Boolean(prereqDocs.cv?.fileName || uploadedCvFile?.name);
-      const needsCvDraft = prereqDocs.cv?.draftRequested || (!prereqDocs.cv?.fileName && !uploadedCvFile);
+      const needsCvDraft = !hasCv && (prereqDocs.cv?.draftRequested || true);
       const cvName = prereqDocs.cv?.fileName || uploadedCvFile?.name;
       const empMarkers: string[] = [];
-      if (interviewInChat) empMarkers.push('[INTERVIEW_FIRST]');
-      if (needsCvDraft && !interviewInChat) empMarkers.push('[DRAFT_CV]');
+      // Only add INTERVIEW_FIRST when there's genuinely no CV — never draft a new CV when one exists
+      if (interviewInChat && !hasCv) empMarkers.push('[INTERVIEW_FIRST]');
+      if (needsCvDraft && !interviewInChat && !hasCv) empMarkers.push('[DRAFT_CV]');
       prompt = [
         empMarkers.join(' '),
         `${dossier.fullName} wants help applying for a job (${candidateRole || 'Target Role'} in ${candidateLocation || 'Remote / International'}).`,
         `Contact: Email ${dossier.email}, Phone ${dossier.phone}.`,
-        cvName && !prereqDocs.cv?.draftRequested
-          ? `- **CV / Resume:** 📎 \`${cvName}\` (Uploaded)`
+        hasCv
+          ? `- **CV / Resume:** 📎 \`${cvName}\` (Uploaded — do not draft a new one)`
           : formatDocStatus('CV / Resume', 'cv'),
         candidatePortfolio ? `- **Portfolio / LinkedIn:** ${candidatePortfolio}` : '',
         prereqFields.draftingNotes ? `Candidate Background & Info:\n${prereqFields.draftingNotes}` : '',
