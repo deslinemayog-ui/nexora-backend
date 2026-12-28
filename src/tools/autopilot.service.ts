@@ -605,7 +605,7 @@ class AutopilotService {
 
   /**
    * Automated WhatsApp Follow-Up Sweep:
-   * - Nudges users who haven't claimed their $5.00 free starter credits yet with a 1-tap Claim button.
+   * - Nudges unlinked users to sign in or create a Nexora account to get their $5.00 starter credits.
    * - Nudges users with credits who went idle (>30 min) on an incomplete task.
    * - Respects Meta's 24-hour customer service window and deduplicates per phone in Firestore (`nexora_whatsapp_followups`).
    */
@@ -699,14 +699,14 @@ class AutopilotService {
       try {
         if (needsFreeCredits) {
           const msgText =
-            "Hey! I see you couldn't finish with your application. If it's because of credits, please claim your *$5.00 FREE starter credits* (20 free job applications) using the button below and continue right away!";
+            "Hey! If you stopped because of credits, sign in or create your Nexora account to get *$5.00 FREE starter credits* (up to 20 job applications). New accounts receive the credits automatically, and WhatsApp will sync to the same account.";
           await this.whatsappService.sendInteractive(jid, {
             kind: 'buttons',
             header: '🎁 Finish Your Application',
             body: msgText,
             footer: 'Takes 10 seconds · No card required',
             buttons: [
-              { id: 'NAV_CLAIM_FREE', title: '🎁 Claim Free $5.00' },
+              { id: 'NAV_CLAIM_FREE', title: 'Sign In & Sync' },
               { id: 'NAV_MENU', title: 'Main Menu' },
             ],
           });

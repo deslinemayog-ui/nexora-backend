@@ -120,8 +120,20 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     expect(menuRes.responseText).toContain('2️⃣ Find Investors');
     expect(menuRes.responseText).toContain('3️⃣ Grow My Business');
     expect(menuRes.responseText).toContain('4️⃣ AI Meeting Agent');
-    expect(menuRes.responseText).toContain('8️⃣ My Email Sender');
+    expect(menuRes.responseText).toContain('Sign In & Sync');
     expect(menuRes.responseText).toContain('🔟 Call Me Now (Voice)');
+
+    const starterCreditsRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wa-parity-starter-credits-1',
+      senderJid: jid,
+      senderPhoneNumber: phone,
+      pushName: 'Lameck',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'claim',
+    });
+    expect(starterCreditsRes.responseText).toContain('Sign In & Claim $5');
+    expect(starterCreditsRes.responseText).toContain('New accounts receive the credits automatically');
 
     const invMenuRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
       externalMessageId: 'wamid.menu.inv.1',
@@ -1226,7 +1238,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     whatsappAccountSyncService.clearTestAccountData();
   });
 
-  it('lets new WhatsApp users claim $5.00 free starter credits in 1 step and prevents double-claiming', async () => {
+  it('shows unlinked users Sign In & Sync and explains that new accounts receive $5 starter credits', async () => {
     const app = await createNexoraApplication();
     vi.spyOn(app.whatsappService, 'sendInteractive').mockResolvedValue({
       externalMessageId: 'mock-claim-interactive',
@@ -1252,7 +1264,7 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       `wa_${phone}`,
     );
 
-    // 1. New user opens menu -> sees $5.00 FREE prompt
+    // 1. New user opens menu -> sees the direct sign-in/sync action and starter-credit explanation.
     const menuRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
       externalMessageId: 'wamid.claim.menu.1',
       senderJid: jid,
@@ -1262,46 +1274,23 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
       messageType: 'TEXT',
       textContent: 'hi',
     });
-    expect(menuRes.responseText).toContain('Claim $5.00 FREE Credits');
+    expect(menuRes.responseText).toContain('Sign In & Sync');
+    expect(menuRes.responseText).toContain('New accounts receive $5.00 automatically');
 
-    // 2. User taps Claim Free $5.00 from Job Agent submission picker
-    const claimStart = await app.orchestratorService.handleIncomingWhatsAppMessage({
+    // 2. The old claim action now opens the same secure sign-in + sync flow.
+    const signInStart = await app.orchestratorService.handleIncomingWhatsAppMessage({
       externalMessageId: 'wamid.claim.start.1',
       senderJid: jid,
       senderPhoneNumber: `+${phone}`,
       pushName: 'Thabo',
       timestamp: new Date(),
       messageType: 'TEXT',
-      textContent: 'Claim Free $5.00',
+      textContent: 'Sign In & Sync',
       interactiveId: 'NAV_CLAIM_FREE:JOB_AGENT',
     });
-    expect(claimStart.responseText).toContain('Claim $5.00 Free Credits');
-
-    // 3. User replies with Name + Email -> unlocks $5.00 and jumps straight into Submission Count Picker (20 affordable!)
-    const claimFinish = await app.orchestratorService.handleIncomingWhatsAppMessage({
-      externalMessageId: 'wamid.claim.finish.1',
-      senderJid: jid,
-      senderPhoneNumber: `+${phone}`,
-      pushName: 'Thabo',
-      timestamp: new Date(),
-      messageType: 'TEXT',
-      textContent: 'Thabo Mokoena, thabo.new@gmail.com',
-    });
-    expect(claimFinish.responseText).toContain('Enter Submission Count');
-    expect(claimFinish.responseText).toContain('$5.00');
-    expect(claimFinish.responseText).toContain('20 submission(s)');
-
-    // 4. Attempting to claim again on the same phone does NOT grant extra credits
-    const secondClaim = await app.orchestratorService.handleIncomingWhatsAppMessage({
-      externalMessageId: 'wamid.claim.dup.1',
-      senderJid: jid,
-      senderPhoneNumber: `+${phone}`,
-      pushName: 'Thabo',
-      timestamp: new Date(),
-      messageType: 'TEXT',
-      textContent: 'claim',
-    });
-    expect(secondClaim.responseText).toContain('Wallet Ready');
+    expect(signInStart.responseText).toContain('Sign In & Claim $5');
+    expect(signInStart.responseText).toContain('$5.00 free starter credits');
+    expect(signInStart.responseText).toContain('New accounts receive the credits automatically');
   });
 
   it('includes WhatsApp Status sharing instructions in post-submission message and sends 1-time follow-ups to unclaimed credit threads', async () => {
@@ -1349,10 +1338,10 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
 
     const threadData = await whatsappInboxService.getThreadMessages(unclaimedPhone);
     const followUpMsg = threadData.messages.find((m) =>
-      m.text.includes("couldn't finish with your application"),
+      m.text.includes('sign in or create your Nexora account'),
     );
     expect(followUpMsg).toBeDefined();
-    expect(followUpMsg?.text).toContain('$5.00');
+    expect(followUpMsg?.text).toContain('$5.00 FREE starter credits');
 
     // 3. Running sweep again must deduplicate and send 0 follow-ups for the same thread
     const secondSweep = await autopilotService.runWhatsAppFollowUpSweep();

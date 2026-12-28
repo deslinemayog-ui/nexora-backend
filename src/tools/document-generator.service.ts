@@ -1863,8 +1863,8 @@ export class DocumentGeneratorService {
         page.setContent(htmlWithFont, { waitUntil: 'domcontentloaded', timeout: 15000 }),
       );
       await page.evaluate('document.fonts.ready').catch(() => undefined);
-      const renderPdfBuffer = await page.pdf({
-        format: 'A4',
+      const pdfOptions = {
+        format: 'A4' as const,
         printBackground: true,
         margin: { top: '16mm', bottom: '18mm', left: '16mm', right: '16mm' },
         displayHeaderFooter: true,
@@ -1880,22 +1880,36 @@ export class DocumentGeneratorService {
             }
           </div>
         `,
-      });
+      };
+      let renderPdfBuffer: Buffer | null = null;
+      let parsedPdf: { numpages?: number } | null = null;
+      let lastPdfError: unknown;
+      // Validate Chromium's output before publishing it. A transient partial PDF
+      // would otherwise be saved and later fail with a bad XRef entry on download.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const candidate = await page.pdf(pdfOptions);
+        try {
+          // pdf-parse/pdf.js may transfer or mutate its input buffer; parse a
+          // copy so the original Chromium bytes remain intact for the atomic write.
+          const parsed = await pdfParse(Buffer.from(candidate));
+          if (typeof parsed?.numpages !== 'number' || parsed.numpages < 1) {
+            throw new Error('Generated PDF has no readable pages');
+          }
+          renderPdfBuffer = candidate;
+          parsedPdf = parsed;
+          break;
+        } catch (err) {
+          lastPdfError = err;
+        }
+      }
+      if (!renderPdfBuffer || !parsedPdf) {
+        throw new Error(`Chromium generated an unreadable PDF: ${String(lastPdfError)}`);
+      }
       await this.writePdfAtomically(filePath, renderPdfBuffer);
 
       const stats = await fs.stat(filePath);
-      const pdfBuf = await fs.readFile(filePath).catch(() => null);
-      let actualPages = 1;
-      if (pdfBuf) {
-        try {
-          const parsedPdf = await pdfParse(pdfBuf);
-          if (typeof parsedPdf?.numpages === 'number' && parsedPdf.numpages >= 1) {
-            actualPages = parsedPdf.numpages;
-          }
-        } catch {
-          actualPages = 1;
-        }
-      }
+      const pdfBuf = await fs.readFile(filePath);
+      const actualPages = parsedPdf.numpages || 1;
       const firebaseUrl = pdfBuf
         ? await uploadToFirebaseStorage(`documents/${fileName}`, pdfBuf, 'application/pdf')
         : null;

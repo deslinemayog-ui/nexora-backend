@@ -135,20 +135,13 @@ interface ActiveEmailSmtpSession {
   updatedAtMs: number;
 }
 
-interface ActiveClaimCreditsSession {
-  kind: 'CLAIM_FREE_CREDITS';
-  pendingAgentType?: AgentType;
-  updatedAtMs: number;
-}
-
 type ActiveWhatsAppSession =
   | ActiveInvestorChallengeSession
   | ActiveMeetingWizardSession
   | ActiveRedesignBriefSession
   | ActiveSubmissionCountSession
   | ActiveGrowWizardSession
-  | ActiveEmailSmtpSession
-  | ActiveClaimCreditsSession;
+  | ActiveEmailSmtpSession;
 
 const SESSION_TTL_MS = 45 * 60 * 1000;
 const WORKSPACE_CONTEXT_TTL_MS = 90 * 60 * 1000;
@@ -376,15 +369,9 @@ export class WhatsAppConciergeService {
 
     const hourlyRate = pricing?.tavusHourlyRateUsd ?? 15;
     const webBase = getPublicWebBaseUrl();
-    const accountSummary = identity.isWebLinked
-      ? `🟢${identity.email || identity.displayName || identity.userUid}`
-      : identity.email
-        ? `🟢 ${identity.email}`
-        : `🟢 Tap Account & Sync to link Web`;
-
     const accountDisplay = identity.isWebLinked
       ? identity.email || identity.displayName || identity.userUid
-      : identity.email || 'Tap Account & Sync';
+      : 'Not signed in · Sign In & Sync below';
 
     const introLine = nativeGreeting
       ? `👋 ${nativeGreeting} *Welcome to Nexora AI!*\nYour autonomous AI workforce for CVs, jobs, investors, B2B outreach & live AI meetings.`
@@ -410,12 +397,12 @@ export class WhatsAppConciergeService {
       sep,
     ].join('\n');
 
-    const unclaimedFreeCredits = !identity.isWebLinked && wallet.balanceCents < 25;
+    const unclaimedFreeCredits = !identity.isWebLinked && wallet.balanceCents < 500;
     const body = waCardSections([
       introLine,
       infoBox,
       unclaimedFreeCredits
-        ? `🎁 *New? Claim $5.00 FREE Credits (20 Job Apps)*\nReply *CLAIM* or tap *Open Nexora Menu* → *Claim Free $5.00*\n\n✅ *How to start:*\n✅ Send your CV (PDF or photo)\n✅ Send a voice note with your goal\n✅ Tap *Open Nexora Menu* below`
+        ? `🎁 *Get $5.00 FREE starter credits*\nTap *Sign In & Sync* below and sign in or create your Nexora account. New accounts receive $5.00 automatically, then your wallet and workspace sync to WhatsApp.\n\n✅ *How to start:*\n✅ Sign in or create your account\n✅ Send your CV (PDF or photo)\n✅ Send a voice note with your goal`
         : `✅ *How to start:*\n✅ Send your CV (PDF or photo)\n✅ Send a voice note with your goal\n✅ Tap *Open Nexora Menu* below`,
     ]);
 
@@ -489,12 +476,14 @@ export class WhatsAppConciergeService {
               title: shortLabel(`7️⃣ Wallet ($${wallet.balanceDollars})`, 24),
               description: 'Check credit balance or top up via Paystack',
             },
-            ...(unclaimedFreeCredits
+            ...(!identity.isWebLinked
               ? [
                   {
-                    id: 'NAV_CLAIM_FREE',
-                    title: '🎁 Claim Free $5.00',
-                    description: 'Unlock 20 free job apps in 10 seconds',
+                    id: 'NAV_LOGIN',
+                    title: '🔐 Sign In & Sync',
+                    description: unclaimedFreeCredits
+                      ? 'Sign in/create account to get $5 free & sync workspace'
+                      : 'Link your Web account, wallet, CVs & saved tasks',
                   },
                 ]
               : [
@@ -1010,9 +999,9 @@ export class WhatsAppConciergeService {
       return this.buildEmailSenderView(identity, customerId);
     }
 
-    // 5.7. 1-Step Free $5.00 Starter Credit Claim ("claim", "free credits", "free $5", "register")
+    // 5.7. Starter-credit requests use the same sign-in + sync flow as account linking.
     if (!hasMedia && /^(?:claim(?:\s+(?:free\s+)?(?:credits?|\$?5(?:\.00)?))?|free\s+(?:credits?|\$?5(?:\.00)?)|register)$/i.test(text)) {
-      return this.startClaimStarterCreditsFlow(identity, customerId, undefined, repository);
+      return this.startClaimStarterCreditsFlow(identity, customerId, repository);
     }
 
     // 6. Active Interactive Sessions (Submission Count / Redesign Brief / Investor Challenge / Meeting Wizard)
@@ -1053,15 +1042,6 @@ export class WhatsAppConciergeService {
     }
     if (activeSession?.kind === 'EMAIL_SMTP_SETUP' && !hasMedia) {
       return this.handleWhatsAppSmtpInput(identity, customerId, text);
-    }
-    if (activeSession?.kind === 'CLAIM_FREE_CREDITS' && !hasMedia) {
-      return this.handleClaimStarterCreditsInput(
-        activeSession,
-        identity,
-        customerId,
-        text,
-        repository,
-      );
     }
     if (activeSession?.kind === 'REDESIGN_BRIEF') {
       return this.executeAiRedesign(activeSession, identity, text);
@@ -1222,10 +1202,7 @@ export class WhatsAppConciergeService {
     if (actionId === 'NAV_CALL_ME_NOW') return this.triggerOutboundVapiCallForUser(identity);
     if (actionId === 'NAV_EMAIL_SENDER') return this.buildEmailSenderView(identity, customerId);
     if (actionId === 'NAV_CLAIM_FREE' || actionId.startsWith('NAV_CLAIM_FREE:')) {
-      const pendingAg = actionId.includes(':')
-        ? mapStringToAgentType(actionId.split(':')[1])
-        : undefined;
-      return this.startClaimStarterCreditsFlow(identity, customerId, pendingAg, repository);
+      return this.startClaimStarterCreditsFlow(identity, customerId, repository);
     }
     if (actionId === 'NAV_EMAIL_SMTP') return this.startWhatsAppSmtpWizard(identity);
     if (actionId === 'NAV_EMAIL_TEST') return this.sendWhatsAppEmailSenderTest(identity, customerId);
@@ -1627,7 +1604,7 @@ export class WhatsAppConciergeService {
               )
             : !identity.isWebLinked
               ? waCallout(
-                  `🎁 *You have $5.00 FREE starter credits waiting!* Tap *Claim Free $5.00* below (takes 10 seconds) to unlock ${Math.floor(500 / safeUnit)} free submissions right now.`,
+                  `🎁 *Get $5.00 FREE starter credits.* Tap *Sign In & Claim $5* and create your Nexora account. New accounts receive the credits automatically; WhatsApp then syncs to that account.`,
                 )
               : waCallout(
                   `Your balance ($${wallet.balanceDollars}) is below the $${unitUsd} minimum for 1 submission. Please top up first.`,
@@ -1637,7 +1614,7 @@ export class WhatsAppConciergeService {
         buttons:
           maxAffordable === 0 && !identity.isWebLinked
             ? [
-                { id: `NAV_CLAIM_FREE:${agentType}`, title: '🎁 Claim Free $5.00' },
+                { id: `NAV_CLAIM_FREE:${agentType}`, title: 'Sign In & Sync' },
                 { id: 'NAV_TOPUP', title: 'Top Up Credits' },
                 { id: 'NAV_MENU', title: 'Main Menu' },
               ]
@@ -1692,7 +1669,7 @@ export class WhatsAppConciergeService {
                 )
               : !identity.isWebLinked
                 ? waCallout(
-                    `🎁 *Claim your $5.00 FREE starter credits first!* Tap *Claim Free $5.00* below (takes 10 seconds) to unlock ${Math.floor(500 / safeUnit)} free submissions.`,
+                    `🎁 *Get $5.00 FREE starter credits.* Sign in or create your Nexora account first; new accounts receive the credits automatically.`,
                   )
                 : waCallout(
                     `❌ *Your current balance ($${wallet.balanceDollars}) cannot cover 1 submission ($${(safeUnit / 100).toFixed(2)}).* Tap Top Up Credits to continue.`,
@@ -1701,7 +1678,7 @@ export class WhatsAppConciergeService {
           buttons:
             maxAffordable === 0 && !identity.isWebLinked
               ? [
-                  { id: `NAV_CLAIM_FREE:${agentType}`, title: '🎁 Claim Free $5.00' },
+                  { id: `NAV_CLAIM_FREE:${agentType}`, title: 'Sign In & Sync' },
                   { id: 'NAV_TOPUP', title: 'Top Up Credits' },
                   { id: 'NAV_MENU', title: 'Main Menu' },
                 ]
@@ -2115,7 +2092,10 @@ export class WhatsAppConciergeService {
   // Account Login & Web Sync (Clean Bordered Card + Native CTA URL)
   // ============================================================================
 
-  private buildLoginFlow(identity: ResolvedWhatsAppIdentity): ConciergeHandlingResult {
+  private buildLoginFlow(
+    identity: ResolvedWhatsAppIdentity,
+    forStarterCredits = false,
+  ): ConciergeHandlingResult {
     const magic = whatsappAuthService.createMagicLoginLink(identity.phoneDigits);
 
     const cta: WhatsAppInteractiveMessage = {
@@ -2128,7 +2108,9 @@ export class WhatsAppConciergeService {
               ['Account', identity.email || identity.userUid],
             ])
           : waCallout(
-              'Sign in once to bring your existing CVs, documents, past tasks, messages, Pitch Rooms & wallet directly into WhatsApp.',
+              forStarterCredits
+                ? 'Sign in or create your Nexora account to get the *$5.00 free starter credits*. New accounts receive the credits automatically. WhatsApp will then sync with that same account.'
+                : 'Sign in once to bring your existing CVs, documents, past tasks, messages, Pitch Rooms & wallet directly into WhatsApp.',
             ),
         !identity.isWebLinked
           ? waBorderedRows([
@@ -2137,8 +2119,12 @@ export class WhatsAppConciergeService {
             ])
           : `_Tap below to open your Web Workspace or switch accounts._`,
       ]),
-      footer: 'Magic link expires in 10 minutes',
-      displayText: identity.isWebLinked ? 'Open Web App' : 'Sign In & Sync',
+      footer: forStarterCredits ? 'New accounts get $5 · Link expires in 10 minutes' : 'Magic link expires in 10 minutes',
+      displayText: identity.isWebLinked
+        ? 'Open Web App'
+        : forStarterCredits
+          ? 'Sign In & Claim $5'
+          : 'Sign In & Sync',
       url: magic.url,
     };
 
@@ -3050,7 +3036,7 @@ export class WhatsAppConciergeService {
         buttons:
           wallet.balanceCents === 0 && !identity.isWebLinked
             ? [
-                { id: 'NAV_CLAIM_FREE', title: '🎁 Claim Free $5.00' },
+                { id: 'NAV_CLAIM_FREE', title: 'Sign In & Sync' },
                 { id: 'NAV_TOPUP', title: 'Top Up Credits' },
                 { id: 'NAV_MENU', title: 'Main Menu' },
               ]
@@ -4385,122 +4371,21 @@ export class WhatsAppConciergeService {
   private async startClaimStarterCreditsFlow(
     identity: ResolvedWhatsAppIdentity,
     customerId: string,
-    pendingAgentType: AgentType | undefined,
     repository: NexoraRepository,
   ): Promise<ConciergeHandlingResult> {
+    if (!identity.isWebLinked) return this.buildLoginFlow(identity, true);
+
     const wallet = await repository.getCustomerWallet(customerId, identity.userUid);
-    if (identity.isWebLinked || wallet.balanceCents >= 500) {
-      return interactiveResult(
-        {
-          kind: 'buttons',
-          header: 'Wallet Ready',
-          body: waCardSections([
-            waBorderedRows([
-              ['Account', identity.email || identity.displayName || 'Linked'],
-              ['Balance', `\`$${wallet.balanceDollars}\``],
-            ]),
-            'Your account is already active! Tap *AI Job Agent* or *Main Menu* to apply right now.',
-          ]),
-          buttons: [
-            { id: 'NAV_AGENT_JOB', title: '1️⃣ AI Job Agent' },
-            { id: 'NAV_MENU', title: 'Main Menu' },
-          ],
-        },
-        pendingAgentType || AgentType.JOB_AGENT,
-      );
-    }
-
-    this.activeSessions.set(identity.phoneDigits, {
-      kind: 'CLAIM_FREE_CREDITS',
-      pendingAgentType,
-      updatedAtMs: Date.now(),
-    });
-
     return interactiveResult(
       {
         kind: 'buttons',
-        header: '🎁 Claim $5.00 Free Credits',
-        body: waCardSections([
-          'Unlock *$5.00 FREE* (up to *20 job applications*) in 10 seconds — no browser needed!',
-          'Just reply with your *Name and Email* (or just your *Email*):\n\n*Example:*\n`John Doe, john@gmail.com`',
-        ]),
-        footer: 'Creates your unified Web & WhatsApp wallet',
-        buttons: [{ id: 'NAV_MENU', title: 'Cancel' }],
-      },
-      pendingAgentType || AgentType.JOB_AGENT,
-    );
-  }
-
-  private async handleClaimStarterCreditsInput(
-    session: ActiveClaimCreditsSession,
-    identity: ResolvedWhatsAppIdentity,
-    customerId: string,
-    text: string,
-    repository: NexoraRepository,
-  ): Promise<ConciergeHandlingResult> {
-    const emailMatch = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-    if (!emailMatch) {
-      return interactiveResult({
-        kind: 'buttons',
-        header: 'Enter Your Email',
-        body: waCardSections([
-          'Please reply with a valid *Email* (and optional Name) to unlock your *$5.00 Free Credits*:\n\n*Example:* `John Doe, john@gmail.com`',
-        ]),
-        buttons: [{ id: 'NAV_MENU', title: 'Cancel' }],
-      });
-    }
-
-    const email = emailMatch[0].trim();
-    const rawName = text
-      .replace(email, '')
-      .replace(/^(?:my\s+name\s+is|i\s+am|name\s*:|email\s*:)/gi, '')
-      .replace(/[,|:/-]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const fullName = rawName.length >= 2 ? rawName : identity.displayName || undefined;
-
-    const claimRes = await whatsappAuthService.claimStarterCreditsViaWhatsApp({
-      phoneOrJid: identity.phoneDigits,
-      email,
-      fullName,
-      customerId,
-      repository,
-    });
-
-    if (!claimRes.ok) {
-      if (claimRes.reason === 'EXISTING_EMAIL_REQUIRES_OTP') {
-        this.activeSessions.delete(identity.phoneDigits);
-      }
-      return interactiveResult({
-        kind: 'buttons',
-        header:
-          claimRes.reason === 'EXISTING_EMAIL_REQUIRES_OTP'
-            ? 'Verify Existing Account'
-            : 'Starter Credits',
-        body: waCardSections([claimRes.message]),
-        buttons: [
-          { id: 'NAV_TOPUP', title: 'Top Up Credits' },
-          { id: 'NAV_MENU', title: 'Main Menu' },
-        ],
-      });
-    }
-
-    this.activeSessions.delete(identity.phoneDigits);
-    const pendingAg = session.pendingAgentType;
-    if (pendingAg) {
-      return this.buildSubmissionCountPicker(claimRes.identity, customerId, pendingAg, repository);
-    }
-
-    return interactiveResult(
-      {
-        kind: 'buttons',
-        header: '✅ $5.00 Credits Unlocked!',
+        header: 'Wallet Ready',
         body: waCardSections([
           waBorderedRows([
-            ['Account', claimRes.identity.email || email],
-            ['Balance', `🟢 \`$${claimRes.balanceDollars}\` (20 job apps)`],
+            ['Account', identity.email || identity.displayName || 'Linked'],
+            ['Balance', `\`$${wallet.balanceDollars}\``],
           ]),
-          'Your free credits are ready! Tap *AI Job Agent* below to match your CV and start applying right now.',
+          'Your WhatsApp is synced to your Nexora account. Starter credits are added automatically to new accounts. Tap *AI Job Agent* or *Main Menu* to continue.',
         ]),
         buttons: [
           { id: 'NAV_AGENT_JOB', title: '1️⃣ AI Job Agent' },
@@ -4510,6 +4395,7 @@ export class WhatsAppConciergeService {
       AgentType.JOB_AGENT,
     );
   }
+
 }
 
 export const whatsappConciergeService = new WhatsAppConciergeService();
