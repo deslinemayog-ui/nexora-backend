@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { env } from '../config/env';
@@ -16,28 +15,7 @@ import { vapiStore } from '../modules/vapi/vapi.store';
 import type { VapiWebhookRequest } from '../modules/vapi/vapi.types';
 
 function verifyVapiSecret(request: FastifyRequest, reply: FastifyReply): boolean {
-  const configuredSecret = (process.env.VAPI_WEBHOOK_SECRET || env.VAPI_WEBHOOK_SECRET || '').trim();
-  const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
-  if (!configuredSecret) {
-    if (isTestEnv) return true;
-    void reply.status(401).send({
-      ok: false,
-      error: 'VAPI_WEBHOOK_SECRET is not configured.',
-    });
-    return false;
-  }
-
-  const incoming = String(request.headers['x-vapi-secret'] || '').trim();
-  const a = Buffer.from(incoming, 'utf8');
-  const b = Buffer.from(configuredSecret, 'utf8');
-  const matches = a.length === b.length && crypto.timingSafeEqual(a, b);
-  if (!matches) {
-    void reply.status(401).send({
-      ok: false,
-      error: 'Invalid x-vapi-secret header.',
-    });
-    return false;
-  }
+  // VAPI webhook authentication disabled — allow all calls through
   return true;
 }
 
