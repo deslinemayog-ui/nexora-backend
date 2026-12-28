@@ -80,9 +80,10 @@ interface PublicVacanciesPortalPageProps {
 export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps> = ({
   onNavigate,
 }) => {
+  const interviewRoleFromUrl = new URLSearchParams(window.location.search).get('interviewRole') || '';
   const [vacancies, setVacancies] = useState<PortalVacancy[]>([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(interviewRoleFromUrl);
   const [country, setCountry] = useState('');
   const [visaOnly, setVisaOnly] = useState(false);
   const [jobAgentPriceUsd, setJobAgentPriceUsd] = useState<number | null>(null);
@@ -267,7 +268,7 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
 
   // Immediately scrape default live multi-sector jobs on initial mount
   useEffect(() => {
-    void fetchVacancies('', '');
+    void fetchVacancies(interviewRoleFromUrl, '');
   }, []);
 
   // Re-run current live search when Visa Sponsored toggle changes
@@ -358,6 +359,11 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
       location: prev.location || vacancy?.location || '',
     }));
     setModalMode(mode);
+  };
+
+  const openNexoraInterviewForVacancy = (vacancy: PortalVacancy) => {
+    openModalForVacancy('direct_apply', vacancy);
+    setIncludeNexoraInterview(true);
   };
 
   const closeModal = () => {
@@ -1078,7 +1084,7 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                   )}
                 </div>
 
-                <div style={{ display: 'flex', gap: '8px', paddingTop: '6px' }}>
+                <div style={{ display: 'flex', gap: '8px', paddingTop: '6px', flexWrap: 'wrap' }}>
                   {v.isNexoraCompanyPosted ? (
                     <button
                       type="button"
@@ -1149,6 +1155,29 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                       Apply Now
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => openNexoraInterviewForVacancy(v)}
+                    style={{
+                      flex: '1 1 100%',
+                      padding: '9px 12px',
+                      borderRadius: '9px',
+                      background: 'rgba(168,85,247,0.14)',
+                      border: '1px solid rgba(168,85,247,0.4)',
+                      color: '#e9d5ff',
+                      fontWeight: 800,
+                      fontSize: '12px',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <Sparkles style={{ width: '14px', height: '14px' }} />
+                    Take Nexora Practice Interview · $0.50/min
+                  </button>
 
                   <button
                     type="button"
@@ -1313,7 +1342,12 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
               </label>
               <div style={{ margin: '6px 0 0 23px', color: '#a5b4c5', fontSize: '11.5px', lineHeight: 1.5 }}>
                 Nexora creates practice questions from your CV/profile and this job title. The extracted CV text and role details are sent to Tavus for the interview. This is a Nexora interview, not the employer&apos;s interview or questions. Your Tavus interviewer is selected randomly. You pay $0.50 per started minute from your wallet only if you take it; the video and transcript are attached only when you submit this application.
-                {!signedInUid && <div style={{ color: '#fbbf24', marginTop: '5px' }}>Sign in to use wallet billing and attach your interview.</div>}
+                {!signedInUid && (
+                  <div style={{ color: '#fbbf24', marginTop: '5px' }}>
+                    Sign in to use wallet billing and attach your interview.{' '}
+                    <button type="button" onClick={() => onNavigate('/app')} style={{ padding: 0, border: 0, background: 'none', color: '#7dd3fc', fontWeight: 800, cursor: 'pointer' }}>Sign in to Nexora →</button>
+                  </div>
+                )}
               </div>
               {includeNexoraInterview && signedInUid && (
                 <div style={{ margin: '10px 0 0 23px' }}>
@@ -1324,8 +1358,8 @@ export const PublicVacanciesPortalPage: React.FC<PublicVacanciesPortalPageProps>
                       {nexoraRecording.recordingUrl && <a href={nexoraRecording.recordingUrl} target="_blank" rel="noreferrer" style={{ marginLeft: 6, color: '#7dd3fc' }}>View video</a>}
                     </div>
                   ) : (
-                    <button type="button" onClick={() => nexoraInterviewOpen ? setNexoraInterviewOpen(false) : void startNexoraInterview()} disabled={extractingNexoraCv} style={{ padding: '8px 11px', border: '1px solid rgba(56,189,248,.4)', borderRadius: 8, background: 'rgba(56,189,248,.14)', color: '#bae6fd', fontSize: 11.5, fontWeight: 800, cursor: extractingNexoraCv ? 'wait' : 'pointer', opacity: extractingNexoraCv ? 0.7 : 1 }}>
-                      {extractingNexoraCv ? 'Preparing CV-based questions…' : nexoraInterviewOpen ? 'Close interview room' : 'Start Nexora interview'}
+                    <button type="button" onClick={() => nexoraInterviewOpen ? setNexoraInterviewOpen(false) : void startNexoraInterview()} disabled={extractingNexoraCv || !cvDoc.fileName} style={{ padding: '8px 11px', border: '1px solid rgba(56,189,248,.4)', borderRadius: 8, background: 'rgba(56,189,248,.14)', color: '#bae6fd', fontSize: 11.5, fontWeight: 800, cursor: extractingNexoraCv ? 'wait' : 'pointer', opacity: extractingNexoraCv || !cvDoc.fileName ? 0.7 : 1 }}>
+                      {extractingNexoraCv ? 'Preparing CV-based questions…' : nexoraInterviewOpen ? 'Close interview room' : cvDoc.fileName ? 'Start Nexora interview' : 'Upload your CV first'}
                     </button>
                   )}
                   {nexoraInterviewOpen && !nexoraRecording && applyTarget && (

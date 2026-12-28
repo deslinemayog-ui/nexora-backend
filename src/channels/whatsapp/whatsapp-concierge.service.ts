@@ -135,13 +135,19 @@ interface ActiveEmailSmtpSession {
   updatedAtMs: number;
 }
 
+interface ActiveNexoraInterviewSession {
+  kind: 'NEXORA_INTERVIEW_WIZARD';
+  updatedAtMs: number;
+}
+
 type ActiveWhatsAppSession =
   | ActiveInvestorChallengeSession
   | ActiveMeetingWizardSession
   | ActiveRedesignBriefSession
   | ActiveSubmissionCountSession
   | ActiveGrowWizardSession
-  | ActiveEmailSmtpSession;
+  | ActiveEmailSmtpSession
+  | ActiveNexoraInterviewSession;
 
 const SESSION_TTL_MS = 45 * 60 * 1000;
 const WORKSPACE_CONTEXT_TTL_MS = 90 * 60 * 1000;
@@ -452,6 +458,11 @@ export class WhatsAppConciergeService {
           title: 'My Workspace',
           rows: [
             {
+              id: 'NAV_NEXORA_INTERVIEW',
+              title: 'Nexora Interview',
+              description: 'CV-based Tavus video interview ($0.50/min)',
+            },
+            {
               id: 'NAV_DOCS',
               title: shortLabel(
                 overview.documents.length > 0
@@ -639,6 +650,98 @@ export class WhatsAppConciergeService {
         { id: 'NAV_MENU', title: 'Main Menu' },
       ],
     };
+  }
+
+  private async openWhatsAppNexoraInterview(
+    identity: ResolvedWhatsAppIdentity,
+    customerId: string,
+    role: string,
+    repository: NexoraRepository,
+  ): Promise<ConciergeHandlingResult> {
+    const cleanRole = shortLabel(role, 100);
+    if (!cleanRole) {
+      this.activeSessions.set(identity.phoneDigits, {
+        kind: 'NEXORA_INTERVIEW_WIZARD',
+        updatedAtMs: Date.now(),
+      });
+      return interactiveResult({
+        kind: 'buttons',
+        header: 'Nexora Practice Interview',
+        body: waCardSections([
+          'What job title do you want to practise for?',
+          'For example: *Registered Nurse*, *Frontend Developer*, or *Finance Manager*.',
+          'The interview opens in Nexora Web so you can use your camera and microphone. It is a Nexora practice interview, not the employer’s interview.',
+        ]),
+        buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
+      }, AgentType.RESEARCH_AGENT);
+    }
+
+    if (!identity.isWebLinked) {
+      return interactiveResult({
+        kind: 'buttons',
+        header: 'Sign In & Sync First',
+        body: waCardSections([
+          'Sign in and sync your WhatsApp with Nexora Web first. Your CV, wallet, assignments, and interview recording will then stay on the same account.',
+        ]),
+        buttons: [{ id: 'NAV_LOGIN', title: 'Sign In & Sync' }, { id: 'NAV_MENU', title: 'Main Menu' }],
+      }, AgentType.RESEARCH_AGENT);
+    }
+
+    const [wallet, overview] = await Promise.all([
+      repository.getCustomerWallet(customerId, identity.userUid),
+      whatsappAccountSyncService.getAccountOverview({
+        userUid: identity.userUid,
+        email: identity.email,
+        customerId,
+        repository,
+      }),
+    ]);
+    await platformStore.ensureFresh(8000);
+    const state = platformStore.getState();
+    const employmentTranscript = state.transcripts.find(
+      (transcript) => transcript.userUid === identity.userUid && transcript.category === 'EMPLOYMENT',
+    );
+    const hasEmploymentAssignment = state.assignments.some(
+      (assignment) => assignment.userUid === identity.userUid && assignment.category === 'EMPLOYMENT',
+    );
+    const hasCv = overview.documents.some((doc) => doc.docType === 'CV' || /\bCV\b|resume/i.test(doc.fileName || doc.title || ''));
+    const webBase = getPublicWebBaseUrl();
+    const interviewUrl = `${webBase}/vacancies?interviewRole=${encodeURIComponent(cleanRole)}`;
+    const checklist: Array<[string, string]> = [
+      [`CV`, hasCv ? 'Found in your synced Nexora account' : 'Not found — upload it in the web application'],
+      [`Employment assignment`, employmentTranscript ? `Completed (${employmentTranscript.percentageScore}%)` : hasEmploymentAssignment ? 'Available — completing it may speed employer review' : 'Not completed — you can start one in Nexora Web'],
+      [`Interview wallet`, `$${wallet.balanceDollars} available · $0.50 per started minute`],
+    ];
+
+    if (wallet.balanceCents < 50) {
+      return interactiveResult({
+        kind: 'buttons',
+        header: 'Top Up Before Starting',
+        body: waCardSections([
+          `Your wallet has $${wallet.balanceDollars}. Add at least $0.50 before starting a Nexora practice interview for *${cleanRole}*.`,
+          employmentTranscript
+            ? `Your employment assignment is complete (${employmentTranscript.percentageScore}%). You can choose whether to attach its transcript in the web application.`
+            : 'No completed employment assignment transcript was found. Completing an assignment can give the employer a verified skills result.',
+          hasCv ? 'Your CV is synced.' : 'No CV was found in your synced account; upload one in Nexora Web before starting.',
+        ]),
+        buttons: [{ id: 'NAV_TOPUP', title: 'Top Up Credits' }, { id: 'NAV_MENU', title: 'Main Menu' }],
+      }, AgentType.RESEARCH_AGENT);
+    }
+
+    return interactiveResult({
+      kind: 'cta_url',
+      header: 'Your Nexora Interview Is Ready',
+      body: waCardSections([
+        `Target role: *${cleanRole}*`,
+        waBorderedRows(checklist),
+        'Tap below to open the Nexora vacancy page and select *Take Nexora Practice Interview*. The studio uses your CV text and job title, then randomly selects a Tavus interviewer.',
+        'This is a Nexora interview, not an employer interview. You are charged $0.50 per started minute when you finish.',
+        'If you have not completed the employment assignment, Nexora will prompt you to take it and let you attach its transcript with your application.',
+      ]),
+      footer: 'Camera and microphone are used in Nexora Web',
+      displayText: 'Open Nexora Interview',
+      url: interviewUrl,
+    }, AgentType.RESEARCH_AGENT);
   }
 
   /**
@@ -1043,6 +1146,11 @@ export class WhatsAppConciergeService {
     if (activeSession?.kind === 'EMAIL_SMTP_SETUP' && !hasMedia) {
       return this.handleWhatsAppSmtpInput(identity, customerId, text);
     }
+    if (activeSession?.kind === 'NEXORA_INTERVIEW_WIZARD' && !hasMedia) {
+      this.activeSessions.delete(phone);
+      const titleMatch = text.match(/^(?:for|as|role\s+as)\s+(.+)$/i);
+      return this.openWhatsAppNexoraInterview(identity, customerId, titleMatch?.[1] || text, repository);
+    }
     if (activeSession?.kind === 'REDESIGN_BRIEF') {
       return this.executeAiRedesign(activeSession, identity, text);
     }
@@ -1054,6 +1162,21 @@ export class WhatsAppConciergeService {
     }
     if (activeSession?.kind === 'GROW_WIZARD' && !hasMedia) {
       return this.handleGrowWizardTurn(activeSession, identity, customerId, text, repository);
+    }
+
+    // Nexora candidate practice interview request: gather the role, check synced readiness, then launch Web.
+    if (!hasMedia) {
+      const practiceInterviewMatch = text.match(
+        /^(?:(?:take|start|begin)\s+)?(?:a\s+)?(?:nexora\s+)?(?:practice\s+)?interview(?:\s+(?:for|as|role\s+as)\s+(.+))?$/i,
+      );
+      if (practiceInterviewMatch) {
+        return this.openWhatsAppNexoraInterview(
+          identity,
+          customerId,
+          practiceInterviewMatch[1] || '',
+          repository,
+        );
+      }
     }
 
     // 7. Web-Only Feature Redirect (proctored tests, webcam interviews, avatar training, employer/crowdfunding portals)
@@ -1194,6 +1317,22 @@ export class WhatsAppConciergeService {
     if (actionId === 'NAV_AGENT_MEETING') {
       this.activeSessions.delete(phone);
       return this.startMeetingAgentWizard(identity, customerId, '', repository);
+    }
+    if (actionId === 'NAV_NEXORA_INTERVIEW') {
+      this.activeSessions.set(phone, { kind: 'NEXORA_INTERVIEW_WIZARD', updatedAtMs: Date.now() });
+      return interactiveResult(
+        {
+          kind: 'buttons',
+          header: 'Nexora Practice Interview',
+          body: waCardSections([
+            'I will open the web interview studio, where your camera and microphone can connect to a randomly selected Tavus interviewer.',
+            'Reply with the job title you want to practise for. This is a Nexora interview, not the employer’s interview.',
+            'The candidate charge is $0.50 per started minute.',
+          ]),
+          buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
+        },
+        AgentType.RESEARCH_AGENT,
+      );
     }
     if (actionId === 'NAV_WALLET') return this.buildWalletView(identity, customerId, repository);
     if (actionId === 'NAV_TOPUP') return this.buildTopupPackagesList();
