@@ -20,6 +20,7 @@ import {
   Menu,
   X,
   Trash2,
+  Video,
 } from 'lucide-react';
 import { NexoraLogo } from '../components/NexoraLogo';
 import { NotificationsBell } from '../components/NotificationsBell';
@@ -2138,6 +2139,7 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
                       </button>
                     </div>
                     {(app.cvDownloadUrl ||
+                      app.nexoraInterviewVideoUrl ||
                       app.transcriptPdfUrl ||
                       (app.supportingDocuments && app.supportingDocuments.length > 0) ||
                       (app.transcripts && app.transcripts.length > 0)) && (
@@ -2179,6 +2181,38 @@ export const CompanyPortal: React.FC<CompanyPortalProps> = ({ pathname, onNaviga
                             <span>CV — {app.cvFileName || 'Resume.pdf'}</span>
                             <ExternalLink className="w-3 h-3 text-indigo-300" style={{ flexShrink: 0, opacity: 0.8 }} />
                           </a>
+                        )}
+                        {app.nexoraInterviewVideoUrl && (
+                          <a
+                            href={resolveApiUrl(app.nexoraInterviewVideoUrl)}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '7px',
+                              padding: '6px 12px',
+                              borderRadius: '10px',
+                              background: 'rgba(168, 85, 247, 0.14)',
+                              border: '1px solid rgba(192, 132, 252, 0.38)',
+                              color: '#f3e8ff',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              textDecoration: 'none',
+                            }}
+                          >
+                            <Video className="w-3.5 h-3.5" style={{ flexShrink: 0 }} />
+                            <span>Nexora candidate interview</span>
+                            <ExternalLink className="w-3 h-3" style={{ flexShrink: 0, opacity: 0.8 }} />
+                          </a>
+                        )}
+                        {app.nexoraInterviewTranscript && (
+                          <details style={{ flexBasis: '100%', color: '#ddd6fe', fontSize: '12px' }}>
+                            <summary style={{ cursor: 'pointer', fontWeight: 700 }}>Read Nexora interview transcript</summary>
+                            <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', color: '#cbd5e1', lineHeight: 1.55, marginTop: 8 }}>
+                              {app.nexoraInterviewTranscript}
+                            </pre>
+                          </details>
                         )}
                         {app.transcriptPdfUrl && (
                           <a

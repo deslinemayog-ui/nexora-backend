@@ -5376,6 +5376,25 @@ export const App: React.FC = () => {
           <InterviewsView
             userUid={currentUser?.uid || 'guest-user'}
             candidateEmail={candidateEmail || currentUser?.email || ''}
+            nexoraPracticeProfile={{
+              isReady: Boolean(
+                currentUser?.uid && currentUser.uid !== 'guest-user' && (
+                  prereqDocs.cv?.fileName || uploadedCvFile?.name ||
+                  (candidateName.trim() && candidateEmail.trim() && candidatePhone.trim() && candidateRole.trim())
+                ),
+              ),
+              candidateName: candidateName || currentUser?.displayName || 'Candidate',
+              jobTitle: candidateRole,
+              cvFileName: prereqDocs.cv?.fileName || uploadedCvFile?.name,
+              cvDownloadUrl: prereqDocs.cv?.downloadUrl,
+              cvFileDataUrl: uploadedCvFile?.dataUrl,
+              profileContext: [
+                `Candidate name: ${candidateName || currentUser?.displayName || 'Candidate'}`,
+                `Target role from JOB profile: ${candidateRole || 'not specified'}`,
+                `Location: ${candidateLocation || 'not specified'}`,
+                `JOB notes: ${prereqFields.draftingNotes || candidateNotes || 'none provided'}`,
+              ].join('\n'),
+            }}
             receiptIds={Array.from(new Set(conversations.flatMap((c) => (c.tasks || []).map((t) => t.receiptId).filter(Boolean))))}
             apiFetch={apiFetch}
             emailInterviews={emailInterviews}

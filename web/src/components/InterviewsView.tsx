@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarDays, Video, Phone, MapPin, ArrowLeft, Mail, MessageSquare, ExternalLink, Download } from 'lucide-react';
+import { CalendarDays, Video, Phone, MapPin, ArrowLeft, Mail, MessageSquare, ExternalLink, Download, Sparkles, CheckCircle2 } from 'lucide-react';
 import { LiveInterviewStudio } from './LiveInterviewStudio';
 import { NuanceInterviewStudio } from './NuanceInterviewStudio';
 import { TavusInterviewStudio } from './TavusInterviewStudio';
@@ -16,6 +16,16 @@ export interface EmailInterviewItem {
   task?: any;
 }
 
+export interface NexoraPracticeProfile {
+  isReady: boolean;
+  candidateName: string;
+  jobTitle: string;
+  cvFileName?: string;
+  cvDownloadUrl?: string;
+  cvFileDataUrl?: string;
+  profileContext: string;
+}
+
 interface InterviewsViewProps {
   userUid: string;
   candidateEmail?: string;
@@ -24,6 +34,7 @@ interface InterviewsViewProps {
   onClose: () => void;
   emailInterviews?: EmailInterviewItem[];
   onOpenSubmissionChat?: (item: EmailInterviewItem) => void;
+  nexoraPracticeProfile: NexoraPracticeProfile;
 }
 
 export const InterviewsView: React.FC<InterviewsViewProps> = ({
@@ -34,27 +45,101 @@ export const InterviewsView: React.FC<InterviewsViewProps> = ({
   onClose,
   emailInterviews = [],
   onOpenSubmissionChat,
+  nexoraPracticeProfile,
 }) => {
   const [interviews, setInterviews] = useState<any[]>([]);
-  const [activeTab, setActiveTab] = useState<'scheduled' | 'completed' | 'detected' | 'cancelled'>('scheduled');
+  const [activeTab, setActiveTab] = useState<'scheduled' | 'completed' | 'detected' | 'cancelled' | 'nexora'>(() =>
+    new URLSearchParams(window.location.search).get('tab') === 'nexora' ? 'nexora' : 'scheduled',
+  );
   const [loading, setLoading] = useState(true);
+  const [nexoraRecording, setNexoraRecording] = useState<any | null>(null);
+  const [nexoraStartError, setNexoraStartError] = useState('');
+  const [nexoraPreparing, setNexoraPreparing] = useState(false);
 
   useEffect(() => {
     (async () => {
       setLoading(true);
+      setNexoraRecording(null);
       try {
         const emailParam = candidateEmail ? `&email=${encodeURIComponent(candidateEmail)}` : '';
         const refParam = receiptIds.length > 0 ? `&receiptIds=${encodeURIComponent(receiptIds.join(','))}` : '';
-        const ivRes = await apiFetch(
-          `/api/v1/interviews?userUid=${encodeURIComponent(userUid)}${emailParam}${refParam}`,
-        );
+        const [ivRes, recordingRes] = await Promise.all([
+          apiFetch(`/api/v1/interviews?userUid=${encodeURIComponent(userUid)}${emailParam}${refParam}`),
+          apiFetch(`/api/v1/live-interview/recordings?userUid=${encodeURIComponent(userUid)}`),
+        ]);
         const ivJson = await ivRes.json().catch(() => null);
         if (ivJson?.ok) setInterviews(ivJson.data || []);
+        const recordingJson = await recordingRes.json().catch(() => null);
+        if (recordingJson?.ok && Array.isArray(recordingJson.data)) {
+          const existing = recordingJson.data.find((recording: any) =>
+            recording.userUid === userUid && recording.companyName === 'Nexora AI Practice',
+          );
+          if (existing) setNexoraRecording(existing);
+        }
       } finally {
         setLoading(false);
       }
     })();
   }, [userUid, candidateEmail, receiptIds.join(',')]);
+
+  const startNexoraInterview = async () => {
+    setNexoraPreparing(true);
+    setNexoraStartError('');
+    try {
+      let cvDataUrl = nexoraPracticeProfile.cvFileDataUrl;
+      if (!cvDataUrl && nexoraPracticeProfile.cvDownloadUrl) {
+        const cvResponse = /^https?:\/\//i.test(nexoraPracticeProfile.cvDownloadUrl)
+          ? await fetch(nexoraPracticeProfile.cvDownloadUrl)
+          : await apiFetch(nexoraPracticeProfile.cvDownloadUrl);
+        if (!cvResponse.ok) throw new Error('Could not load your saved CV. Re-upload it in JOB prerequisites, then try again.');
+        const blob = await cvResponse.blob();
+        cvDataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Could not read your saved CV.'));
+          reader.readAsDataURL(blob);
+        });
+      }
+
+      let cvText = '';
+      if (cvDataUrl) {
+        const comma = cvDataUrl.indexOf(',');
+        const extractResponse = await apiFetch('/api/v1/documents/extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            files: [{
+              fileName: nexoraPracticeProfile.cvFileName || 'candidate-cv.pdf',
+              mimeType: cvDataUrl.match(/^data:([^;]+)/)?.[1] || 'application/pdf',
+              contentBase64: comma >= 0 ? cvDataUrl.slice(comma + 1) : cvDataUrl,
+            }],
+          }),
+        });
+        const extracted = await extractResponse.json().catch(() => null);
+        if (!extractResponse.ok || !extracted?.ok) throw new Error(extracted?.error || 'Could not extract your CV for the interview.');
+        cvText = String(extracted.data?.[0]?.extractedText || '').slice(0, 10000);
+      }
+
+      const role = nexoraPracticeProfile.jobTitle.trim() || 'the role that best matches your CV';
+      const questions = [
+        `Please introduce yourself and explain which parts of your experience prepare you for ${role}.`,
+        `Walk me through one achievement from your CV that best shows the value you could bring to this kind of role.`,
+        `Tell me about a difficult work or study situation in your background. How did you handle it, and what was the result?`,
+        `Which skill in your CV are you strongest in? Give me a specific example of how you used it.`,
+        `Describe a time you had to prioritize competing responsibilities and communicate your decisions.`,
+        `What are you currently improving, and how does that connect to your next career step?`,
+      ];
+      setActiveTab('nexora');
+      history.replaceState({}, '', '/app?view=interviews&tab=nexora');
+      setNexoraPracticePayload({ questions, cvContext: `${cvText}\n\nCandidate JOB profile:\n${nexoraPracticeProfile.profileContext}` });
+    } catch (error: any) {
+      setNexoraStartError(error?.message || 'Could not prepare your Nexora interview.');
+    } finally {
+      setNexoraPreparing(false);
+    }
+  };
+
+  const [nexoraPracticePayload, setNexoraPracticePayload] = useState<{ questions: string[]; cvContext: string } | null>(null);
 
   const activeScheduled = interviews.filter(
     (iv) => iv.status !== 'CANCELLED' && iv.status !== 'COMPLETED',
@@ -172,7 +257,74 @@ export const InterviewsView: React.FC<InterviewsViewProps> = ({
         >
           <span>Cancelled ({cancelledInterviews.length})</span>
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('nexora');
+            history.replaceState({}, '', '/app?view=interviews&tab=nexora');
+          }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '8px 16px',
+            borderRadius: '9px',
+            border: 'none',
+            cursor: 'pointer',
+            fontSize: '12.5px',
+            fontWeight: 800,
+            background: activeTab === 'nexora' ? 'rgba(168,85,247,0.25)' : 'transparent',
+            color: activeTab === 'nexora' ? '#e9d5ff' : '#c4b5fd',
+          }}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          Nexora Interview
+        </button>
       </div>
+
+      {activeTab === 'nexora' && (
+        <section style={{ padding: '20px', borderRadius: '16px', background: 'linear-gradient(145deg,#101525,#111b21)', border: '1px solid rgba(168,85,247,.3)' }}>
+          <h3 style={{ margin: 0, color: '#fff', fontSize: '18px', fontWeight: 850 }}>Your Nexora Practice Interview</h3>
+          <p style={{ color: '#aab6c5', fontSize: '12.5px', lineHeight: 1.6, margin: '7px 0 16px' }}>
+            One reusable interview based on your CV and loaded JOB profile. This is a Nexora interview, not an employer interview or employer question set. Your video is available to attach with your CV when applying; sharing a completed employment assignment transcript remains optional.
+          </p>
+          {!nexoraPracticeProfile.isReady ? (
+            <div style={{ padding: '15px', borderRadius: '12px', background: 'rgba(251,191,36,.08)', border: '1px solid rgba(251,191,36,.25)', color: '#fde68a', fontSize: '12px', lineHeight: 1.6 }}>
+              Load your CV or complete the JOB prerequisites before starting.{' '}
+              <a href="/app?agent=JOB_AGENT" style={{ color: '#7dd3fc', fontWeight: 800 }}>Open JOB prerequisites →</a>
+            </div>
+          ) : nexoraRecording ? (
+            <div style={{ padding: '15px', borderRadius: '12px', background: 'rgba(16,185,129,.1)', border: '1px solid rgba(16,185,129,.28)' }}>
+              <div style={{ color: '#a7f3d0', fontWeight: 800, fontSize: '13px' }}><CheckCircle2 size={16} style={{ verticalAlign: 'middle', marginRight: 6 }} />Nexora interview completed</div>
+              <div style={{ color: '#94a3b8', fontSize: '11.5px', marginTop: 6 }}>
+                ${Number(nexoraRecording.billedAmountUsd || 0).toFixed(2)} charged · {nexoraRecording.billedMinutes || 1} started minute(s). The recording is ready to accompany your CV on Nexora-hosted applications.
+              </div>
+              {nexoraRecording.recordingUrl && <a href={nexoraRecording.recordingUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-block', marginTop: 10, color: '#7dd3fc', fontSize: 12, fontWeight: 800 }}>Open your interview video ↗</a>}
+            </div>
+          ) : nexoraPracticePayload ? (
+            <TavusInterviewStudio
+              userUid={userUid}
+              apiFetch={apiFetch}
+              candidateName={nexoraPracticeProfile.candidateName || 'Candidate'}
+              linkedInterview={{ id: `nexora-practice-${userUid}`, jobTitle: nexoraPracticeProfile.jobTitle || 'Professional role', companyName: 'Nexora AI Practice' }}
+              nexoraPractice={nexoraPracticePayload}
+              onRecordingSaved={(recording) => setNexoraRecording(recording)}
+            />
+          ) : (
+            <>
+              {nexoraStartError && <div style={{ color: '#fca5a5', fontSize: '12px', marginBottom: 10 }}>{nexoraStartError}</div>}
+              <div style={{ color: '#cbd5e1', fontSize: '12px', marginBottom: 12 }}>
+                CV: {nexoraPracticeProfile.cvFileName || 'Loaded JOB profile'} · Role context: {nexoraPracticeProfile.jobTitle || 'from your CV'} · Tavus interviewer selected randomly.
+              </div>
+              <button type="button" onClick={() => void startNexoraInterview()} disabled={nexoraPreparing} className="chat-action-btn primary" style={{ fontWeight: 850, opacity: nexoraPreparing ? 0.7 : 1 }}>
+                <Video className="w-4 h-4" />
+                {nexoraPreparing ? 'Preparing your CV-based interview…' : 'Start my Nexora interview · $0.50/min'}
+              </button>
+              <div style={{ color: '#94a3b8', fontSize: '10.5px', marginTop: 8 }}>You choose to start it. Billing is $0.50 per started minute, charged when you finish.</div>
+            </>
+          )}
+        </section>
+      )}
 
       {/* TAB 2: Email-Detected Interview Invitations */}
       {activeTab === 'detected' && (

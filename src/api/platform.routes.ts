@@ -693,6 +693,11 @@ export function registerPlatformRoutes(
       .parse(request.body || {});
 
     await platformStore.ensureFresh(8000);
+    if (body.nexoraPractice && platformStore.getState().interviewRecordings.some(
+      (recording) => recording.userUid === body.userUid && recording.companyName === 'Nexora AI Practice',
+    )) {
+      return reply.status(409).send({ ok: false, error: 'Your one Nexora practice interview is already complete.' });
+    }
     const scheduled = body.interviewId
       ? platformStore.getState().interviews.find((iv) => iv.id === body.interviewId)
       : undefined;
@@ -824,7 +829,11 @@ export function registerPlatformRoutes(
           ? (() => {
               const sessionToken = crypto.randomUUID();
               nexoraPracticeSessions.set(sessionToken, { userUid: body.userUid, startedAt: Date.now() });
-              return { nexoraSessionToken: sessionToken };
+              return {
+                nexoraSessionToken: sessionToken,
+                selectedReplicaId: activeReplicaId,
+                selectedReplicaName: activeReplicaName,
+              };
             })()
           : {}),
       };

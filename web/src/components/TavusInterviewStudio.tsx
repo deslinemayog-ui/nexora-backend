@@ -51,6 +51,7 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
   const [replicaId, setReplicaId] = useState(() =>
     TAVUS_REPLICAS[Math.floor(Math.random() * TAVUS_REPLICAS.length)].id,
   );
+  const [replicaNameOverride, setReplicaNameOverride] = useState<string | null>(null);
   const [callState, setCallState] = useState<'idle' | 'connecting' | 'live' | 'ended'>('idle');
   const [statusLabel, setStatusLabel] = useState('Ready to join');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -88,7 +89,10 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
   const elapsedSecRef = useRef(0);
   const transcriptRef = useRef<TranscriptEntry[]>([]);
 
-  const selectedReplica = TAVUS_REPLICAS.find((r) => r.id === replicaId) || TAVUS_REPLICAS[0];
+  const selectedReplicaBase = TAVUS_REPLICAS.find((r) => r.id === replicaId) || TAVUS_REPLICAS[0];
+  const selectedReplica = replicaNameOverride
+    ? { ...selectedReplicaBase, name: replicaNameOverride }
+    : selectedReplicaBase;
 
   useEffect(() => {
     elapsedSecRef.current = elapsedSec;
@@ -365,6 +369,8 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
 
       conversationIdRef.current = json.conversationId;
       nexoraSessionTokenRef.current = json.nexoraSessionToken || null;
+      if (nexoraPractice && json.selectedReplicaId) setReplicaId(json.selectedReplicaId);
+      if (nexoraPractice && json.selectedReplicaName) setReplicaNameOverride(json.selectedReplicaName);
       setStatusLabel(`Connecting to ${selectedReplica.name}...`);
 
       // Join headlessly with Daily Call Object — 100% white-label Nexora UI (zero Daily/Tavus UI!)
@@ -617,7 +623,7 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
           </div>
 
           <div className="flex items-center justify-between flex-wrap gap-3">
-            <div className="flex items-center gap-2">
+            {!nexoraPractice ? <div className="flex items-center gap-2">
               <label style={{ fontSize: '11.5px', color: '#94a3b8', fontWeight: 600 }}>Human Interviewer:</label>
               <select
                 value={replicaId}
@@ -637,7 +643,7 @@ export const TavusInterviewStudio: React.FC<TavusInterviewStudioProps> = ({
                   </option>
                 ))}
               </select>
-            </div>
+            </div> : <div style={{ fontSize: '11.5px', color: '#c4b5fd', fontWeight: 700 }}>Nexora selected your Tavus interviewer at random.</div>}
             {(() => {
               const totalAllowed = 1 + (linkedInterview.maxRetakes ?? 0);
               const used =

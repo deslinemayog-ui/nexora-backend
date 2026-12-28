@@ -868,6 +868,7 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
       })
       .parse(request.body ?? {});
 
+    await platformStore.ensureFresh(8000);
     const vac = platformStore.getState().vacancies.find((v) => v.id === params.id && v.status === 'PUBLISHED');
     if (!vac) {
       return reply.status(404).send({
@@ -881,6 +882,11 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
     const selectedTranscript = body.attachTranscript && body.userUid
       ? platformStore.getState().transcripts.find(
           (transcript) => transcript.id === body.transcriptId && transcript.userUid === body.userUid,
+        )
+      : undefined;
+    const nexoraInterview = body.userUid
+      ? platformStore.getState().interviewRecordings.find(
+          (recording) => recording.userUid === body.userUid && recording.companyName === 'Nexora AI Practice',
         )
       : undefined;
     const selectedSupportingDocuments = body.userUid
@@ -913,8 +919,10 @@ export function registerPitchRoomRoutes(app: FastifyInstance): void {
       transcriptId: selectedTranscript?.id,
       transcriptScore: selectedTranscript?.percentageScore,
       transcriptPdfUrl: selectedTranscript?.pdfDownloadUrl,
-      nexoraInterviewVideoUrl: body.nexoraInterviewVideoUrl,
-      nexoraInterviewTranscript: body.nexoraInterviewTranscript,
+      nexoraInterviewVideoUrl: nexoraInterview?.recordingUrl || body.nexoraInterviewVideoUrl,
+      nexoraInterviewTranscript: body.nexoraInterviewTranscript || (nexoraInterview?.transcript || [])
+        .map((line) => `${line.speaker === 'ai' ? 'Nexora interviewer' : body.candidateName.trim()}: ${line.text}`)
+        .join('\n'),
       supportingDocuments: selectedSupportingDocuments,
       skills: body.skills && body.skills.length > 0 ? body.skills : vac.requiredSkills || [],
       coverNote: body.coverNote?.trim(),

@@ -135,19 +135,13 @@ interface ActiveEmailSmtpSession {
   updatedAtMs: number;
 }
 
-interface ActiveNexoraInterviewSession {
-  kind: 'NEXORA_INTERVIEW_WIZARD';
-  updatedAtMs: number;
-}
-
 type ActiveWhatsAppSession =
   | ActiveInvestorChallengeSession
   | ActiveMeetingWizardSession
   | ActiveRedesignBriefSession
   | ActiveSubmissionCountSession
   | ActiveGrowWizardSession
-  | ActiveEmailSmtpSession
-  | ActiveNexoraInterviewSession;
+  | ActiveEmailSmtpSession;
 
 const SESSION_TTL_MS = 45 * 60 * 1000;
 const WORKSPACE_CONTEXT_TTL_MS = 90 * 60 * 1000;
@@ -458,10 +452,17 @@ export class WhatsAppConciergeService {
           title: 'My Workspace',
           rows: [
             {
+              id: 'NAV_ASSIGNMENTS',
+              title: 'Assignments',
+              description: 'Open employment assignments and transcript scores',
+            },
+            ...(overview.documents.some((doc) => doc.docType === 'CV') || overview.profile?.cvFileName || (
+              overview.profile?.displayName && overview.profile?.email && overview.profile?.phone && overview.profile?.targetRole
+            ) ? [{
               id: 'NAV_NEXORA_INTERVIEW',
               title: 'Nexora Interview',
-              description: 'CV-based Tavus video interview ($0.50/min)',
-            },
+              description: 'One CV-based Tavus interview ($0.50/min)',
+            }] : []),
             {
               id: 'NAV_DOCS',
               title: shortLabel(
@@ -655,27 +656,8 @@ export class WhatsAppConciergeService {
   private async openWhatsAppNexoraInterview(
     identity: ResolvedWhatsAppIdentity,
     customerId: string,
-    role: string,
     repository: NexoraRepository,
   ): Promise<ConciergeHandlingResult> {
-    const cleanRole = shortLabel(role, 100);
-    if (!cleanRole) {
-      this.activeSessions.set(identity.phoneDigits, {
-        kind: 'NEXORA_INTERVIEW_WIZARD',
-        updatedAtMs: Date.now(),
-      });
-      return interactiveResult({
-        kind: 'buttons',
-        header: 'Nexora Practice Interview',
-        body: waCardSections([
-          'What job title do you want to practise for?',
-          'For example: *Registered Nurse*, *Frontend Developer*, or *Finance Manager*.',
-          'The interview opens in Nexora Web so you can use your camera and microphone. It is a Nexora practice interview, not the employer’s interview.',
-        ]),
-        buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
-      }, AgentType.RESEARCH_AGENT);
-    }
-
     if (!identity.isWebLinked) {
       return interactiveResult({
         kind: 'buttons',
@@ -705,8 +687,26 @@ export class WhatsAppConciergeService {
       (assignment) => assignment.userUid === identity.userUid && assignment.category === 'EMPLOYMENT',
     );
     const hasCv = overview.documents.some((doc) => doc.docType === 'CV' || /\bCV\b|resume/i.test(doc.fileName || doc.title || ''));
+    const jobProfileReady = Boolean(
+      overview.profile?.cvFileName ||
+      (overview.profile?.displayName && overview.profile?.email && overview.profile?.phone && overview.profile?.targetRole),
+    );
+    if (!hasCv && !jobProfileReady) {
+      return interactiveResult({
+        kind: 'cta_url',
+        header: 'Load Your JOB Profile First',
+        body: waCardSections([
+          'The Nexora Interview appears after your CV is synced or your JOB prerequisites are complete.',
+          'Open JOB prerequisites, add your CV and profile details, then return to Interviews → Nexora Interview.',
+        ]),
+        footer: 'Your CV is not shared until you start the interview',
+        displayText: 'Open JOB Prerequisites',
+        url: `${getPublicWebBaseUrl()}/app?agent=JOB_AGENT`,
+      }, AgentType.RESEARCH_AGENT);
+    }
     const webBase = getPublicWebBaseUrl();
-    const interviewUrl = `${webBase}/vacancies?interviewRole=${encodeURIComponent(cleanRole)}`;
+    const interviewUrl = `${webBase}/app?view=interviews&tab=nexora`;
+    const targetRole = shortLabel(overview.profile?.targetRole || 'your loaded JOB profile', 100);
     const checklist: Array<[string, string]> = [
       [`CV`, hasCv ? 'Found in your synced Nexora account' : 'Not found — upload it in the web application'],
       [`Employment assignment`, employmentTranscript ? `Completed (${employmentTranscript.percentageScore}%)` : hasEmploymentAssignment ? 'Available — completing it may speed employer review' : 'Not completed — you can start one in Nexora Web'],
@@ -718,7 +718,7 @@ export class WhatsAppConciergeService {
         kind: 'buttons',
         header: 'Top Up Before Starting',
         body: waCardSections([
-          `Your wallet has $${wallet.balanceDollars}. Add at least $0.50 before starting a Nexora practice interview for *${cleanRole}*.`,
+          `Your wallet has $${wallet.balanceDollars}. Add at least $0.50 before starting your Nexora practice interview.`,
           employmentTranscript
             ? `Your employment assignment is complete (${employmentTranscript.percentageScore}%). You can choose whether to attach its transcript in the web application.`
             : 'No completed employment assignment transcript was found. Completing an assignment can give the employer a verified skills result.',
@@ -732,9 +732,9 @@ export class WhatsAppConciergeService {
       kind: 'cta_url',
       header: 'Your Nexora Interview Is Ready',
       body: waCardSections([
-        `Target role: *${cleanRole}*`,
+        `Profile context: *${targetRole}* (this is one reusable Nexora interview, not one interview per vacancy)`,
         waBorderedRows(checklist),
-        'Tap below to open the Nexora vacancy page and select *Take Nexora Practice Interview*. The studio uses your CV text and job title, then randomly selects a Tavus interviewer.',
+        'Tap below to open Interviews → *Nexora Interview*. The studio uses your loaded CV/JOB profile and randomly selects a Tavus interviewer.',
         'This is a Nexora interview, not an employer interview. You are charged $0.50 per started minute when you finish.',
         'If you have not completed the employment assignment, Nexora will prompt you to take it and let you attach its transcript with your application.',
       ]),
@@ -1146,11 +1146,6 @@ export class WhatsAppConciergeService {
     if (activeSession?.kind === 'EMAIL_SMTP_SETUP' && !hasMedia) {
       return this.handleWhatsAppSmtpInput(identity, customerId, text);
     }
-    if (activeSession?.kind === 'NEXORA_INTERVIEW_WIZARD' && !hasMedia) {
-      this.activeSessions.delete(phone);
-      const titleMatch = text.match(/^(?:for|as|role\s+as)\s+(.+)$/i);
-      return this.openWhatsAppNexoraInterview(identity, customerId, titleMatch?.[1] || text, repository);
-    }
     if (activeSession?.kind === 'REDESIGN_BRIEF') {
       return this.executeAiRedesign(activeSession, identity, text);
     }
@@ -1166,16 +1161,20 @@ export class WhatsAppConciergeService {
 
     // Nexora candidate practice interview request: gather the role, check synced readiness, then launch Web.
     if (!hasMedia) {
-      const practiceInterviewMatch = text.match(
-        /^(?:(?:take|start|begin)\s+)?(?:a\s+)?(?:nexora\s+)?(?:practice\s+)?interview(?:\s+(?:for|as|role\s+as)\s+(.+))?$/i,
-      );
-      if (practiceInterviewMatch) {
-        return this.openWhatsAppNexoraInterview(
-          identity,
-          customerId,
-          practiceInterviewMatch[1] || '',
-          repository,
-        );
+      if (/^(?:(?:take|start|begin)\s+)?(?:a\s+)?(?:nexora\s+)?(?:practice\s+)?interview$/i.test(text)) {
+        return this.openWhatsAppNexoraInterview(identity, customerId, repository);
+      }
+      if (/^(?:(?:open|show|take|start)\s+)?(?:my\s+)?assignments?$/i.test(text)) {
+        return interactiveResult({
+          kind: 'cta_url',
+          header: 'Your Nexora Assignments',
+          body: waCardSections([
+            'Open your employment assignments in Nexora Web to see what is available, continue an in-progress assignment, and view completed transcript scores.',
+          ]),
+          footer: 'Sign in to sync your assignment results',
+          displayText: 'Open Assignments',
+          url: `${getPublicWebBaseUrl()}/app?view=assignments`,
+        }, AgentType.RESEARCH_AGENT);
       }
     }
 
@@ -1319,20 +1318,17 @@ export class WhatsAppConciergeService {
       return this.startMeetingAgentWizard(identity, customerId, '', repository);
     }
     if (actionId === 'NAV_NEXORA_INTERVIEW') {
-      this.activeSessions.set(phone, { kind: 'NEXORA_INTERVIEW_WIZARD', updatedAtMs: Date.now() });
-      return interactiveResult(
-        {
-          kind: 'buttons',
-          header: 'Nexora Practice Interview',
-          body: waCardSections([
-            'I will open the web interview studio, where your camera and microphone can connect to a randomly selected Tavus interviewer.',
-            'Reply with the job title you want to practise for. This is a Nexora interview, not the employer’s interview.',
-            'The candidate charge is $0.50 per started minute.',
-          ]),
-          buttons: [{ id: 'NAV_MENU', title: 'Main Menu' }],
-        },
-        AgentType.RESEARCH_AGENT,
-      );
+      return this.openWhatsAppNexoraInterview(identity, customerId, repository);
+    }
+    if (actionId === 'NAV_ASSIGNMENTS') {
+      return interactiveResult({
+        kind: 'cta_url',
+        header: 'Your Nexora Assignments',
+        body: waCardSections(['Open your employment assignments to start or continue an assignment and view transcript results.']),
+        footer: 'Assignment results sync to your Web account',
+        displayText: 'Open Assignments',
+        url: `${getPublicWebBaseUrl()}/app?view=assignments`,
+      }, AgentType.RESEARCH_AGENT);
     }
     if (actionId === 'NAV_WALLET') return this.buildWalletView(identity, customerId, repository);
     if (actionId === 'NAV_TOPUP') return this.buildTopupPackagesList();
