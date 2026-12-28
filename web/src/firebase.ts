@@ -593,6 +593,16 @@ export { onAuthStateChanged, type User };
 // protected endpoints can verify identity server-side without changing every call site.
 if (typeof window !== 'undefined' && typeof globalThis.fetch === 'function') {
   const nativeFetch = globalThis.fetch.bind(globalThis);
+  const configuredApiBase =
+    (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL || '';
+  let configuredApiOrigin = '';
+  try {
+    configuredApiOrigin = configuredApiBase
+      ? new URL(configuredApiBase, window.location.origin).origin
+      : '';
+  } catch {
+    configuredApiOrigin = '';
+  }
   globalThis.fetch = (async (
     input: Parameters<typeof fetch>[0],
     init?: Parameters<typeof fetch>[1],
@@ -610,6 +620,7 @@ if (typeof window !== 'undefined' && typeof globalThis.fetch === 'function') {
       const isApiRequest = resolved.pathname.startsWith('/api/');
       const isTrustedOrigin =
         resolved.origin === window.location.origin ||
+        (configuredApiOrigin !== '' && resolved.origin === configuredApiOrigin) ||
         /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(resolved.origin);
       const currentUser = auth.currentUser;
       if (isApiRequest && isTrustedOrigin && currentUser) {
