@@ -91,7 +91,10 @@ export const EnvSchema = z.object({
     .regex(/^[0-9a-fA-F]{64}$/, 'ENCRYPTION_KEY_HEX must be a 64-character hex string (32 bytes)')
     .default(DEFAULT_ENCRYPTION_KEY_HEX),
   ADMIN_API_KEY: z.string().min(16).default('nexora-dev-admin-api-key-change-in-prod'),
-  ADMIN_ALLOWED_EMAILS: z.string().optional().default(''),
+  ADMIN_ALLOWED_EMAILS: z
+    .string()
+    .optional()
+    .default('mickylyricalkartel@gmail.com'),
   DOWNLOAD_URL_SECRET: z.string().optional().default(''),
   ORG_SESSION_SECRET: z.string().optional().default(''),
   API_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),

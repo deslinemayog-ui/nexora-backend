@@ -126,7 +126,7 @@ export function isAdminRequestAuthorized(request: FastifyRequest): boolean {
 }
 
 function getAllowedAdminEmails(): Set<string> {
-  const configured = (process.env.ADMIN_ALLOWED_EMAILS || '')
+  const configured = (process.env.ADMIN_ALLOWED_EMAILS ?? env.ADMIN_ALLOWED_EMAILS)
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
