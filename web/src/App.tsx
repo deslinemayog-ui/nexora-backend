@@ -1953,14 +1953,19 @@ export const App: React.FC = () => {
   };
 
   const togglePrereqDocDraft = (docKey: string) => {
-    setPrereqDocs((prev) => ({
-      ...prev,
-      [docKey]: {
-        fileName: undefined,
-        fileSize: undefined,
-        draftRequested: !prev[docKey]?.draftRequested,
-      },
-    }));
+    setPrereqDocs((prev) => {
+      const draftRequested = !prev[docKey]?.draftRequested;
+      const restoreUploadedCv = docKey === 'cv' && !draftRequested && uploadedCvFile;
+      return {
+        ...prev,
+        [docKey]: {
+          ...(restoreUploadedCv
+            ? { fileName: uploadedCvFile.name, fileSize: uploadedCvFile.size }
+            : { fileName: undefined, fileSize: undefined }),
+          draftRequested,
+        },
+      };
+    });
   };
 
   const buildAssignmentPrereqPayload = (cat: 'EMPLOYMENT' | 'RELOCATION' | 'SCHOLARSHIP') => {
@@ -2014,7 +2019,7 @@ export const App: React.FC = () => {
 
   // Auto-recover AI-generated CV PDF from any loaded conversation or message
   useEffect(() => {
-    if (prereqDocs.cv?.fileName) return;
+    if (activePrereqTask === 'employment' || prereqDocs.cv?.fileName || prereqDocs.cv?.draftRequested) return;
     let foundPdf: { fileName: string; fileSizeBytes?: number; downloadUrl?: string } | undefined;
     for (const c of conversations) {
       if (
@@ -2056,7 +2061,7 @@ export const App: React.FC = () => {
         },
       }));
     }
-  }, [conversations, prereqDocs.cv?.fileName]);
+  }, [activePrereqTask, conversations, prereqDocs.cv?.fileName, prereqDocs.cv?.draftRequested]);
 
   // Auto-sync already-completed dossier/prerequisite profile to any pending assignments
   useEffect(() => {
@@ -2072,8 +2077,17 @@ export const App: React.FC = () => {
       apiFetch(`/api/v1/supporting-documents?userUid=${encodeURIComponent(userId)}`).then((r) => r.json()).catch(() => null),
       apiFetch(`/api/v1/transcripts?userUid=${encodeURIComponent(userId)}`).then((r) => r.json()).catch(() => null),
       apiFetch(`/api/v1/interviews?userUid=${encodeURIComponent(userId)}${emailParam}${refParam}`).then((r) => r.json()).catch(() => null),
-    ]).then(([sJson, tJson, iJson]) => {
+      apiFetch(`/api/v1/live-interview/recordings?userUid=${encodeURIComponent(userId)}`).then((r) => r.json()).catch(() => null),
+    ]).then(([sJson, tJson, iJson, rJson]) => {
       if (iJson?.ok && Array.isArray(iJson.data)) setPortalInterviewsCount(iJson.data.length);
+      if (rJson?.ok && Array.isArray(rJson.data)) {
+        const practiceRecording = rJson.data
+          .filter((recording: any) => recording.companyName === 'Nexora AI Practice' && recording.recordingUrl)
+          .sort((a: any, b: any) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))[0] || null;
+        setNexoraRecording(practiceRecording);
+      } else {
+        setNexoraRecording(null);
+      }
       if (sJson?.ok) {
         const sDocs: SupportingDocItem[] = sJson.data || [];
         setSupportingDocs(sDocs);
@@ -2472,7 +2486,7 @@ export const App: React.FC = () => {
       >
         <div className="flex items-center justify-between gap-2 mb-2">
           <span className="text-xs font-bold text-white">
-            Attach Assessment Transcript & Supporting Docs
+            Optional Application Attachments
           </span>
           <button
             type="button"
@@ -2484,7 +2498,7 @@ export const App: React.FC = () => {
           </button>
         </div>
 
-        {savedTranscripts.length === 0 && sortedSupporting.length === 0 ? (
+        {savedTranscripts.length === 0 && sortedSupporting.length === 0 && !nexoraRecording ? (
           <div className="text-[11px] text-slate-400">
             No transcripts or supporting documents saved yet. Click &ldquo;+ Manage Docs&rdquo; to upload ID, certificates, or passport, or complete an Assignment to generate a transcript PDF.
           </div>
@@ -2555,7 +2569,7 @@ export const App: React.FC = () => {
                   }}
                 />
                 <span>
-                  🎥 Nexora Practice Interview — {nexoraRecording.jobTitle || 'Practice Role'} ({nexoraRecording.billedMinutes || 1} min · ${Number(nexoraRecording.billedAmountUsd || 0).toFixed(2)})
+                  🎥 Share Nexora interview video link — {nexoraRecording.jobTitle || 'Practice Role'} ({nexoraRecording.billedMinutes || 1} min · ${Number(nexoraRecording.billedAmountUsd || 0).toFixed(2)})
                 </span>
               </label>
             )}
@@ -2751,10 +2765,12 @@ export const App: React.FC = () => {
 
     let prompt = '';
     if (activePrereqTask === 'employment') {
-      const hasCv = Boolean(prereqDocs.cv?.fileName || uploadedCvFile?.name);
-      const needsCvDraft = !hasCv && (prereqDocs.cv?.draftRequested || true);
+      const needsCvDraft = Boolean(prereqDocs.cv?.draftRequested);
+      const hasCv = !needsCvDraft && Boolean(prereqDocs.cv?.fileName || uploadedCvFile?.name);
       const cvName = prereqDocs.cv?.fileName || uploadedCvFile?.name;
       const empMarkers: string[] = [];
+      empMarkers.push('[JOB_PREREQUISITE_SUBMISSION]');
+      if (hasCv) empMarkers.push('[JOB_CV_UPLOADED]');
       // Only add INTERVIEW_FIRST when there's genuinely no CV — never draft a new CV when one exists
       if (interviewInChat && !hasCv) empMarkers.push('[INTERVIEW_FIRST]');
       if (needsCvDraft && !interviewInChat && !hasCv) empMarkers.push('[DRAFT_CV]');
@@ -2763,17 +2779,17 @@ export const App: React.FC = () => {
         `${dossier.fullName} wants help applying for a job (${candidateRole || 'Target Role'} in ${candidateLocation || 'Remote / International'}).`,
         `Contact: Email ${dossier.email}, Phone ${dossier.phone}.`,
         hasCv
-          ? `- **CV / Resume:** 📎 \`${cvName}\` (Uploaded — do not draft a new one)`
+          ? `**CV / Resume:** Uploaded file available: \`${cvName}\`.`
           : formatDocStatus('CV / Resume', 'cv'),
         candidatePortfolio ? `- **Portfolio / LinkedIn:** ${candidatePortfolio}` : '',
         prereqFields.draftingNotes ? `Candidate Background & Info:\n${prereqFields.draftingNotes}` : '',
         hasCv
-          ? existingDocInstruction('Resume / CV', cvName)
+          ? `Use my uploaded CV (${cvName}) as-is to prepare matching job applications for my review.`
           : interviewInChat
             ? `I do not have a CV ready yet. Would you like me to interview you step-by-step to build a professional CV PDF, or would you prefer to upload your CV first? Please confirm before I draft anything.`
             : needsCvDraft
               ? `Please draft a clean, ATS-optimized Executive CV PDF from my background details for my review before submitting applications.`
-              : `Please review my uploaded CV and prepare matching applications for my approval.`,
+                : `I have not uploaded a CV and AI drafting is off. Ask me to upload my CV before preparing applications.`,
       ]
         .filter(Boolean)
         .join('\n');
@@ -2900,6 +2916,15 @@ export const App: React.FC = () => {
         size: file.size,
         dataUrl: reader.result as string,
       });
+      setPrereqDocs((prev) => ({
+        ...prev,
+        cv: {
+          fileName: file.name,
+          fileSize: file.size,
+          downloadUrl: undefined,
+          draftRequested: false,
+        },
+      }));
     };
     reader.readAsDataURL(file);
   };
@@ -3419,6 +3444,8 @@ export const App: React.FC = () => {
 
         const routedAgent =
           json.data?.routedAgentType || json.data?.orchestration?.routedAgent || agentOverride || 'SUPERVISOR';
+        const isJobPrerequisiteSubmission = content.includes('[JOB_PREREQUISITE_SUBMISSION]');
+        const jobCvWasUploaded = content.includes('[JOB_CV_UPLOADED]');
         const prereqKeyByAgent: Record<string, 'employment' | 'investors'> = {
           JOB_AGENT: 'employment',
           INVESTOR_AGENT: 'investors',
@@ -3438,6 +3465,7 @@ export const App: React.FC = () => {
           !hasCompiledCv &&
           !hasReviewableDeliverable &&
           !isSubmissionCompleted &&
+          !(isJobPrerequisiteSubmission && jobCvWasUploaded) &&
           Boolean(matchedPrereqKey) &&
           /\b(?:please provide|please fill|prerequisites|missing|upload your|to start|need your|share your|complete the|fill in the form)\b/i.test(
             assistantText,
@@ -3491,7 +3519,9 @@ export const App: React.FC = () => {
                       primary: true,
                     },
                   ]
-                : asksForPrerequisites && matchedPrereqKey
+                : isJobPrerequisiteSubmission && jobCvWasUploaded && !isSubmissionCompleted
+                  ? [{ label: '✅ Approve & Submit Applications', action: 'approve_submit', primary: true }]
+                  : asksForPrerequisites && matchedPrereqKey
                   ? [{ label: prereqLabelByKey[matchedPrereqKey] || '📋 Open Prerequisites Form', action: `open_prereq:${matchedPrereqKey}`, primary: true }]
                   : undefined;
 
@@ -6733,7 +6763,15 @@ export const App: React.FC = () => {
                       setPrereqFields((prev) => ({ ...prev, draftingNotes: patch.draftingNotes! }));
                     }
                   }}
-                  cvDoc={prereqDocs.cv || { draftRequested: false }}
+                  cvDoc={{
+                    ...(prereqDocs.cv || { draftRequested: false }),
+                    fileName: prereqDocs.cv?.draftRequested
+                      ? undefined
+                      : prereqDocs.cv?.fileName || uploadedCvFile?.name,
+                    fileSize: prereqDocs.cv?.draftRequested
+                      ? undefined
+                      : prereqDocs.cv?.fileSize || uploadedCvFile?.size,
+                  }}
                   onUploadCvFile={(file) => handlePrereqDocUpload('cv', file)}
                   onToggleDraftCv={() => togglePrereqDocDraft('cv')}
                   resolvePdfUrl={(doc) =>
@@ -8581,7 +8619,7 @@ export const App: React.FC = () => {
             <p className="text-sm text-slate-300" style={{ lineHeight: 1.55, marginBottom: '18px' }}>
               You have a completed Nexora practice interview recording ({Number(
                 nexoraRecording?.billedAmountUsd || 0,
-              ).toFixed(2)} charged · {nexoraRecording?.billedMinutes || 1} started minute(s)). Attach it to this application so employers can review it alongside your CV.
+              ).toFixed(2)} charged · {nexoraRecording?.billedMinutes || 1} started minute(s)). Do you want to share its video link with employers alongside your CV?
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <button

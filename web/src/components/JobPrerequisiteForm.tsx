@@ -218,6 +218,7 @@ export const JobPrerequisiteForm: React.FC<JobPrerequisiteFormProps> = ({
             </label>
             <button
               type="button"
+              aria-pressed={cvDoc.draftRequested}
               onClick={onToggleDraftCv}
               className={`prereq-doc-btn ${cvDoc.draftRequested ? 'active' : ''}`}
             >

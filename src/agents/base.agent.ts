@@ -433,7 +433,16 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
       }
     }
 
-    if (env.NODE_ENV === 'test' || this.needsReviewBeforeSubmit(context.userMessage, context)) {
+    const explicitlySelectedJobPrerequisiteCvDraft =
+      this.agentType === AgentType.JOB_AGENT &&
+      /\[job_prerequisite_submission\]/i.test(context.userMessage || '') &&
+      /\[draft_cv\]/i.test(context.userMessage || '');
+
+    if (
+      env.NODE_ENV === 'test' ||
+      this.needsReviewBeforeSubmit(context.userMessage, context) ||
+      explicitlySelectedJobPrerequisiteCvDraft
+    ) {
       const thinkStart = Date.now();
 
       // ==================================================================================
@@ -787,13 +796,15 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
 
       if (this.agentType === AgentType.JOB_AGENT && env.NODE_ENV !== 'test') {
         const msgLower = context.userMessage.toLowerCase();
+        const isJobPrerequisiteSubmission = msgLower.includes('[job_prerequisite_submission]');
         const wantsInterviewFirst = /\[interview_first\]|interview me\b/i.test(msgLower);
-        const wantsCvDraft =
-          msgLower.includes('[draft_cv]') ||
-          msgLower.includes('[redesign_with_ai]') ||
-          /\b(?:draft|create|generate|write|build|compile|redesign|regenerate)\b[^\n]{0,40}\b(?:my\s+)?(?:cv|resume)\b/i.test(
-            msgLower,
-          );
+        const wantsCvDraft = isJobPrerequisiteSubmission
+          ? msgLower.includes('[draft_cv]')
+          : msgLower.includes('[draft_cv]') ||
+            msgLower.includes('[redesign_with_ai]') ||
+            /\b(?:draft|create|generate|write|build|compile|redesign|regenerate)\b[^\n]{0,40}\b(?:my\s+)?(?:cv|resume)\b/i.test(
+              msgLower,
+            );
         const isExplicitEditOrRegen =
           cvEditOrRegenIntentRe.test(context.userMessage || '') ||
           (recentUserRequestedCvEdit && !/^(?:yes|ok|okay|approve|submit|apply|cancel|menu)\b/i.test(msgLower.trim()));
@@ -804,19 +815,28 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
         const hasSubstantialBackground = (context.userMessage || '').trim().length >= 160;
 
         // Check if a CV already exists for this user — if so, never auto-generate a new one
+        const resolvedUidForExistingCv = autonomousWorkerService.getSessionUserUid(context.customerId) || context.customerId;
         const existingCvForJob = platformStore
           .getState()
           .supportingDocuments.find(
-            (d) => d.userUid === context.customerId && d.docType === 'CV',
+            (d) =>
+              (d.userUid === resolvedUidForExistingCv || d.userUid === context.customerId) &&
+              d.docType === 'CV',
           );
+
+        // The prerequisite form's Draft with AI toggle is authoritative for this flow.
+        // Earlier draft requests in conversation history must not override an off toggle.
+        const shouldGenerateCv = isJobPrerequisiteSubmission
+          ? wantsCvDraft
+          : isExplicitEditOrRegen ||
+            msgLower.includes('[redesign_with_ai]') ||
+            (wantsCvDraft && hasSubstantialBackground);
 
         if (
           !wantsInterviewFirst &&
           !doNotDraft &&
-          !existingCvForJob?.storedFileName &&
-          (isExplicitEditOrRegen ||
-            msgLower.includes('[redesign_with_ai]') ||
-            (wantsCvDraft && hasSubstantialBackground))
+          (!existingCvForJob?.storedFileName || wantsCvDraft) &&
+          shouldGenerateCv
         ) {
           try {
             const resolvedUidJob =
