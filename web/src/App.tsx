@@ -10145,6 +10145,26 @@ export const App: React.FC = () => {
                 • <strong style={{ color: '#e2e8f0' }}>WALLET</strong> / <strong style={{ color: '#e2e8f0' }}>TOPUP</strong> — Synced balance &amp; 1-tap Paystack checkout
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowWhatsAppLinkModal(false);
+                syncAppUrl(getUrlForMainView(activeMainView));
+              }}
+              className="chat-action-btn primary"
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '12px 16px',
+                borderRadius: '10px',
+                fontSize: '13px',
+                fontWeight: 700,
+              }}
+            >
+              Done
+            </button>
           </div>
         </div>
       )}
