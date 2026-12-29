@@ -190,6 +190,7 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
   const showcaseModeRef = useRef(false);
   const showcasePausedRef = useRef(false);
   const showcaseTurnsRef = useRef(0);
+  const showcaseExpectedSpeakerRef = useRef<'nexora' | 'twin'>('nexora');
   const toolBusyRef = useRef(false);
   const nexoraSpeechBufRef = useRef('');
   const nexoraSpeechTimerRef = useRef<number | null>(null);
@@ -355,9 +356,12 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
     if (!cleanRequest) return { ok: false, message: 'I did not receive the task details. Please tell me what you would like Nexora to do.' };
     if (!userUid) return { ok: false, message: 'Please sign in to Nexora first so I can use your profile and start the right workflow.' };
     const activeReview = pendingJobReviewRef.current;
+    const isPitchOrBusinessProject =
+      /\b(?:pitch\s*deck|business\s*plan|investors?|fundrais(?:e|ing)|vc\b|vcs\b|venture|seed\s*round|pre-seed|grow\s*(?:my\s*)?business|b2b|leads?|clients?|customers?|outreach|partnerships?|startup|proposal|visa|relocat(?:e|ion)|scholarship|sop|statement\s*of\s*purpose|motivation\s*letter)\b/i.test(cleanRequest);
     const isBrowsingRoles =
-      /\b(?:jobs?|roles?|vacanc(?:y|ies)|companies|company|employers?|positions?|opportunit(?:y|ies)|careers?|employment|openings?|hiring|recruit(?:ers?|ing)?|investors?|vcs?|funding|grants?|scholarships?)\b/i.test(cleanRequest)
-      || /\b(?:browse|search|find|look for|show|list|match(?:ing)?|recommend|suggest)\b.{0,45}\b(?:openings?|work|companies|employers?|positions?|opportunities|careers?|roles?|jobs?|investors?|vcs?|grants?|scholarships?)\b/i.test(cleanRequest);
+      !isPitchOrBusinessProject &&
+      (/\b(?:jobs?|roles?|vacanc(?:y|ies)|companies|company|employers?|positions?|opportunit(?:y|ies)|careers?|employment|openings?|hiring|recruit(?:ers?|ing)?)\b/i.test(cleanRequest)
+      || /\b(?:browse|search|find|look for|show|list|match(?:ing)?|recommend|suggest)\b.{0,45}\b(?:openings?|work|companies|employers?|positions?|opportunities|careers?|roles?|jobs?)\b/i.test(cleanRequest));
     const isRefineOrNewSearch =
       Boolean(activeReview) &&
       (isBrowsingRoles || /\b(?:only|filter|instead|different|other|more|south africa|remote|react native|new search|search again|get me|try to get)\b/i.test(cleanRequest)) &&
@@ -418,12 +422,12 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
     const explicitlyRequestsCvEdit = /\b(?:draft|redesign|generate|create|rewrite|regenerate|edit|update)\b.{0,50}\b(?:my\s+)?(?:cv|resume)\b/i.test(cleanRequest)
       && !/\b(?:don't|do not|didn't|did not|never|without|not)\b.{0,80}\b(?:draft|redesign|generate|create|rewrite|regenerate|edit|update)\b.{0,50}\b(?:my\s+)?(?:cv|resume)\b/i.test(cleanRequest);
 
-    // CODE DECISION (not AI): when browsing roles, never send profileContext that may contain the CV.
-    // The backend must not receive the CV file/downloadUrl for a browse request.
+    // CODE DECISION (not AI): when browsing job roles, never send profileContext that may contain the CV.
+    // For Investor / Grow My Business / Visa / Scholarship projects, allow document generation and full profile context.
     const safeProfileContext = isBrowsingRoles ? undefined : profileContext;
     const documentHandling = isBrowsingRoles
       ? '[USE_CV_TO_BROWSE]\nRead the saved CV internally for matching only. Do not create or return the CV as a result, and do not submit or attach it to an employer while browsing.'
-      : (!isApprovalReply && !explicitlyRequestsCvEdit
+      : (!isApprovalReply && !explicitlyRequestsCvEdit && !isPitchOrBusinessProject
         ? '[DO_NOT_DRAFT_NEW_DOCUMENT]\nUse saved CV and supporting documents as-is. Do not create, rewrite, redesign, or replace any CV or resume.'
         : '');
     const requestWithProfile = [
@@ -498,19 +502,19 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
         }
       }
     }
-    const isResearchRequest =
+    const isJobSearchOnly =
       isBrowsingRoles ||
-      /\b(?:job|jobs|role|roles|vacanc|company|companies|employer|browse|search|find|look for|match(?:ing)?|recommend|suggest|openings?|hiring|recruit|investor|vc|funding|scholarship)\b/i.test(cleanRequest);
-    const requestsDocument = !isResearchRequest && /\b(?:cv|resume|document|pdf|cover letter|report|draft|redesign|generate)\b/i.test(cleanRequest);
-    const generated = requestsDocument ? (Array.isArray(data.generatedDocuments) ? data.generatedDocuments : data.generatedDocument ? [data.generatedDocument] : []) : [];
-    const nextArtifacts: CallArtifact[] = isResearchRequest
+      (!isPitchOrBusinessProject && /\b(?:job|jobs|role|roles|vacanc|company|companies|employer|browse|search|find|look for|match(?:ing)?|recommend|suggest|openings?|hiring|recruit)\b/i.test(cleanRequest));
+    const generated = isJobSearchOnly
+      ? []
+      : (Array.isArray(data.generatedDocuments) ? data.generatedDocuments : data.generatedDocument ? [data.generatedDocument] : []);
+    const nextArtifacts: CallArtifact[] = isJobSearchOnly
       ? []
       : generated
           .filter((doc: any) => doc?.fileName && doc?.downloadUrl)
-          // Never surface the user's own saved CV as a generated/browsed result —
-          // when the user asks to browse roles/companies, showing their CV back is wrong.
-          .filter((doc: any) => (currentCv?.downloadUrl ? String(doc.downloadUrl) !== currentCv.downloadUrl : true))
-          .filter((doc: any) => (currentCv?.fileName ? String(doc.fileName) !== currentCv.fileName : true))
+          // Never surface the user's own saved CV as a generated/browsed result unless they explicitly asked to edit/draft a CV.
+          .filter((doc: any) => (explicitlyRequestsCvEdit || !currentCv?.downloadUrl ? true : String(doc.downloadUrl) !== currentCv.downloadUrl))
+          .filter((doc: any) => (explicitlyRequestsCvEdit || !currentCv?.fileName ? true : String(doc.fileName) !== currentCv.fileName))
           .map((doc: any): CallArtifact => ({
             fileName: String(doc.fileName),
             downloadUrl: String(doc.downloadUrl),
@@ -639,24 +643,47 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
   const forwardShowcaseTurn = async (target: 'nexora' | 'twin', rawText: string) => {
     const text = rawText.trim();
     if (!text || !showcaseModeRef.current || showcasePausedRef.current) return;
+    const sender: 'nexora' | 'twin' = target === 'twin' ? 'nexora' : 'twin';
+    if (showcaseExpectedSpeakerRef.current !== sender) {
+      return;
+    }
     if (showcaseTurnsRef.current >= 18) {
       appendLine('system', 'Showcase reached 18 turns and paused automatically.');
       showcasePausedRef.current = true;
       setShowcasePaused(true);
       return;
     }
+    showcaseExpectedSpeakerRef.current = target;
+
+    // Wait briefly if the receiving agent is still finishing its connection handshake
+    for (let wait = 0; wait < 12; wait += 1) {
+      if (!showcaseModeRef.current || showcasePausedRef.current) return;
+      const targetReady =
+        target === 'nexora'
+          ? (selectedFace.provider === 'Nuance' ? nuanceRef.current?.state === 'connected' : Boolean(dailyRef.current && tavusConversationIdRef.current))
+          : (twinFace.provider === 'Nuance' ? twinNuanceRef.current?.state === 'connected' : Boolean(twinDailyRef.current && twinTavusConversationIdRef.current));
+      if (targetReady) break;
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+    }
+
     showcaseTurnsRef.current += 1;
 
     if (target === 'nexora') {
       if (selectedFace.provider === 'Nuance' && nuanceRef.current?.state === 'connected') {
         await nuanceRef.current.sendInterfaceEvent({
-          type: 'conversation.item.create',
-          item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+          type: 'response.create',
+          response: {
+            instructions: `The caller just said: "${text}". Respond naturally in 1-2 concise sentences as Nexora Agent, and call run_nexora_agent whenever they ask to browse, filter, select, or submit roles.`,
+          },
         }).catch(() => undefined);
-        await nuanceRef.current.sendInterfaceEvent({ type: 'response.create' }).catch(() => undefined);
-      } else if (dailyRef.current) {
+      } else if (dailyRef.current && tavusConversationIdRef.current) {
         dailyRef.current.sendAppMessage(
-          { message_type: 'conversation', event_type: 'conversation.respond', properties: { text } },
+          {
+            message_type: 'conversation',
+            event_type: 'conversation.respond',
+            conversation_id: tavusConversationIdRef.current,
+            properties: { text: `[Caller]: ${text}` },
+          },
           '*',
         );
       }
@@ -665,19 +692,25 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
 
     if (twinFace.provider === 'Nuance' && twinNuanceRef.current?.state === 'connected') {
       await twinNuanceRef.current.sendInterfaceEvent({
-        type: 'conversation.item.create',
-        item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+        type: 'response.create',
+        response: {
+          instructions: `The Nexora Agent just said: "${text}". Reply naturally in 1-2 concise sentences representing ${displayName || 'the user'} to accomplish your goal: ${twinGoal}`,
+        },
       }).catch(() => undefined);
-      await twinNuanceRef.current.sendInterfaceEvent({ type: 'response.create' }).catch(() => undefined);
-    } else if (twinDailyRef.current) {
+    } else if (twinDailyRef.current && twinTavusConversationIdRef.current) {
       twinDailyRef.current.sendAppMessage(
-        { message_type: 'conversation', event_type: 'conversation.respond', properties: { text } },
+        {
+          message_type: 'conversation',
+          event_type: 'conversation.respond',
+          conversation_id: twinTavusConversationIdRef.current,
+          properties: { text: `[Nexora Agent]: ${text}` },
+        },
         '*',
       );
     }
   };
 
-  const scheduleShowcaseFlush = (speaker: 'nexora' | 'twin') => {
+  const scheduleShowcaseFlush = (speaker: 'nexora' | 'twin', immediate = false) => {
     if (!showcaseModeRef.current) return;
     const timerRef = speaker === 'nexora' ? nexoraSpeechTimerRef : twinSpeechTimerRef;
     const bufRef = speaker === 'nexora' ? nexoraSpeechBufRef : twinSpeechBufRef;
@@ -685,7 +718,7 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
       if (speaker === 'nexora' && toolBusyRef.current) {
-        scheduleShowcaseFlush('nexora');
+        scheduleShowcaseFlush('nexora', false);
         return;
       }
       const text = bufRef.current.trim();
@@ -693,7 +726,7 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
       if (text) {
         void forwardShowcaseTurn(speaker === 'nexora' ? 'twin' : 'nexora', text);
       }
-    }, 1150);
+    }, immediate ? 250 : 1400);
   };
 
   const startNuanceCall = async () => {
@@ -721,12 +754,11 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
         setCallState('live');
         if (showcaseModeRef.current) {
           void conversation.user.muteAudio().catch(() => undefined);
-        } else {
-          void conversation.sendInterfaceEvent({
-            type: 'response.create',
-            response: { instructions: `Greet ${displayName || 'the user'} and ask what they would like Nexora to help them accomplish today. Do not present a task menu.` },
-          });
         }
+        void conversation.sendInterfaceEvent({
+          type: 'response.create',
+          response: { instructions: `Greet ${displayName || 'the user'} and ask what they would like Nexora to help them accomplish today. Do not present a task menu.` },
+        });
       }
       if (event.type === 'session-ended') setCallState('ended');
     });
@@ -741,7 +773,7 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
         }
       }
       if ((type === 'session.output_transcript.done' || type === 'response.done') && showcaseModeRef.current) {
-        scheduleShowcaseFlush('nexora');
+        scheduleShowcaseFlush('nexora', true);
       }
       if (type === 'session.input_transcript.completed' && event.transcript) appendLine('you', String(event.transcript));
       else if (type === 'session.input_transcript.delta' && event.delta) appendLine('you', String(event.delta), true);
@@ -806,7 +838,7 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
         const text = String(props.speech || props.text || '');
         if (text && (props.final !== false || type === 'conversation.utterance')) {
           appendLine(role === 'replica' ? 'agent' : 'you', text);
-          if (showcaseModeRef.current && role === 'replica' && props.final !== false && !toolBusyRef.current) {
+          if (showcaseModeRef.current && role === 'replica' && type === 'conversation.utterance' && !toolBusyRef.current) {
             void forwardShowcaseTurn('twin', text);
           }
         }
@@ -884,10 +916,6 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
         if (event.type === 'tracks-changed' || event.type === 'avatar-presented') attachTwinNuance();
         if (event.type === 'avatar-presented') {
           void twinConv.user.muteAudio().catch(() => undefined);
-          void twinConv.sendInterfaceEvent({
-            type: 'response.create',
-            response: { instructions: `Greet the Nexora agent and start with your goal: ${twinGoal}` },
-          });
         }
       });
       twinConv.onInterfaceEvent((event) => {
@@ -899,7 +927,7 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
           scheduleShowcaseFlush('twin');
         }
         if (type === 'session.output_transcript.done' || type === 'response.done') {
-          scheduleShowcaseFlush('twin');
+          scheduleShowcaseFlush('twin', true);
         }
       });
       await twinConv.connect();
@@ -952,7 +980,7 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
       const props = payload?.properties || payload?.event?.properties || {};
       if ((type === 'conversation.utterance' || type === 'conversation.utterance.streaming') && String(props.role || '').toLowerCase() === 'replica') {
         const text = String(props.speech || props.text || '');
-        if (text && props.final !== false) {
+        if (text && type === 'conversation.utterance') {
           appendLine('you', text);
           void forwardShowcaseTurn('nexora', text);
         }
@@ -972,6 +1000,7 @@ export const NexoraAgentCallWidget: React.FC<AgentCallWidgetProps> = ({
     showcaseModeRef.current = isAdmin && showcaseMode;
     showcasePausedRef.current = false;
     showcaseTurnsRef.current = 0;
+    showcaseExpectedSpeakerRef.current = 'nexora';
     nexoraSpeechBufRef.current = '';
     twinSpeechBufRef.current = '';
     setShowcasePaused(false);

@@ -1133,9 +1133,11 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       const senderJid = `${digits}@s.whatsapp.net`;
       const resolvedDisplayName = body.displayName || body.customerName || 'Web Console User';
       let resolvedText = body.text || body.message || '';
+      const wantsDocDraftForProject = /\b(?:create|draft|build|generate|make|prepare|write)\b.{0,45}\b(?:pitch\s*deck|business\s*plan|proposal|dossier|sop|motivation\s*letter|cv|resume)\b/i.test(resolvedText);
       const isAgentCallBrowseRequest =
         body.agentCall === true &&
-        /\b(?:jobs?|roles?|vacanc(?:y|ies)|companies|company|employers?|positions?|opportunit(?:y|ies)|careers?|employment|openings?|hiring|recruit(?:ers?|ing)?|investors?|vcs?|funding|grants?|scholarships?)\b/i.test(
+        !wantsDocDraftForProject &&
+        /\b(?:jobs?|roles?|vacanc(?:y|ies)|companies|company|employers?|positions?|opportunit(?:y|ies)|careers?|employment|openings?|hiring|recruit(?:ers?|ing)?)\b/i.test(
           resolvedText,
         );
 
@@ -1258,14 +1260,18 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       const preferredAgent =
         body.agentType && validAgentTypes.has(body.agentType)
           ? (body.agentType as any)
-          : isAgentCallBrowseRequest
-            ? /\b(?:investors?|vcs?|funding|venture)\b/i.test(resolvedText)
+          : body.agentCall === true
+            ? /\b(?:pitch\s*deck|business\s*plan|investors?|vcs?|funding|fundrais|venture|seed\s*round|pre-seed)\b/i.test(resolvedText)
               ? 'INVESTOR_AGENT'
-              : /\b(?:scholarships?|universit(?:y|ies)|admissions?)\b/i.test(resolvedText)
-                ? 'EDUCATION_AGENT'
-                : /\b(?:visas?|relocat(?:e|ion)|immigrat(?:e|ion)|sponsors?)\b/i.test(resolvedText)
-                  ? 'VISA_AGENT'
-                  : 'JOB_AGENT'
+              : /\b(?:grow\s*(?:my\s*)?business|b2b|leads?|clients?|customers?|outreach|partnerships?|sales)\b/i.test(resolvedText)
+                ? 'BUSINESS_AGENT'
+                : /\b(?:scholarships?|universit(?:y|ies)|admissions?|sop|statement\s*of\s*purpose)\b/i.test(resolvedText)
+                  ? 'EDUCATION_AGENT'
+                  : /\b(?:visas?|relocat(?:e|ion)|immigrat(?:e|ion)|sponsors?|work\s*permit)\b/i.test(resolvedText)
+                    ? 'VISA_AGENT'
+                    : isAgentCallBrowseRequest || /\b(?:jobs?|roles?|vacanc(?:y|ies)|cv|resume|hiring|employers?)\b/i.test(resolvedText)
+                      ? 'JOB_AGENT'
+                      : undefined
             : undefined;
 
       // Enforce credit limit before dispatching autonomous submissions

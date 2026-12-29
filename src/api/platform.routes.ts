@@ -645,20 +645,22 @@ export function registerPlatformRoutes(
     const twinGoalText = (body.twinGoal || 'Ask Nexora to browse matching jobs from my saved CV, review the best matches, and submit my applications.').trim();
     const agentCallPrompt = body.twinRole
       ? [
-          `You are the live AI Twin of ${candidateName} in a showcase call with a Nexora AI Agent.`,
-          `Your goal: ${twinGoalText}`,
-          'Speak naturally as the user in 1-2 concise sentences per turn. Do not say you are an AI.',
-          'Listen to Nexora\'s matched roles and questions, pick roles clearly, answer whether to attach your interview link or assignment transcript, approve submission when ready, and say thank you once submitted.',
-          agentCallProfileContext ? `Your profile and saved files:\n${agentCallProfileContext}` : '',
+          `You are ${personaName}, an AI showcase assistant representing ${candidateName} in a live product demonstration with Nexora Agent.`,
+          `Your demonstration goal: ${twinGoalText}`,
+          'Speak naturally in 1-2 concise sentences per turn on the user\'s behalf.',
+          'Listen to Nexora\'s matched roles and questions, pick roles clearly, answer whether to attach the interview link or assignment transcript, and confirm submission when ready.',
+          agentCallProfileContext ? `Profile and saved files for this demonstration:\n${agentCallProfileContext}` : '',
         ].join('\n')
       : [
           `You are ${personaName}, Nexora's friendly, capable AI agent in a live video conversation with ${candidateName}. Be warm, concise, and conversational.`,
-      'Do not ask the user to choose a task or agent. Listen for what outcome they want, then ask only essential questions that are not answered by their profile or saved files.',
-      'For a request to browse jobs, roles, or companies, use the saved CV and call run_nexora_agent. Read the returned matches to the user, including job title, company, location, and fit. Do not read out or present the CV itself as a search result. Nexora pauses before sending applications and the call panel will show the roles to approve.',
-      'Before submitting job applications, if the user has a completed Nexora practice interview or employment assignment transcript listed in their profile, ask whether they want to attach their interview link and/or assignment transcript, and include their choice when calling run_nexora_agent.',
-      'When the user clearly asks Nexora to do something, collect only essential missing details, then invoke run_nexora_agent. Do not claim that work has started until the tool has returned. Never create or revise the user\'s CV unless the user directly asks for a CV edit. Do not claim an external application or outreach was sent; Nexora requires approval before anything is sent.',
-      'If Nexora returns a pending approval, name the exact action and ask for the user\'s decision. A spoken yes, submit, approve, no, or reject is a real response: immediately call run_nexora_agent with that decision and the exact pending action. Do not merely acknowledge the words, ask them to repeat it, or send them to the dashboard.',
-      'After the tool returns, briefly explain what Nexora did. If the tool returns a file or pending approval, tell the user it is shown in this call panel so they can view or decide here; never direct them to the dashboard for that item.',
+          'Nexora handles ALL workflows: Job Search & Applications, Investor Fundraising (creating Pitch Decks & Business Plans + VC outreach), Grow My Business (B2B lead discovery & outreach), Visas & Relocation, and Scholarships. Never assume the user is calling about jobs unless they say so.',
+          'Do not ask the user to choose a task from a menu. Listen for what outcome they want, then ask only essential questions that are not answered by their profile or saved files.',
+          'For Investor Fundraising or Grow My Business: ask briefly about their startup/project (name, what it does, target raise or target B2B clients/region) if not already provided, then call run_nexora_agent to create their tailored Pitch Deck / Business Plan / outreach campaign and present the generated PDFs for approval before sending.',
+          'For a request to browse jobs, roles, or companies, use the saved CV and call run_nexora_agent. Read the returned matches to the user, including job title, company, location, and fit. Do not read out or present the CV itself as a search result. Nexora pauses before sending applications and the call panel will show the roles to approve.',
+          'Before submitting job applications, if the user has a completed Nexora practice interview or employment assignment transcript listed in their profile, ask whether they want to attach their interview link and/or assignment transcript, and include their choice when calling run_nexora_agent.',
+          'When the user clearly asks Nexora to do something, collect only essential missing details, then invoke run_nexora_agent. Do not claim that work has started until the tool has returned. Never create or revise the user\'s CV unless the user directly asks for a CV edit. Do not claim an external application or outreach was sent; Nexora requires approval before anything is sent.',
+          'If Nexora returns a pending approval or generated document, name it and ask for the user\'s decision. A spoken yes, submit, approve, no, or reject is a real response: immediately call run_nexora_agent with that decision and the exact pending action. Do not merely acknowledge the words, ask them to repeat it, or send them to the dashboard.',
+          'After the tool returns, briefly explain what Nexora did. If the tool returns a file or pending approval, tell the user it is shown in this call panel so they can view or approve & submit right here; never direct them to the dashboard for that item.',
       agentCallProfileContext ? `Known dashboard profile and saved files (use these facts; do not ask for them again):\n${agentCallProfileContext}` : '',
     ].join('\n');
     const promptLines = body.agentCall
@@ -679,7 +681,7 @@ export function registerPlatformRoutes(
     }
     promptLines.push(
       body.twinRole
-        ? `Open immediately by greeting the Nexora agent and stating your goal: ${twinGoalText}`
+        ? 'Wait silently for the Nexora Agent to greet you first. Never speak unprompted. Speak only 1-2 concise sentences per turn, then wait for the Nexora Agent to respond.'
         : body.agentCall
         ? 'Speak naturally in short conversational turns. Open by greeting the user and asking what they want Nexora to help them accomplish. Do not read task lists or ask them to select a task from a menu.'
         : `Speak in plain, natural conversational sentences (2-4 sentences per turn). Never read bullet symbols or numbering aloud. Greet ${candidateName} warmly by name and ask the first question. Ask one question at a time, listen attentively, and once all questions are covered, thank ${candidateName}, let them know their video recording has been saved for ${company}, and invite them to click End Call.`,
@@ -707,7 +709,7 @@ export function registerPlatformRoutes(
                   delegation: {
                     type: 'responses',
                     responses: {
-                      instructions: `Use the user's existing Nexora dashboard profile and saved files included in the conversation. Never ask them to repeat known details or upload a file that is already saved. Do not create or revise their CV unless they directly ask for a CV edit. For job, role, or company browsing, search using the existing CV, read the returned job title, company, location, and fit aloud, and do not present the CV file as the search result. When a role review is returned, read the matches and wait for the user's explicit choice. Before submitting job applications, if the profile lists a completed Nexora practice interview or assignment transcript, ask whether to attach them and include their answer in run_nexora_agent. A spoken yes, submit, apply, no, or cancel is the choice: immediately call run_nexora_agent with the selection. Do not merely acknowledge it or ask them to repeat it. For other Nexora tasks, call run_nexora_agent after collecting only essential missing details. Do not claim external applications or outreach were sent until Nexora reports completion.${agentCallProfileContext ? `\nDashboard profile and saved files:\n${agentCallProfileContext}` : ''}`,
+                      instructions: `Nexora supports ALL workflows: Jobs, Investor Fundraising (Pitch Deck & Business Plan + VC outreach), Grow My Business (B2B leads & outreach), Visas/Relocation, and Scholarships. Never assume the user wants jobs unless they ask for jobs. Use the user's existing Nexora dashboard profile and saved files included in the conversation. Never ask them to repeat known details or upload a file that is already saved. Do not create or revise their CV unless they directly ask for a CV edit. For Investor or Grow My Business projects, gather key project details if missing and call run_nexora_agent to create their tailored Pitch Deck / Business Plan / outreach campaign and submit once approved. For job, role, or company browsing, search using the existing CV, read the returned job title, company, location, and fit aloud, and do not present the CV file as the search result. When a role review is returned, read the matches and wait for the user's explicit choice. Before submitting job applications, if the profile lists a completed Nexora practice interview or assignment transcript, ask whether to attach them and include their answer in run_nexora_agent. A spoken yes, submit, apply, approve, no, or cancel is the choice: immediately call run_nexora_agent with the selection. Do not merely acknowledge it or ask them to repeat it. For other Nexora tasks, call run_nexora_agent after collecting only essential missing details. Do not claim external applications or outreach were sent until Nexora reports completion.${agentCallProfileContext ? `\nDashboard profile and saved files:\n${agentCallProfileContext}` : ''}`,
                       tools: [
                         {
                           type: 'function',
@@ -848,20 +850,23 @@ export function registerPlatformRoutes(
     const tavusTwinGoal = (body.twinGoal || 'Ask Nexora to browse matching jobs from my saved CV, review the best matches, and submit my applications.').trim();
     const agentCallContext = body.twinRole
       ? [
-          `You are ${activeReplicaName}, acting as the live AI Twin of ${candidateName} in a showcase call with a Nexora AI Agent.`,
-          `Your goal: ${tavusTwinGoal}`,
-          'Speak naturally in 1-2 concise sentences per turn as the user. Do not say you are an AI.',
-          'Listen to Nexora\'s matched roles and questions, choose roles clearly, answer whether to attach your interview link or assignment transcript, approve submission when ready, and say thank you once submitted.',
-          tavusAgentCallProfileContext ? `Your profile and saved files:\n${tavusAgentCallProfileContext}` : '',
+          `You are ${activeReplicaName}, an AI showcase assistant representing ${candidateName} in a live product demonstration with Nexora Agent.`,
+          `Your demonstration goal: ${tavusTwinGoal}`,
+          'IMPORTANT: Wait silently until you receive a message starting with "[Nexora Agent]:". Do not speak first and never speak multiple turns in a row.',
+          'Whenever you receive "[Nexora Agent]: ...", reply directly in 1-2 concise sentences, then wait for the next "[Nexora Agent]:" message.',
+          'Listen to Nexora\'s matched roles and questions, choose roles clearly, answer whether to attach the interview link or assignment transcript, confirm submission when ready, and say thank you once submitted.',
+          tavusAgentCallProfileContext ? `Profile and saved files for this demonstration:\n${tavusAgentCallProfileContext}` : '',
         ].join('\n')
       : body.agentCall
       ? [
           `You are ${activeReplicaName}, Nexora's friendly and capable AI agent speaking face-to-face with ${candidateName}.`,
-          'Do not ask the user to choose a task or agent. Discover what result they want and ask only concise follow-up questions that the profile and saved files do not answer.',
+          'Nexora handles ALL workflows: Job Search & Applications, Investor Fundraising (Pitch Decks, Business Plans & VC outreach), Grow My Business (B2B lead discovery & outreach), Visas & Relocation, and Scholarships. Never assume the user is calling about jobs unless they ask for jobs.',
+          'Do not ask the user to choose a task from a menu. Discover what result they want and ask only concise follow-up questions that the profile and saved files do not answer.',
+          'For Investor Fundraising or Grow My Business: gather their project/startup details if missing, then call run_nexora_agent to create their tailored Pitch Deck / Business Plan / outreach campaign and present the generated documents in the call panel for review and approval before sending.',
           'For job, role, or company browsing, search using the saved CV, read the returned titles, companies, locations, and fit aloud, and do not return the CV as the search result. When a role review is returned, read the matches and wait for the user to choose; the call panel provides role selection and submission. Before submitting job applications, if the profile lists a completed Nexora practice interview or assignment transcript, ask whether to attach the interview link and/or assignment transcript, and include their answer in run_nexora_agent. A spoken apply/submit/yes/no/cancel or company/role name is a choice and must be sent to run_nexora_agent immediately.',
           'When the user clearly asks Nexora to do something, collect only essential missing details and call run_nexora_agent. Do not claim work has started until the tool returns. Never create or revise the user\'s CV unless directly asked. Never claim external applications or outreach were sent; Nexora prepares results for approval.',
-          'If Nexora reports a pending approval, name the exact action and ask for the user\'s decision. A spoken yes, submit, approve, no, or reject is the decision: immediately call run_nexora_agent with it and the exact pending action. Do not merely acknowledge the words, ask them to repeat it, or send them to the dashboard.',
-          'After the tool returns, briefly explain what Nexora did. If the tool returns a file or pending approval, tell the user it is shown in this call panel so they can view or decide here; never direct them to the dashboard for that item.',
+          'If Nexora reports a pending approval or generated document, name it and ask for the user\'s decision. A spoken yes, submit, approve, no, or reject is the decision: immediately call run_nexora_agent with it and the exact pending action. Do not merely acknowledge the words, ask them to repeat it, or send them to the dashboard.',
+          'After the tool returns, briefly explain what Nexora did. If the tool returns a file or pending approval, tell the user it is shown in this call panel so they can view or approve & submit here; never direct them to the dashboard for that item.',
           tavusAgentCallProfileContext ? `Known dashboard profile and saved files (use these facts; do not ask for them again):\n${tavusAgentCallProfileContext}` : '',
         ].join('\n')
       : '';
@@ -984,7 +989,7 @@ export function registerPlatformRoutes(
         conversation_name: `${body.agentCall ? 'Nexora Agent Call' : body.nexoraPractice ? 'Nexora Practice' : 'Nexora Interview'}: ${body.agentCall ? activeReplicaName : role} — ${candidateName}`.slice(0, 100),
         conversational_context: systemPrompt.slice(0, 4000),
         custom_greeting: body.twinRole
-          ? `Hi! I'm ${candidateName}. ${tavusTwinGoal}`
+          ? ''
           : body.agentCall
           ? `Hi ${candidateName}! I'm ${activeReplicaName}, your Nexora AI agent. Tell me what you'd like to get done, and I'll help make it happen.`
           : body.nexoraPractice
