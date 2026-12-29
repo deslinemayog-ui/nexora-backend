@@ -12,6 +12,10 @@ import {
   ExecuteAgentTurnInput,
   ExecuteAgentTurnOutput,
 } from './openclaw.types';
+import {
+  getAiProviderConfig,
+  resolveAiProviderForConfig,
+} from '../tools/ai-provider-config.service';
 
 export interface NoopAiClient {
   connect(): Promise<void>;
@@ -226,6 +230,7 @@ export class OpenClawService {
     isConnected: () => false,
   };
   private customExecutor?: CustomTurnExecutor;
+  private paidAccountChecker?: (customerId: string) => Promise<boolean>;
 
   constructor(_unusedClient?: unknown, customExecutor?: CustomTurnExecutor) {
     this.customExecutor = customExecutor;
@@ -233,6 +238,10 @@ export class OpenClawService {
 
   public setCustomExecutor(executor: CustomTurnExecutor | undefined): void {
     this.customExecutor = executor;
+  }
+
+  public bindPaidAccountChecker(checker: (customerId: string) => Promise<boolean>): void {
+    this.paidAccountChecker = checker;
   }
 
   public getClient(): NoopAiClient {
@@ -316,7 +325,18 @@ export class OpenClawService {
       timestamp: new Date(),
     });
 
-    const geminiApiKey = (process.env.GEMINI_API_KEY || process.env.GEMINI_LIVE_API_KEY || '').trim();
+    const aiCfg = await getAiProviderConfig().catch(() => null);
+    const isPaidOrAdmin = this.paidAccountChecker
+      ? await this.paidAccountChecker(input.customerId).catch(() => false)
+      : false;
+    const preferredProvider = aiCfg ? resolveAiProviderForConfig(aiCfg, isPaidOrAdmin) : 'gemini';
+
+    const geminiApiKey = (
+      aiCfg?.geminiApiKey ||
+      process.env.GEMINI_API_KEY ||
+      process.env.GEMINI_LIVE_API_KEY ||
+      ''
+    ).trim();
     const allowGeminiInTest = process.env.NEXORA_ENABLE_GEMINI_IN_TEST === 'true';
     const canUseGemini =
       Boolean(geminiApiKey) &&
@@ -396,25 +416,13 @@ export class OpenClawService {
       return null;
     };
 
-    const geminiResult = canUseGemini
-      ? await tryGeminiDirect(Math.max(45000, input.timeoutMs ?? 60000))
-      : null;
-
-    if (geminiResult) {
-      input.onProgress?.({
-        runId: geminiResult.runId,
-        sessionKey: input.sessionKey,
-        customerId: input.customerId,
-        state: 'completed',
-        deltaText: geminiResult.responseText,
-        timestamp: new Date(),
-      });
-      return geminiResult;
-    }
-
     const nvidiaApiKey =
-      env.NODE_ENV !== 'test' || allowGeminiInTest ? process.env.NVIDIA_API_KEY?.trim() : '';
-    if (nvidiaApiKey) {
+      env.NODE_ENV !== 'test' || allowGeminiInTest
+        ? (aiCfg?.nvidiaApiKey || process.env.NVIDIA_API_KEY || '').trim()
+        : '';
+
+    const tryNvidiaDirect = async (): Promise<ExecuteAgentTurnOutput | null> => {
+      if (!nvidiaApiKey) return null;
       const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
         { role: 'system', content: securityPreamble },
         ...(input.conversationContext ?? []),
@@ -468,6 +476,37 @@ export class OpenClawService {
           logger.debug({ nimErr, nvidiaModel }, 'Direct NVIDIA NIM API call failed; trying next model');
         }
       }
+      return null;
+    };
+
+    const emitCompleted = (res: ExecuteAgentTurnOutput): ExecuteAgentTurnOutput => {
+      input.onProgress?.({
+        runId: res.runId,
+        sessionKey: input.sessionKey,
+        customerId: input.customerId,
+        state: 'completed',
+        deltaText: res.responseText,
+        timestamp: new Date(),
+      });
+      return res;
+    };
+
+    if (preferredProvider === 'nvidia') {
+      const nvidiaResult = await tryNvidiaDirect();
+      if (nvidiaResult) return emitCompleted(nvidiaResult);
+
+      const geminiFallback = canUseGemini
+        ? await tryGeminiDirect(Math.max(45000, input.timeoutMs ?? 60000))
+        : null;
+      if (geminiFallback) return emitCompleted(geminiFallback);
+    } else {
+      const geminiResult = canUseGemini
+        ? await tryGeminiDirect(Math.max(45000, input.timeoutMs ?? 60000))
+        : null;
+      if (geminiResult) return emitCompleted(geminiResult);
+
+      const nvidiaFallback = await tryNvidiaDirect();
+      if (nvidiaFallback) return emitCompleted(nvidiaFallback);
     }
 
     if (env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') {

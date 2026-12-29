@@ -60,6 +60,10 @@ import {
   getVideoAgentConfig,
   updateVideoAgentConfig,
 } from '../tools/video-agent-config.service';
+import {
+  getAiProviderConfig,
+  updateAiProviderConfig,
+} from '../tools/ai-provider-config.service';
 import { visaRelocationService } from '../tools/visa-relocation.service';
 import { paystackService } from '../tools/paystack.service';
 import { downloadFromFirebaseStorage } from '../tools/firebase-storage.service';
@@ -553,6 +557,58 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           enableAdzuna: updated.enableAdzuna,
           enableJooble: updated.enableJooble,
           enableLinkedInGuest: updated.enableLinkedInGuest,
+          updatedAt: updated.updatedAt,
+        },
+      };
+    },
+  );
+
+  // 2a-config. Firebase-backed AI Provider routing (`nexora_system_config/ai_providers`)
+  app.get(
+    '/api/v1/admin/ai-provider-config',
+    { preHandler: [requireAdminOrFirebaseAdminAuth] },
+    async () => {
+      const cfg = await getAiProviderConfig(true);
+      const mask = (v: string) => (v ? `${v.slice(0, 4)}***${v.slice(-4)} (set)` : '');
+      return {
+        ok: true,
+        data: {
+          defaultProvider: cfg.defaultProvider,
+          paidUsersProvider: cfg.paidUsersProvider,
+          freeUsersProvider: cfg.freeUsersProvider,
+          hasGeminiApiKey: Boolean(cfg.geminiApiKey),
+          hasNvidiaApiKey: Boolean(cfg.nvidiaApiKey),
+          geminiApiKeyPreview: mask(cfg.geminiApiKey),
+          nvidiaApiKeyPreview: mask(cfg.nvidiaApiKey),
+          updatedAt: cfg.updatedAt,
+        },
+      };
+    },
+  );
+
+  app.patch(
+    '/api/v1/admin/ai-provider-config',
+    { preHandler: [requireAdminOrFirebaseAdminAuth] },
+    async (request) => {
+      const body = z
+        .object({
+          defaultProvider: z.enum(['gemini', 'nvidia']).optional(),
+          paidUsersProvider: z.enum(['gemini', 'nvidia']).optional(),
+          freeUsersProvider: z.enum(['gemini', 'nvidia']).optional(),
+          geminiApiKey: z.string().optional(),
+          nvidiaApiKey: z.string().optional(),
+        })
+        .parse(request.body ?? {});
+
+      const updated = await updateAiProviderConfig(body);
+      return {
+        ok: true,
+        data: {
+          defaultProvider: updated.defaultProvider,
+          paidUsersProvider: updated.paidUsersProvider,
+          freeUsersProvider: updated.freeUsersProvider,
+          hasGeminiApiKey: Boolean(updated.geminiApiKey),
+          hasNvidiaApiKey: Boolean(updated.nvidiaApiKey),
           updatedAt: updated.updatedAt,
         },
       };

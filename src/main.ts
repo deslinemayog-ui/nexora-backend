@@ -17,6 +17,7 @@ import { NotificationService } from './notifications/notification.service';
 import { OpenClawService, CustomTurnExecutor } from './openclaw/openclaw.service';
 import { setCvMatcherOpenClawService } from './tools/cv-ai-matcher.service';
 import { autopilotService } from './tools/autopilot.service';
+import { autonomousWorkerService } from './tools/autonomous-worker.service';
 import { ProjectService } from './projects/project.service';
 import { QueueService } from './queues/queue.service';
 import { redisManager } from './queues/redis.connection';
@@ -49,6 +50,11 @@ export async function createNexoraApplication(options: CreateNexoraApplicationOp
 
   const whatsappService = new WhatsAppService(options.whatsappProvider);
   const openclawService = new OpenClawService(undefined, options.openclawExecutor);
+  openclawService.bindPaidAccountChecker(async (customerId: string) => {
+    const userUid = autonomousWorkerService.getSessionUserUid(customerId);
+    const contact = autonomousWorkerService.getSessionRealContact(customerId);
+    return repository.hasLoadedPaidAccount(customerId, userUid, contact?.email);
+  });
   setCvMatcherOpenClawService(openclawService);
   autopilotService.bindRepository(repository);
   autopilotService.bindWhatsAppService(whatsappService);

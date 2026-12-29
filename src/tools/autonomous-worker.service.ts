@@ -437,6 +437,12 @@ export class AutonomousWorkerService {
     if (customerId) this.sessionRealContacts.set(customerId, contact);
   }
 
+  public getSessionRealContact(
+    customerId?: string,
+  ): { email?: string; phone?: string } | undefined {
+    return customerId ? this.sessionRealContacts.get(customerId) : undefined;
+  }
+
   public registerVerificationCallback(
     customerId: string,
     cb: (req: InteractiveVerificationRequest) => Promise<InteractiveVerificationResponse>,
