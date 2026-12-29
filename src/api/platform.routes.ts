@@ -15,6 +15,7 @@ import { runExclusiveScheduledJob } from '../utils/scheduler-lock';
 import { NexoraRepository } from '../database/repository';
 import { AgentType } from '../database/types';
 import { hireAgentService } from '../modules/hire-agent/hire-agent.service';
+import { getNuanceApiConfig, getTavusApiKey } from '../tools/video-agent-config.service';
 
 export function registerPlatformRoutes(
   app: FastifyInstance,
@@ -579,18 +580,24 @@ export function registerPlatformRoutes(
 
   // ==================== NUANCE LABS AI VIDEO PERSONA SESSION TOKEN ====================
   app.post('/api/v1/nuance/session-token', async (request, reply) => {
-    const nuanceKey = (process.env.NUANCE_API_KEY || '').trim();
+    const nuanceCfg = await getNuanceApiConfig();
+    const nuanceKey = nuanceCfg.apiKey;
     if (!nuanceKey) {
-      return reply.status(503).send({ ok: false, error: 'NUANCE_API_KEY is not configured on the server.' });
+      return reply.status(503).send({ ok: false, error: 'NUANCE_API_KEY is not configured in Firestore (nexora_system_config/video_agents) or on the server.' });
     }
     const body = z
       .object({
         userUid: z.string().min(1),
         interviewId: z.string().optional(),
-        personaId: z.enum(['sam', 'sonia', 'mira']).default('sonia'),
+        // This deployment currently exposes only the Mira persona.
+        personaId: z.literal('mira').default('mira'),
         role: z.string().optional(),
         companyName: z.string().optional(),
         candidateName: z.string().optional(),
+        profileContext: z.string().max(10000).optional(),
+        agentCall: z.boolean().optional(),
+        twinRole: z.boolean().optional(),
+        twinGoal: z.string().max(1500).optional(),
       })
       .parse(request.body || {});
 
@@ -598,6 +605,24 @@ export function registerPlatformRoutes(
     const scheduled = body.interviewId
       ? platformStore.getState().interviews.find((iv) => iv.id === body.interviewId)
       : undefined;
+    if (body.agentCall && scheduled) {
+      return reply.status(400).send({ ok: false, error: 'Nexora Agent Calls cannot be attached to a scheduled employer interview.' });
+    }
+    if (body.agentCall) {
+      const accountEmail = (request as any).firebaseAccount?.email as string | undefined;
+      if (body.twinRole && accountEmail?.trim().toLowerCase() !== 'mickylyricalkartel@gmail.com') {
+        return reply.status(403).send({ ok: false, error: 'AI Twin showcase mode is restricted to admin.' });
+      }
+      const allowed = deps.repository
+        ? await deps.repository.hasLoadedPaidAccount(body.userUid, body.userUid, accountEmail)
+        : accountEmail?.trim().toLowerCase() === 'mickylyricalkartel@gmail.com';
+      if (!allowed) {
+        return reply.status(403).send({
+          ok: false,
+          error: 'Live AI Video Agent calls are available to admin and accounts that have loaded credits. Please top up your wallet to unlock this feature.',
+        });
+      }
+    }
     if (scheduled) {
       const allowed = 1 + (scheduled.maxRetakes ?? 0);
       const used = scheduled.attemptsUsed ?? (scheduled.status === 'COMPLETED' ? 1 : 0);
@@ -609,18 +634,39 @@ export function registerPlatformRoutes(
       }
     }
 
-    const personaName =
-      body.personaId === 'sam' ? 'Sam' : body.personaId === 'mira' ? 'Mira' : 'Sonia';
+    const personaName = 'Mira';
     const role = scheduled?.jobTitle || body.role || 'Senior Professional';
     const company = scheduled?.companyName || body.companyName || 'Nexora AI Partner';
     const candidateName = scheduled?.candidateName || body.candidateName || 'Candidate';
     const employerQuestions = scheduled?.aiQuestions || scheduled?.interviewerNotes || '';
     const instructions = scheduled?.instructions || '';
 
-    const promptLines = [
+    const agentCallProfileContext = body.profileContext?.trim().slice(0, 1500);
+    const twinGoalText = (body.twinGoal || 'Ask Nexora to browse matching jobs from my saved CV, review the best matches, and submit my applications.').trim();
+    const agentCallPrompt = body.twinRole
+      ? [
+          `You are the live AI Twin of ${candidateName} in a showcase call with a Nexora AI Agent.`,
+          `Your goal: ${twinGoalText}`,
+          'Speak naturally as the user in 1-2 concise sentences per turn. Do not say you are an AI.',
+          'Listen to Nexora\'s matched roles and questions, pick roles clearly, answer whether to attach your interview link or assignment transcript, approve submission when ready, and say thank you once submitted.',
+          agentCallProfileContext ? `Your profile and saved files:\n${agentCallProfileContext}` : '',
+        ].join('\n')
+      : [
+          `You are ${personaName}, Nexora's friendly, capable AI agent in a live video conversation with ${candidateName}. Be warm, concise, and conversational.`,
+      'Do not ask the user to choose a task or agent. Listen for what outcome they want, then ask only essential questions that are not answered by their profile or saved files.',
+      'For a request to browse jobs, roles, or companies, use the saved CV and call run_nexora_agent. Read the returned matches to the user, including job title, company, location, and fit. Do not read out or present the CV itself as a search result. Nexora pauses before sending applications and the call panel will show the roles to approve.',
+      'Before submitting job applications, if the user has a completed Nexora practice interview or employment assignment transcript listed in their profile, ask whether they want to attach their interview link and/or assignment transcript, and include their choice when calling run_nexora_agent.',
+      'When the user clearly asks Nexora to do something, collect only essential missing details, then invoke run_nexora_agent. Do not claim that work has started until the tool has returned. Never create or revise the user\'s CV unless the user directly asks for a CV edit. Do not claim an external application or outreach was sent; Nexora requires approval before anything is sent.',
+      'If Nexora returns a pending approval, name the exact action and ask for the user\'s decision. A spoken yes, submit, approve, no, or reject is a real response: immediately call run_nexora_agent with that decision and the exact pending action. Do not merely acknowledge the words, ask them to repeat it, or send them to the dashboard.',
+      'After the tool returns, briefly explain what Nexora did. If the tool returns a file or pending approval, tell the user it is shown in this call panel so they can view or decide here; never direct them to the dashboard for that item.',
+      agentCallProfileContext ? `Known dashboard profile and saved files (use these facts; do not ask for them again):\n${agentCallProfileContext}` : '',
+    ].join('\n');
+    const promptLines = body.agentCall
+      ? [agentCallPrompt]
+      : [
       `You are ${personaName}, a warm, sharp, human-like senior interviewer representing ${company} on Nexora AI.`,
       `You are conducting a live face-to-face video interview with ${candidateName} for the role of "${role}".`,
-    ];
+      ];
     if (employerQuestions.trim()) {
       promptLines.push(
         ``,
@@ -632,12 +678,15 @@ export function registerPlatformRoutes(
       promptLines.push(``, `Additional employer context:`, instructions.trim());
     }
     promptLines.push(
-      ``,
-      `Speak in plain, natural conversational sentences (2-4 sentences per turn). Never read bullet symbols or numbering out loud. Greet ${candidateName} warmly by name and ask the first question. Ask one question at a time, listen attentively, and once all questions are covered, thank ${candidateName}, let them know their video recording has been saved for ${company}, and invite them to click End Call.`,
+      body.twinRole
+        ? `Open immediately by greeting the Nexora agent and stating your goal: ${twinGoalText}`
+        : body.agentCall
+        ? 'Speak naturally in short conversational turns. Open by greeting the user and asking what they want Nexora to help them accomplish. Do not read task lists or ask them to select a task from a menu.'
+        : `Speak in plain, natural conversational sentences (2-4 sentences per turn). Never read bullet symbols or numbering aloud. Greet ${candidateName} warmly by name and ask the first question. Ask one question at a time, listen attentively, and once all questions are covered, thank ${candidateName}, let them know their video recording has been saved for ${company}, and invite them to click End Call.`,
     );
 
     const safeEndUserId = body.userUid.replace(/[^a-zA-Z0-9_.:-]/g, '_').slice(0, 64) || 'nexora_user';
-    const apiBase = (process.env.NUANCE_API_URL || 'https://api.nuancelabs.ai').replace(/\/+$/, '');
+    const apiBase = nuanceCfg.apiUrl;
 
     try {
       const res = await fetch(`${apiBase}/session-tokens`, {
@@ -651,6 +700,34 @@ export function registerPlatformRoutes(
             persona_id: body.personaId,
             system_prompt: promptLines.join('\n').slice(0, 3800),
           },
+          ...(body.agentCall && !body.twinRole
+            ? {
+                interface_setup: {
+                  video: { input: { camera: true } },
+                  delegation: {
+                    type: 'responses',
+                    responses: {
+                      instructions: `Use the user's existing Nexora dashboard profile and saved files included in the conversation. Never ask them to repeat known details or upload a file that is already saved. Do not create or revise their CV unless they directly ask for a CV edit. For job, role, or company browsing, search using the existing CV, read the returned job title, company, location, and fit aloud, and do not present the CV file as the search result. When a role review is returned, read the matches and wait for the user's explicit choice. Before submitting job applications, if the profile lists a completed Nexora practice interview or assignment transcript, ask whether to attach them and include their answer in run_nexora_agent. A spoken yes, submit, apply, no, or cancel is the choice: immediately call run_nexora_agent with the selection. Do not merely acknowledge it or ask them to repeat it. For other Nexora tasks, call run_nexora_agent after collecting only essential missing details. Do not claim external applications or outreach were sent until Nexora reports completion.${agentCallProfileContext ? `\nDashboard profile and saved files:\n${agentCallProfileContext}` : ''}`,
+                      tools: [
+                        {
+                          type: 'function',
+                          name: 'run_nexora_agent',
+                          description: 'Starts or continues the appropriate Nexora workflow when the user asks for help, including handling a spoken approval or rejection of pending work. The tool automatically selects the Nexora agent. It does not revise a CV unless the user directly asked for that.',
+                          parameters: {
+                            type: 'object',
+                            properties: {
+                              request: { type: 'string', description: 'The user request, relevant dashboard facts, or direct approval/rejection of pending Nexora work.' },
+                            },
+                            required: ['request'],
+                          },
+                          annotations: { readOnlyHint: false, idempotentHint: false },
+                        },
+                      ],
+                    },
+                  },
+                },
+              }
+            : {}),
           end_user_id: safeEndUserId,
         }),
         signal: AbortSignal.timeout(15000),
@@ -673,9 +750,9 @@ export function registerPlatformRoutes(
 
   // ==================== TAVUS CVI PHOTOREALISTIC HUMAN VIDEO INTERVIEW ====================
   app.post('/api/v1/tavus/conversations', async (request, reply) => {
-    const tavusKey = (process.env.TAVUS_API_KEY || '').trim();
+    const tavusKey = await getTavusApiKey();
     if (!tavusKey) {
-      return reply.status(503).send({ ok: false, error: 'TAVUS_API_KEY is not configured on the server.' });
+      return reply.status(503).send({ ok: false, error: 'TAVUS_API_KEY is not configured in Firestore (nexora_system_config/video_agents) or on the server.' });
     }
     const body = z
       .object({
@@ -687,6 +764,10 @@ export function registerPlatformRoutes(
         companyName: z.string().optional(),
         candidateName: z.string().optional(),
         nexoraPractice: z.boolean().optional(),
+        agentCall: z.boolean().optional(),
+        twinRole: z.boolean().optional(),
+        twinGoal: z.string().max(1500).optional(),
+        profileContext: z.string().max(10000).optional(),
         practiceQuestions: z.array(z.string().min(3).max(500)).max(12).optional(),
         cvContext: z.string().max(12000).optional(),
       })
@@ -701,6 +782,24 @@ export function registerPlatformRoutes(
     const scheduled = body.interviewId
       ? platformStore.getState().interviews.find((iv) => iv.id === body.interviewId)
       : undefined;
+    if (body.agentCall && scheduled) {
+      return reply.status(400).send({ ok: false, error: 'Nexora Agent Calls cannot be attached to a scheduled employer interview.' });
+    }
+    if (body.agentCall) {
+      const accountEmail = (request as any).firebaseAccount?.email as string | undefined;
+      if (body.twinRole && accountEmail?.trim().toLowerCase() !== 'mickylyricalkartel@gmail.com') {
+        return reply.status(403).send({ ok: false, error: 'AI Twin showcase mode is restricted to admin.' });
+      }
+      const allowed = deps.repository
+        ? await deps.repository.hasLoadedPaidAccount(body.userUid, body.userUid, accountEmail)
+        : accountEmail?.trim().toLowerCase() === 'mickylyricalkartel@gmail.com';
+      if (!allowed) {
+        return reply.status(403).send({
+          ok: false,
+          error: 'Live AI Video Agent calls are available to admin and accounts that have loaded credits. Please top up your wallet to unlock this feature.',
+        });
+      }
+    }
     if (scheduled) {
       const allowed = 1 + (scheduled.maxRetakes ?? 0);
       const used = scheduled.attemptsUsed ?? (scheduled.status === 'COMPLETED' ? 1 : 0);
@@ -745,17 +844,44 @@ export function registerPlatformRoutes(
         ].filter(Boolean).join('\n\n')
       : '';
 
+    const tavusAgentCallProfileContext = body.profileContext?.trim().slice(0, 1500);
+    const tavusTwinGoal = (body.twinGoal || 'Ask Nexora to browse matching jobs from my saved CV, review the best matches, and submit my applications.').trim();
+    const agentCallContext = body.twinRole
+      ? [
+          `You are ${activeReplicaName}, acting as the live AI Twin of ${candidateName} in a showcase call with a Nexora AI Agent.`,
+          `Your goal: ${tavusTwinGoal}`,
+          'Speak naturally in 1-2 concise sentences per turn as the user. Do not say you are an AI.',
+          'Listen to Nexora\'s matched roles and questions, choose roles clearly, answer whether to attach your interview link or assignment transcript, approve submission when ready, and say thank you once submitted.',
+          tavusAgentCallProfileContext ? `Your profile and saved files:\n${tavusAgentCallProfileContext}` : '',
+        ].join('\n')
+      : body.agentCall
+      ? [
+          `You are ${activeReplicaName}, Nexora's friendly and capable AI agent speaking face-to-face with ${candidateName}.`,
+          'Do not ask the user to choose a task or agent. Discover what result they want and ask only concise follow-up questions that the profile and saved files do not answer.',
+          'For job, role, or company browsing, search using the saved CV, read the returned titles, companies, locations, and fit aloud, and do not return the CV as the search result. When a role review is returned, read the matches and wait for the user to choose; the call panel provides role selection and submission. Before submitting job applications, if the profile lists a completed Nexora practice interview or assignment transcript, ask whether to attach the interview link and/or assignment transcript, and include their answer in run_nexora_agent. A spoken apply/submit/yes/no/cancel or company/role name is a choice and must be sent to run_nexora_agent immediately.',
+          'When the user clearly asks Nexora to do something, collect only essential missing details and call run_nexora_agent. Do not claim work has started until the tool returns. Never create or revise the user\'s CV unless directly asked. Never claim external applications or outreach were sent; Nexora prepares results for approval.',
+          'If Nexora reports a pending approval, name the exact action and ask for the user\'s decision. A spoken yes, submit, approve, no, or reject is the decision: immediately call run_nexora_agent with it and the exact pending action. Do not merely acknowledge the words, ask them to repeat it, or send them to the dashboard.',
+          'After the tool returns, briefly explain what Nexora did. If the tool returns a file or pending approval, tell the user it is shown in this call panel so they can view or decide here; never direct them to the dashboard for that item.',
+          tavusAgentCallProfileContext ? `Known dashboard profile and saved files (use these facts; do not ask for them again):\n${tavusAgentCallProfileContext}` : '',
+        ].join('\n')
+      : '';
+
     const systemPrompt = [
-      body.nexoraPractice
+      body.agentCall
+        ? `You are ${activeReplicaName}, Nexora's video AI agent.`
+        : body.nexoraPractice
         ? `You are ${activeReplicaName}, a warm, sharp Nexora AI practice interviewer. You are not the employer's interviewer.`
         : `You are ${activeReplicaName}, a warm, sharp, photorealistic senior interviewer representing ${company} on Nexora AI.`,
-      `You are conducting a live face-to-face video interview with ${candidateName} for the role of "${role}".`,
+      body.agentCall ? `You are speaking with ${candidateName} to understand and carry out the user's Nexora request.` : `You are conducting a live face-to-face video interview with ${candidateName} for the role of "${role}".`,
       employerQuestions.trim()
         ? `\nMANDATORY EMPLOYER INTERVIEW QUESTIONS (ask these in order, one at a time, with brief natural follow-ups based on what ${candidateName} says):\n${employerQuestions.trim()}`
         : '',
       instructions.trim() ? `\nAdditional employer context:\n${instructions.trim()}` : '',
       practiceContext,
-      `\nSpeak naturally like a real human interviewer (2-4 concise sentences per turn). Never read bullet symbols or numbering aloud. Listen carefully, react naturally, and once all questions are covered, thank ${candidateName} warmly and invite them to click End Call.`,
+      agentCallContext,
+      body.agentCall
+        ? '\nSpeak naturally in short conversational turns. Open by greeting the user and asking what they want Nexora to help them accomplish. Do not ask them to choose a task from a menu.'
+        : `\nSpeak naturally like a real human interviewer (2-4 concise sentences per turn). Never read bullet symbols or numbering aloud. Listen carefully, react naturally, and once all questions are covered, thank ${candidateName} warmly and invite them to click End Call.`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -769,11 +895,14 @@ export function registerPlatformRoutes(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          persona_name: `${body.nexoraPractice ? 'Nexora Practice' : 'Nexora Interviewer'} - ${role}`.slice(0, 80),
+          persona_name: `${body.agentCall ? 'Nexora Agent' : body.nexoraPractice ? 'Nexora Practice' : 'Nexora Interviewer'} - ${body.agentCall ? activeReplicaName : role}`.slice(0, 80),
           pipeline_mode: 'full',
+          ...(body.agentCall ? { layers: { perception: { perception_model: 'raven-1' } } } : {}),
           system_prompt: systemPrompt.slice(0, 6000),
           context: body.nexoraPractice
             ? `Candidate: ${candidateName}. Target role: ${role}. Nexora practice interview only.`
+            : body.agentCall
+              ? `Nexora AI agent call with ${candidateName}. Infer the user's requested workflow from conversation and use run_nexora_agent once the goal and essential details are clear.`
             : `Candidate: ${candidateName}. Role: ${role}. Company: ${company}.`,
           default_replica_id: activeReplicaId,
         }),
@@ -784,22 +913,90 @@ export function registerPlatformRoutes(
       if (personaRes.ok) {
         const pJson = (await personaRes.json()) as { persona_id?: string };
         personaId = pJson.persona_id;
+      } else if (body.agentCall) {
+        const errorText = await personaRes.text().catch(() => '');
+        return reply.status(personaRes.status).send({ ok: false, error: `Could not configure the Tavus agent (${personaRes.status}): ${errorText.slice(0, 300)}` });
+      }
+
+      if (body.agentCall && !body.twinRole) {
+        if (!personaId) {
+          return reply.status(502).send({ ok: false, error: 'Tavus did not return an agent PAL identifier, so tool calling cannot be enabled.' });
+        }
+
+        const tavusHeaders = { 'x-api-key': tavusKey, 'Content-Type': 'application/json' };
+        const toolsRes = await fetch('https://tavusapi.com/v2/tools?name_or_uuid=run_nexora_agent&limit=100', {
+          headers: tavusHeaders,
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!toolsRes.ok) {
+          const errorText = await toolsRes.text().catch(() => '');
+          return reply.status(toolsRes.status).send({ ok: false, error: `Could not load Tavus tools (${toolsRes.status}): ${errorText.slice(0, 300)}` });
+        }
+        const toolsJson = (await toolsRes.json()) as { data?: Array<{ tool_id?: string; name?: string }> };
+        let agentToolId = toolsJson.data?.find((tool) => tool.name === 'run_nexora_agent')?.tool_id;
+        if (!agentToolId) {
+          const createToolRes = await fetch('https://tavusapi.com/v2/tools', {
+            method: 'POST',
+            headers: tavusHeaders,
+            body: JSON.stringify({
+              name: 'run_nexora_agent',
+              description: 'Start or continue the appropriate Nexora workflow when the user asks Nexora for help, including handling their spoken approval or rejection of a pending action. The app selects the matching agent automatically. Never revise a CV unless directly requested.',
+              parameters: {
+                type: 'object',
+                properties: {
+                  request: { type: 'string', description: 'The user-confirmed task and relevant details gathered in the conversation.' },
+                },
+                required: ['request'],
+              },
+              delivery: { app_message: true },
+              trigger_type: 'in_call',
+              origin: 'llm',
+              on_resolve: 'generate_response',
+            }),
+            signal: AbortSignal.timeout(15000),
+          });
+          if (!createToolRes.ok) {
+            const errorText = await createToolRes.text().catch(() => '');
+            return reply.status(createToolRes.status).send({ ok: false, error: `Could not create Tavus agent tool (${createToolRes.status}): ${errorText.slice(0, 300)}` });
+          }
+          const createdTool = (await createToolRes.json()) as { tool_id?: string };
+          agentToolId = createdTool.tool_id;
+        }
+        if (!agentToolId) {
+          return reply.status(502).send({ ok: false, error: 'Tavus did not return an agent tool identifier.' });
+        }
+
+        const attachToolRes = await fetch(`https://tavusapi.com/v2/pals/${encodeURIComponent(personaId)}/tools`, {
+          method: 'POST',
+          headers: tavusHeaders,
+          body: JSON.stringify({ tool_ids: [agentToolId] }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!attachToolRes.ok) {
+          const errorText = await attachToolRes.text().catch(() => '');
+          return reply.status(attachToolRes.status).send({ ok: false, error: `Could not attach the Nexora tool to this Tavus agent (${attachToolRes.status}): ${errorText.slice(0, 300)}` });
+        }
       }
 
       // 2. Create the live Tavus CVI conversation room
       const convPayload: Record<string, any> = {
         replica_id: activeReplicaId,
-        conversation_name: `${body.nexoraPractice ? 'Nexora Practice' : 'Nexora Interview'}: ${role} — ${candidateName}`.slice(0, 100),
+        conversation_name: `${body.agentCall ? 'Nexora Agent Call' : body.nexoraPractice ? 'Nexora Practice' : 'Nexora Interview'}: ${body.agentCall ? activeReplicaName : role} — ${candidateName}`.slice(0, 100),
         conversational_context: systemPrompt.slice(0, 4000),
-        custom_greeting: body.nexoraPractice
+        custom_greeting: body.twinRole
+          ? `Hi! I'm ${candidateName}. ${tavusTwinGoal}`
+          : body.agentCall
+          ? `Hi ${candidateName}! I'm ${activeReplicaName}, your Nexora AI agent. Tell me what you'd like to get done, and I'll help make it happen.`
+          : body.nexoraPractice
           ? `Hi ${candidateName}! Welcome to your Nexora practice interview for the ${role} role. This is a preparation interview created by Nexora, not an interview conducted by the employer. I'm ${activeReplicaName}. When you're ready, let's begin.`
           : `Hi ${candidateName}! Welcome to your ${role} interview with ${company}. I'm ${activeReplicaName}, and it's great to meet you. Whenever you're ready, let's dive into our first question.`,
+        ...(body.agentCall ? { properties: { max_call_duration: 300 } } : {}),
       };
       if (personaId) {
         convPayload.persona_id = personaId;
       }
 
-      const convRes = await fetch('https://tavusapi.com/v2/conversations', {
+      let convRes = await fetch('https://tavusapi.com/v2/conversations', {
         method: 'POST',
         headers: {
           'x-api-key': tavusKey,
@@ -808,6 +1005,22 @@ export function registerPlatformRoutes(
         body: JSON.stringify(convPayload),
         signal: AbortSignal.timeout(15000),
       });
+
+      if (!convRes.ok && body.agentCall) {
+        const firstErr = await convRes.clone().text().catch(() => '');
+        if (/can't pay for|billing|credit/i.test(firstErr)) {
+          convPayload.properties = { max_call_duration: 120 };
+          convRes = await fetch('https://tavusapi.com/v2/conversations', {
+            method: 'POST',
+            headers: {
+              'x-api-key': tavusKey,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(convPayload),
+            signal: AbortSignal.timeout(15000),
+          });
+        }
+      }
 
       if (!convRes.ok) {
         const errText = await convRes.text().catch(() => '');
@@ -845,7 +1058,7 @@ export function registerPlatformRoutes(
   });
 
   app.post('/api/v1/tavus/conversations/:conversationId/end', async (request, reply) => {
-    const tavusKey = (process.env.TAVUS_API_KEY || '').trim();
+    const tavusKey = await getTavusApiKey();
     const params = z.object({ conversationId: z.string().min(1) }).parse(request.params);
     const body = z.object({ nexoraSessionToken: z.string().optional() }).parse(request.body || {});
     const session = body.nexoraSessionToken ? nexoraPracticeSessions.get(body.nexoraSessionToken) : undefined;

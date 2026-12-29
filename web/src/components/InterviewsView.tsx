@@ -62,6 +62,11 @@ export const InterviewsView: React.FC<InterviewsViewProps> = ({
     (async () => {
       setLoading(true);
       setNexoraRecording(null);
+      if (!userUid || userUid === 'guest-user') {
+        setInterviews([]);
+        setLoading(false);
+        return;
+      }
       try {
         const emailParam = candidateEmail ? `&email=${encodeURIComponent(candidateEmail)}` : '';
         const refParam = receiptIds.length > 0 ? `&receiptIds=${encodeURIComponent(receiptIds.join(','))}` : '';

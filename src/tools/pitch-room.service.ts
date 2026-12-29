@@ -15,6 +15,7 @@ import type { GeneratedDocumentResult } from './document-generator.service';
 import type { PolymorphicThesisSlide } from './investor-conflict-shield.service';
 import type { StartupContextInput } from './investor-documents.service';
 import { paystackService } from './paystack.service';
+import { getTavusApiKey } from './video-agent-config.service';
 
 export const IC_PARTNERS = [
   {
@@ -1227,12 +1228,12 @@ Return STRICT JSON ONLY:
     replicaName?: string;
     maxDurationSeconds?: number;
   }> {
-    const tavusKey = (process.env.TAVUS_API_KEY || '').trim();
+    const tavusKey = await getTavusApiKey();
     if (!tavusKey) {
       return {
         ok: false,
         status: 503,
-        error: 'Live video avatars require TAVUS_API_KEY to be configured on the server.',
+        error: 'Live video avatars require TAVUS_API_KEY in Firestore (nexora_system_config/video_agents) or on the server.',
       };
     }
 
@@ -1365,7 +1366,7 @@ Return STRICT JSON ONLY:
   }
 
   public async endTavusFounderTwinSession(conversationId: string): Promise<void> {
-    const tavusKey = (process.env.TAVUS_API_KEY || '').trim();
+    const tavusKey = await getTavusApiKey();
     if (!tavusKey || !conversationId) return;
     await fetch(`https://tavusapi.com/v2/conversations/${encodeURIComponent(conversationId)}/end`, {
       method: 'POST',

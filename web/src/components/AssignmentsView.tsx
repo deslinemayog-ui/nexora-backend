@@ -155,6 +155,14 @@ export const AssignmentsView: React.FC<AssignmentsViewProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
+      if (!userUid || userUid === 'guest-user') {
+        setAssignments([]);
+        setTranscripts([]);
+        const vacanciesRes = await apiFetch('/api/v1/public/vacancies');
+        const vacanciesJson = await vacanciesRes.json().catch(() => null);
+        if (vacanciesJson?.ok) setPublicVacancies(vacanciesJson.data || []);
+        return;
+      }
       const [asgRes, trnRes, vacRes] = await Promise.all([
         apiFetch(`/api/v1/assignments?userUid=${encodeURIComponent(userUid)}`),
         apiFetch(`/api/v1/transcripts?userUid=${encodeURIComponent(userUid)}`),

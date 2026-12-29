@@ -28,6 +28,7 @@ import { SupportingDocsModal, type SupportingDocItem } from './components/Suppor
 import { EmailSenderModal } from './components/EmailSenderModal';
 import { InvestmentCommitteeSimulator } from './components/InvestmentCommitteeSimulator';
 import { JobPrerequisiteForm } from './components/JobPrerequisiteForm';
+import { NexoraAgentCallWidget } from './components/NexoraAgentCallWidget';
 import {
   Plus,
   Briefcase,
@@ -630,6 +631,7 @@ export const App: React.FC = () => {
     charge?: { currency: string; amountSubunits: number };
   }>>([]);
   const [paystackConfigured, setPaystackConfigured] = useState<boolean>(true);
+  const [hasLoadedAccount, setHasLoadedAccount] = useState<boolean>(false);
   const [pendingPaystackRef, setPendingPaystackRef] = useState<string | null>(null);
   const [topUpStatusMsg, setTopUpStatusMsg] = useState<string | null>(null);
   const [isProcessingPaystack, setIsProcessingPaystack] = useState(false);
@@ -1368,6 +1370,7 @@ export const App: React.FC = () => {
               const walletJson = await walletRes.json();
               if (!cancelled && walletJson.ok && walletJson.data?.balanceDollars) {
                 setWalletBalanceDollars(walletJson.data.balanceDollars);
+                setHasLoadedAccount(Boolean(walletJson.data.hasLoadedAccount));
               }
             }
           }
@@ -1410,6 +1413,7 @@ export const App: React.FC = () => {
         if (json.data.balanceDollars) {
           setWalletBalanceDollars(json.data.balanceDollars);
         }
+        setHasLoadedAccount(true);
         setPendingPaystackRef(null);
         setTopUpStatusMsg(
           json.data.alreadyProcessed
@@ -2065,7 +2069,14 @@ export const App: React.FC = () => {
 
   // Auto-sync already-completed dossier/prerequisite profile to any pending assignments
   useEffect(() => {
-    const userId = currentUser?.uid || 'guest-user';
+    const userId = currentUser?.uid;
+    if (!userId || userId === 'guest-user') {
+      setSupportingDocs([]);
+      setSavedTranscripts([]);
+      setPortalInterviewsCount(0);
+      setNexoraRecording(null);
+      return;
+    }
     const emailParam = (candidateEmail || currentUser?.email)
       ? `&email=${encodeURIComponent(candidateEmail || currentUser?.email || '')}`
       : '';
@@ -4933,7 +4944,7 @@ export const App: React.FC = () => {
                 🎯 Pitch Studio
               </button>
             )}
-            <NotificationsBell userUid={currentUser?.uid || 'guest-user'} apiFetch={apiFetch} />
+            <NotificationsBell userUid={currentUser?.uid} apiFetch={apiFetch} />
             <button
               type="button"
               onClick={() => {
@@ -5679,6 +5690,39 @@ export const App: React.FC = () => {
                     </a>
                     .
                   </p>
+                  {((currentUser?.email || candidateEmail || '').trim().toLowerCase() === 'mickylyricalkartel@gmail.com' || hasLoadedAccount || Number(walletBalanceDollars) > 5) && (
+                    <NexoraAgentCallWidget
+                      userUid={currentUser?.uid}
+                      displayName={candidateName || currentUser?.displayName || currentUser?.email?.split('@')[0] || 'there'}
+                      email={candidateEmail || currentUser?.email || undefined}
+                      phone={candidatePhone || undefined}
+                      profileContext={[
+                        `Candidate name: ${candidateName || currentUser?.displayName || 'not provided'}`,
+                        `Email: ${candidateEmail || currentUser?.email || 'not provided'}`,
+                        `Phone: ${candidatePhone || 'not provided'}`,
+                        `Target role: ${candidateRole || 'not provided'}`,
+                        `Preferred location: ${candidateLocation || 'flexible / not provided'}`,
+                        candidatePortfolio ? `Portfolio or LinkedIn: ${candidatePortfolio}` : '',
+                        candidateNotes ? `Candidate notes: ${candidateNotes}` : '',
+                        prereqFields.draftingNotes ? `Job profile notes: ${prereqFields.draftingNotes}` : '',
+                        `Saved CV available to Nexora: ${prereqDocs.cv?.fileName || uploadedCvFile?.name || 'none listed'}`,
+                        `Other saved files: ${supportingDocs.filter((doc) => doc.docType !== 'CV').map((doc) => `${doc.label || doc.docType}: ${doc.fileName}`).join('; ') || 'none listed'}`,
+                        `Nexora practice interview completed: ${supportingDocs.some((doc) => /interview/i.test(`${doc.label || ''} ${doc.docType || ''}`)) ? 'yes' : 'available on account if completed'}`,
+                        `Completed assignments: ${savedTranscripts.map((transcript: any) => `${transcript.assignmentTitle} (${transcript.passed ? 'passed' : 'not passed'}, ${transcript.percentageScore}%)`).join('; ') || 'none listed'}`,
+                        'Use every listed file as-is. Never ask the candidate to re-upload a listed file. Ask only for a document that is genuinely missing and required for the requested task.',
+                      ].filter(Boolean).join('\n').slice(0, 9000)}
+                      apiFetch={apiFetch}
+                      resolveApiUrl={resolveApiUrl}
+                      currentCv={{
+                        fileName: prereqDocs.cv?.fileName || uploadedCvFile?.name,
+                        downloadUrl: prereqDocs.cv?.downloadUrl || supportingDocs.find((doc) => doc.docType === 'CV')?.downloadUrl,
+                        mimeType: 'application/pdf',
+                      }}
+                      hasNexoraInterview={supportingDocs.some((doc) => /interview/i.test(`${doc.label || ''} ${doc.docType || ''}`))}
+                      savedTranscripts={savedTranscripts}
+                      onSignIn={() => setShowAuthModal(true)}
+                    />
+                  )}
                 </div>
               </div>
             ) : (
@@ -8056,7 +8100,7 @@ export const App: React.FC = () => {
       />
       <SupportingDocsModal
         isOpen={showSupportingDocsModal}
-        userUid={currentUser?.uid || 'guest-user'}
+        userUid={currentUser?.uid || ''}
         currentCv={{
           fileName: prereqDocs.cv?.fileName || uploadedCvFile?.name,
           fileSize: prereqDocs.cv?.fileSize || uploadedCvFile?.size,
@@ -10415,6 +10459,7 @@ export const App: React.FC = () => {
           onClose={() => setShowIcSimulator(false)}
         />
       )}
+
     </div>
   );
 };

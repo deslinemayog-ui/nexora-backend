@@ -1381,6 +1381,9 @@ export class NexoraRepository {
   private readonly walletFilePath = path.resolve(process.cwd(), 'storage', 'nexora-wallets.json');
   private readonly walletBalances = new Map<string, number>();
   private readonly creditedPaystackRefs = new Set<string>();
+  private readonly paidTopUpUids = new Set<string>();
+  private readonly walletReadCache = new Map<string, { cents: number; fetchedAt: number }>();
+  private readonly paidCheckCache = new Map<string, { paid: boolean; fetchedAt: number }>();
   private walletStoreLoaded = false;
   private readonly walletMutationChains = new Map<string, Promise<void>>();
 
@@ -1431,13 +1434,16 @@ export class NexoraRepository {
       if (fs.existsSync(this.walletFilePath)) {
         const raw = JSON.parse(fs.readFileSync(this.walletFilePath, 'utf8')) as
           | Record<string, number>
-          | { balances?: Record<string, number>; refs?: string[] };
+          | { balances?: Record<string, number>; refs?: string[]; paidUids?: string[] };
         if ('balances' in raw && raw.balances) {
           for (const [k, v] of Object.entries(raw.balances)) {
             if (typeof v === 'number') this.walletBalances.set(k, v);
           }
           for (const ref of Array.isArray(raw.refs) ? raw.refs : []) {
             this.creditedPaystackRefs.add(ref);
+          }
+          for (const uid of Array.isArray(raw.paidUids) ? raw.paidUids : []) {
+            this.paidTopUpUids.add(uid);
           }
         } else {
           for (const [k, v] of Object.entries(raw as Record<string, number>)) {
@@ -1455,6 +1461,7 @@ export class NexoraRepository {
       const payload = {
         balances: Object.fromEntries(this.walletBalances.entries()),
         refs: Array.from(this.creditedPaystackRefs.values()),
+        paidUids: Array.from(this.paidTopUpUids.values()),
       };
       this.writeJsonAtomicSync(this.walletFilePath, payload);
     } catch (err) {
@@ -1705,13 +1712,26 @@ export class NexoraRepository {
     const apiKey = process.env.FIREBASE_API_KEY || 'AIzaSyBjRi92-GpP71HcBUUXknw3vPhX3lSh7dk';
     const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
 
+    const fetchWithRetry = async (url: string): Promise<Response> => {
+      const delays = [0, 400, 900];
+      let lastRes: Response | null = null;
+      for (let i = 0; i < delays.length; i += 1) {
+        if (delays[i]! > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delays[i]!));
+        }
+        lastRes = await fetch(url, { signal: AbortSignal.timeout(5000) });
+        if (lastRes.status !== 429 && lastRes.status < 500) {
+          return lastRes;
+        }
+      }
+      return lastRes!;
+    };
+
     // For signed-in users, users/<userUid>.creditBalanceCents is the single authoritative source of truth.
     // Never allow stale nexora_wallets docs to override users/<userUid>.
     if (userUid && userUid !== 'guest-user' && !userUid.startsWith('wa_')) {
       try {
-        const res = await fetch(`${base}/users/${encodeURIComponent(userUid)}?key=${apiKey}`, {
-          signal: AbortSignal.timeout(5000),
-        });
+        const res = await fetchWithRetry(`${base}/users/${encodeURIComponent(userUid)}?key=${apiKey}`);
         if (res.status === 404) {
           return { status: 'NOT_FOUND' };
         }
@@ -1742,7 +1762,7 @@ export class NexoraRepository {
     // Guest / unauthenticated phone-only users use nexora_wallets/<walletKey>
     try {
       const url = `${base}/nexora_wallets/${encodeURIComponent(walletKey)}?key=${apiKey}`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      const res = await fetchWithRetry(url);
       if (res.status === 404) {
         return { status: 'NOT_FOUND' };
       }
@@ -1787,7 +1807,7 @@ export class NexoraRepository {
     walletKey: string,
     balanceCents: number,
     userUid?: string,
-    opts: { expectedUpdateTime?: string; expectedExists?: boolean } = {},
+    opts: { expectedUpdateTime?: string; expectedExists?: boolean; markPaidLoaded?: boolean } = {},
   ): Promise<void> {
     if ((process.env.NODE_ENV === 'test' || process.env.VITEST) && !this.forceRemoteWalletInTests) {
       return;
@@ -1805,18 +1825,21 @@ export class NexoraRepository {
 
     // For signed-in users, users/<userUid>.creditBalanceCents is the authoritative balance.
     if (userUid && userUid !== 'guest-user') {
+      const paidMask = opts.markPaidLoaded ? '&updateMask.fieldPaths=hasLoadedCredits' : '';
       const userUrl =
-        `${base}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt` +
+        `${base}/users/${encodeURIComponent(userUid)}?updateMask.fieldPaths=creditBalanceCents&updateMask.fieldPaths=updatedAt${paidMask}` +
         `${preconditionQuery ? `&${preconditionQuery}` : ''}&key=${apiKey}`;
+      const userFields: Record<string, any> = {
+        creditBalanceCents: { integerValue: String(cleanCents) },
+        updatedAt: { stringValue: nowIso },
+      };
+      if (opts.markPaidLoaded) {
+        userFields.hasLoadedCredits = { booleanValue: true };
+      }
       const userRes = await fetch(userUrl, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fields: {
-            creditBalanceCents: { integerValue: String(cleanCents) },
-            updatedAt: { stringValue: nowIso },
-          },
-        }),
+        body: JSON.stringify({ fields: userFields }),
         signal: AbortSignal.timeout(5000),
       });
       if (!userRes.ok) {
@@ -1830,6 +1853,7 @@ export class NexoraRepository {
     }
 
     // Mirror into nexora_wallets. For guest wallets this is the authoritative write.
+    this.walletReadCache.set(walletKey, { cents: cleanCents, fetchedAt: Date.now() });
     const mirrorUrl = `${base}/nexora_wallets/${encodeURIComponent(walletKey)}?key=${apiKey}`;
     const mirrorRes = await fetch(mirrorUrl, {
       method: 'PATCH',
@@ -1869,6 +1893,12 @@ export class NexoraRepository {
   ): Promise<{ cents: number; updateTime?: string; exists?: boolean }> {
     const remote = await this.fetchWalletFromFirebase(walletKey, userUid);
     if (remote.status === 'ERROR') {
+      if (actionLabel === 'deduct credits' && this.walletBalances.has(walletKey)) {
+        console.warn(
+          `[wallet] Using cached balance for ${walletKey} after remote read failed (${remote.error})`,
+        );
+        return { cents: this.walletBalances.get(walletKey)! };
+      }
       throw new Error(`Cannot ${actionLabel}: failed to verify live wallet balance (${remote.error})`);
     }
     if (remote.status === 'FOUND') {
@@ -1917,12 +1947,23 @@ export class NexoraRepository {
 
     this.loadWalletStore();
     const walletKey = this.resolveWalletKey(customerId, userUid);
+    const cachedWallet = !this.forceRemoteWalletInTests ? this.walletReadCache.get(walletKey) : undefined;
+    if (cachedWallet && Date.now() - cachedWallet.fetchedAt < 60_000) {
+      return {
+        customerId,
+        balanceCents: cachedWallet.cents,
+        balanceDollars: (cachedWallet.cents / 100).toFixed(2),
+        freeStarterCreditCents: 500,
+      };
+    }
+
     const remote = await this.fetchWalletFromFirebase(walletKey, userUid);
 
     let cents: number;
     if (remote.status === 'FOUND') {
       cents = remote.cents;
       this.walletBalances.set(walletKey, cents);
+      this.walletReadCache.set(walletKey, { cents, fetchedAt: Date.now() });
       this.saveWalletStore();
     } else if (remote.status === 'ERROR') {
       // Never write to Firestore or fabricate starter credits on transient read errors.
@@ -1943,6 +1984,65 @@ export class NexoraRepository {
       balanceDollars: (cents / 100).toFixed(2),
       freeStarterCreditCents: 500,
     };
+  }
+
+  public async hasLoadedPaidAccount(
+    customerId: string,
+    userUid?: string,
+    email?: string,
+  ): Promise<boolean> {
+    if (email && email.trim().toLowerCase() === 'mickylyricalkartel@gmail.com') {
+      return true;
+    }
+    this.loadWalletStore();
+    const walletKey = this.resolveWalletKey(customerId, userUid);
+    if (this.paidTopUpUids.has(walletKey) || (userUid && this.paidTopUpUids.has(userUid))) {
+      return true;
+    }
+    if ((this.walletBalances.get(walletKey) ?? 0) > 500) {
+      return true;
+    }
+    const cachedPaid = !this.forceRemoteWalletInTests ? this.paidCheckCache.get(walletKey) : undefined;
+    if (cachedPaid && Date.now() - cachedPaid.fetchedAt < 300_000) {
+      return cachedPaid.paid;
+    }
+    if (
+      userUid &&
+      userUid !== 'guest-user' &&
+      !userUid.startsWith('wa_') &&
+      ((process.env.NODE_ENV !== 'test' && !process.env.VITEST) || this.forceRemoteWalletInTests)
+    ) {
+      try {
+        const projectId = process.env.FIREBASE_PROJECT_ID || 'nexora-d7346';
+        const apiKey = process.env.FIREBASE_API_KEY || 'AIzaSyBjRi92-GpP71HcBUUXknw3vPhX3lSh7dk';
+        const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${encodeURIComponent(userUid)}?key=${apiKey}`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+        if (res.ok) {
+          const json = (await res.json()) as { fields?: Record<string, any> };
+          const userEmail = String(json.fields?.email?.stringValue || '').trim().toLowerCase();
+          if (userEmail === 'mickylyricalkartel@gmail.com') {
+            return true;
+          }
+          const hasLoaded = json.fields?.hasLoadedCredits?.booleanValue === true;
+          const cents = Number(
+            json.fields?.creditBalanceCents?.integerValue ??
+              json.fields?.creditBalanceCents?.doubleValue ??
+              0,
+          );
+          if (hasLoaded || (Number.isFinite(cents) && cents > 500)) {
+            this.paidTopUpUids.add(walletKey);
+            this.paidTopUpUids.add(userUid);
+            this.paidCheckCache.set(walletKey, { paid: true, fetchedAt: Date.now() });
+            this.saveWalletStore();
+            return true;
+          }
+          this.paidCheckCache.set(walletKey, { paid: false, fetchedAt: Date.now() });
+        }
+      } catch {
+        // ignore transient Firestore errors
+      }
+    }
+    return false;
   }
 
   public async deductSubmissionCredits(
@@ -2055,6 +2155,11 @@ export class NexoraRepository {
             data: { creditBalanceCents: next },
           });
         }
+        const isPaidTopUp = !reference.startsWith('referral-bonus:') && !reference.startsWith('free-');
+        if (isPaidTopUp) {
+          this.paidTopUpUids.add(walletKey);
+          if (userUid) this.paidTopUpUids.add(userUid);
+        }
         this.creditedPaystackRefs.add(reference);
         this.saveWalletStore();
         return {
@@ -2077,6 +2182,7 @@ export class NexoraRepository {
         };
       }
 
+      const isPaidTopUp = !reference.startsWith('referral-bonus:') && !reference.startsWith('free-');
       const maxAttempts = 4;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const state = await this.readBalanceForMutation(
@@ -2090,6 +2196,7 @@ export class NexoraRepository {
           await this.syncWalletToFirebase(walletKey, next, userUid, {
             expectedUpdateTime: state.exists ? state.updateTime : undefined,
             expectedExists: state.exists,
+            markPaidLoaded: isPaidTopUp,
           });
         } catch (err: any) {
           if (err?.code === 'WALLET_CONFLICT' && attempt < maxAttempts - 1) {
@@ -2097,6 +2204,10 @@ export class NexoraRepository {
           }
           // Reference stays unburned so Paystack retries can safely re-apply this top-up.
           throw err;
+        }
+        if (isPaidTopUp) {
+          this.paidTopUpUids.add(walletKey);
+          if (userUid) this.paidTopUpUids.add(userUid);
         }
         this.creditedPaystackRefs.add(reference);
         this.walletBalances.set(walletKey, next);

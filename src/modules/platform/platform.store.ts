@@ -814,10 +814,11 @@ class PlatformStore {
     return this.syncPromise;
   }
 
-  public async ensureFresh(maxAgeMs = 8000): Promise<void> {
+  public async ensureFresh(maxAgeMs = 300_000): Promise<void> {
     if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
     this.ensureLoaded();
-    if (!this.firebaseHydrated || Date.now() - this.lastSyncedAt > maxAgeMs) {
+    const effectiveMaxAge = Math.max(maxAgeMs, 300_000);
+    if (!this.firebaseHydrated || Date.now() - this.lastSyncedAt > effectiveMaxAge) {
       await this.syncFromFirebase();
     }
   }

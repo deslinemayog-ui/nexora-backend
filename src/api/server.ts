@@ -56,6 +56,10 @@ import {
   getJobSearchApiConfig,
   setJobSearchApiConfig,
 } from '../tools/job-search-config.service';
+import {
+  getVideoAgentConfig,
+  updateVideoAgentConfig,
+} from '../tools/video-agent-config.service';
 import { visaRelocationService } from '../tools/visa-relocation.service';
 import { paystackService } from '../tools/paystack.service';
 import { downloadFromFirebaseStorage } from '../tools/firebase-storage.service';
@@ -555,6 +559,52 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     },
   );
 
+  // 2a-config. Firebase-backed Video Agent API keys (`nexora_system_config/video_agents`)
+  app.get(
+    '/api/v1/admin/video-agent-api-config',
+    { preHandler: [requireAdminOrFirebaseAdminAuth] },
+    async () => {
+      const cfg = await getVideoAgentConfig(true);
+      const mask = (v: string) => (v ? `${v.slice(0, 4)}***${v.slice(-4)} (set)` : '');
+      return {
+        ok: true,
+        data: {
+          hasTavusApiKey: Boolean(cfg.tavusApiKey),
+          hasNuanceApiKey: Boolean(cfg.nuanceApiKey),
+          tavusApiKeyPreview: mask(cfg.tavusApiKey),
+          nuanceApiKeyPreview: mask(cfg.nuanceApiKey),
+          nuanceApiUrl: cfg.nuanceApiUrl,
+          updatedAt: cfg.updatedAt,
+        },
+      };
+    },
+  );
+
+  app.patch(
+    '/api/v1/admin/video-agent-api-config',
+    { preHandler: [requireAdminOrFirebaseAdminAuth] },
+    async (request) => {
+      const body = z
+        .object({
+          tavusApiKey: z.string().optional(),
+          nuanceApiKey: z.string().optional(),
+          nuanceApiUrl: z.string().optional(),
+        })
+        .parse(request.body ?? {});
+
+      const updated = await updateVideoAgentConfig(body);
+      return {
+        ok: true,
+        data: {
+          hasTavusApiKey: Boolean(updated.tavusApiKey),
+          hasNuanceApiKey: Boolean(updated.nuanceApiKey),
+          nuanceApiUrl: updated.nuanceApiUrl,
+          updatedAt: updated.updatedAt,
+        },
+      };
+    },
+  );
+
   // 2a-config. Firebase-backed WhatsApp Development vs LIVE switch (`nexora_system_config/whatsapp`)
   app.get('/api/v1/whatsapp/config', { preHandler: [requireAdminOrFirebaseAdminAuth] }, async () => {
     const cfg = await getWhatsAppRuntimeConfig(true);
@@ -1029,6 +1079,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     maxSubmissions: z.number().int().min(1).max(100).optional(),
     submissionMode: z.enum(['EMAIL_ONLY', 'FORM_ONLY', 'BOTH']).optional(),
     reviewBeforeSubmit: z.boolean().optional(),
+    agentCall: z.boolean().optional(),
     costPerSubmissionCents: z.number().int().min(0).max(50000).optional(),
     deepThink: z.boolean().optional(),
     displayName: z.string().optional(),
@@ -1082,6 +1133,11 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       const senderJid = `${digits}@s.whatsapp.net`;
       const resolvedDisplayName = body.displayName || body.customerName || 'Web Console User';
       let resolvedText = body.text || body.message || '';
+      const isAgentCallBrowseRequest =
+        body.agentCall === true &&
+        /\b(?:jobs?|roles?|vacanc(?:y|ies)|companies|company|employers?|positions?|opportunit(?:y|ies)|careers?|employment|openings?|hiring|recruit(?:ers?|ing)?|investors?|vcs?|funding|grants?|scholarships?)\b/i.test(
+          resolvedText,
+        );
 
       const allUploads = [
         ...(body.attachments ?? []),
@@ -1202,7 +1258,15 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       const preferredAgent =
         body.agentType && validAgentTypes.has(body.agentType)
           ? (body.agentType as any)
-          : undefined;
+          : isAgentCallBrowseRequest
+            ? /\b(?:investors?|vcs?|funding|venture)\b/i.test(resolvedText)
+              ? 'INVESTOR_AGENT'
+              : /\b(?:scholarships?|universit(?:y|ies)|admissions?)\b/i.test(resolvedText)
+                ? 'EDUCATION_AGENT'
+                : /\b(?:visas?|relocat(?:e|ion)|immigrat(?:e|ion)|sponsors?)\b/i.test(resolvedText)
+                  ? 'VISA_AGENT'
+                  : 'JOB_AGENT'
+            : undefined;
 
       // Enforce credit limit before dispatching autonomous submissions
       const preResolved = await deps.repository.findOrCreateCustomerByWhatsApp({
@@ -1215,6 +1279,26 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       }
       if (body.userUid) {
         autonomousWorkerService.registerSessionUserUid(preResolved.customer.id, body.userUid);
+      }
+      if (isAgentCallBrowseRequest && body.userUid) {
+        const userDocs = platformStore.getState().supportingDocuments.filter((doc) => doc.userUid === body.userUid);
+        const savedCv =
+          userDocs.find((doc) => doc.agentType === 'JOB_AGENT' && doc.docType === 'CV') ||
+          userDocs.find((doc) => doc.docType === 'CV');
+        if (savedCv?.storedFileName) {
+          const cvPath = path.resolve(
+            process.cwd(),
+            'node_modules',
+            '.cache',
+            'nexora-documents',
+            path.basename(savedCv.storedFileName),
+          );
+          if (await fs.stat(cvPath).then(() => true).catch(() => false)) {
+            autonomousWorkerService.registerSessionAttachments(preResolved.customer.id, [
+              { filename: savedCv.fileName, path: cvPath },
+            ]);
+          }
+        }
       }
       const chosenSubmissionMode = body.submissionMode || 'EMAIL_ONLY';
       autonomousWorkerService.registerSessionSubmissionMode(
@@ -1261,6 +1345,9 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         0,
         Math.min(body.maxSubmissions ?? 5, maxAffordable),
       );
+      const browseMaxSubmissions = isAgentCallBrowseRequest
+        ? Math.max(effectiveMaxSubmissions, 5)
+        : effectiveMaxSubmissions;
 
       const trimmedResolved = resolvedText.trim().toLowerCase();
       const isShortYesApproval =
@@ -1281,6 +1368,15 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         effectiveMaxSubmissions >= 1 &&
         process.env.NODE_ENV !== 'test' &&
         !process.env.VITEST;
+      // Agent-room calls must always pause at the live role review panel, even when the
+      // caller is only asking to browse (including $0.00 credit accounts). This lets the call
+      // read the matches aloud and requires an explicit in-call choice before any external application is sent.
+      const isAgentCallReview =
+        body.agentCall === true &&
+        body.reviewBeforeSubmit === true &&
+        (effectiveMaxSubmissions >= 1 || isAgentCallBrowseRequest) &&
+        process.env.NODE_ENV !== 'test' &&
+        !process.env.VITEST;
 
       const executeSubmissionFlow = async () => {
         const result = await deps.orchestratorService.handleIncomingWhatsAppMessage(
@@ -1297,7 +1393,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           {
             skipWhatsAppSend: true,
             preferredAgent,
-            maxSubmissions: effectiveMaxSubmissions,
+            maxSubmissions: browseMaxSubmissions,
             deepThink: body.deepThink,
           },
         );
@@ -1355,7 +1451,7 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         };
       };
 
-      if (isBulkApprovalSubmit) {
+      if (isBulkApprovalSubmit || isAgentCallReview) {
         const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         bulkSubmissionJobs.set(jobId, {
           jobId,
@@ -1447,6 +1543,16 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
               const cur = bulkSubmissionJobs.get(jobId);
               if (cur && cur.pendingJobReview?.id === reviewId) {
                 cur.pendingJobReview = undefined;
+              }
+              if ((resp as any).jobAttachPolicy) {
+                autonomousWorkerService.registerSessionJobAttachPolicy(
+                  preResolved.customer.id,
+                  (resp as any).jobAttachPolicy,
+                );
+              }
+              if (!resp.cancelled && resp.approvedIds?.length && maxAffordable <= 0) {
+                resolve({ cancelled: true });
+                return;
               }
               resolve(resp);
             });
@@ -1600,6 +1706,13 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
           reviewId: z.string().min(1),
           approvedIds: z.array(z.string()).optional(),
           cancelled: z.boolean().optional(),
+          jobAttachPolicy: z
+            .object({
+              includeNexoraInterview: z.boolean().default(false),
+              includeAssessmentTranscript: z.boolean().default(false),
+              assignmentTranscriptId: z.string().optional(),
+            })
+            .optional(),
         })
         .parse(request.body ?? {});
 
@@ -1610,7 +1723,8 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
       resolver({
         approvedIds: body.approvedIds,
         cancelled: body.cancelled,
-      });
+        ...(body.jobAttachPolicy ? { jobAttachPolicy: body.jobAttachPolicy } : {}),
+      } as any);
       return { ok: true };
     });
 
@@ -1920,7 +2034,12 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
     }
 
     const wallet = await deps.repository.getCustomerWallet(cid, q.userUid);
-    return { ok: true, data: wallet };
+    const hasLoadedAccount = await deps.repository.hasLoadedPaidAccount(
+      cid,
+      q.userUid,
+      (request as any).firebaseAccount?.email,
+    );
+    return { ok: true, data: { ...wallet, hasLoadedAccount } };
   });
 
   app.get('/api/v1/payments/paystack/packages', async () => {

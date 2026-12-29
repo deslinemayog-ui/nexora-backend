@@ -5,6 +5,7 @@ import { logger } from '../../utils/logger';
 import { runExclusiveScheduledJob } from '../../utils/scheduler-lock';
 import { paystackService } from '../../tools/paystack.service';
 import { getLivePricingConfig } from '../../tools/pricing.service';
+import { getCachedTavusApiKey, getTavusApiKey } from '../../tools/video-agent-config.service';
 import { uploadToFirebaseStorage } from '../../tools/firebase-storage.service';
 import {
   computeMeetingCostCents,
@@ -158,7 +159,7 @@ export class HireAgentService {
   private schedulerRunning = false;
 
   private get tavusKey(): string {
-    return (process.env.TAVUS_API_KEY || '').trim();
+    return getCachedTavusApiKey();
   }
 
   private async getLiveHourlyRateCents(): Promise<number> {
@@ -174,6 +175,7 @@ export class HireAgentService {
   }
 
   public async getConfig() {
+    await getTavusApiKey().catch(() => undefined);
     const hourlyRateCents = await this.getLiveHourlyRateCents();
     const hourlyRateUsd = Number((hourlyRateCents / 100).toFixed(2));
     return {

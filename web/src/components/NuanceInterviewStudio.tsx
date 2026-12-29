@@ -38,7 +38,7 @@ export const NuanceInterviewStudio: React.FC<NuanceInterviewStudioProps> = ({
   linkedInterview,
   onRecordingSaved,
 }) => {
-  const [personaId, setPersonaId] = useState<'sonia' | 'sam' | 'mira'>('sonia');
+  const [personaId, setPersonaId] = useState<'mira'>('mira');
   const [callState, setCallState] = useState<'idle' | 'connecting' | 'live' | 'ended'>('idle');
   const [statusLabel, setStatusLabel] = useState<string>('Ready to join');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -67,7 +67,7 @@ export const NuanceInterviewStudio: React.FC<NuanceInterviewStudioProps> = ({
   const recordingStartedRef = useRef(false);
   const elapsedSecRef = useRef(0);
   const transcriptRef = useRef<TranscriptEntry[]>([]);
-  const personaName = personaId === 'sam' ? 'Sam' : personaId === 'mira' ? 'Mira' : 'Sonia';
+  const personaName = 'Mira';
 
   useEffect(() => {
     elapsedSecRef.current = elapsedSec;
@@ -558,7 +558,7 @@ export const NuanceInterviewStudio: React.FC<NuanceInterviewStudioProps> = ({
                 <label style={{ fontSize: '11.5px', color: '#94a3b8', fontWeight: 600 }}>AI Persona:</label>
                 <select
                   value={personaId}
-                  onChange={(e) => setPersonaId(e.target.value as 'sonia' | 'sam' | 'mira')}
+                  onChange={() => setPersonaId('mira')}
                   style={{
                     padding: '6px 10px',
                     borderRadius: '8px',
@@ -568,9 +568,7 @@ export const NuanceInterviewStudio: React.FC<NuanceInterviewStudioProps> = ({
                     fontSize: '12px',
                   }}
                 >
-                  <option value="sonia">Sonia (Executive Female)</option>
                   <option value="mira">Mira (Warm Female)</option>
-                  <option value="sam">Sam (Professional Default)</option>
                 </select>
               </div>
             </div>

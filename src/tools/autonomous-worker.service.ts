@@ -377,6 +377,10 @@ export class AutonomousWorkerService {
     }
   }
 
+  public isReviewBeforeSubmitEnabled(customerId?: string): boolean {
+    return Boolean(customerId && this.sessionReviewBeforeSubmit.get(customerId) === true);
+  }
+
   public registerReviewCallback(
     customerId: string,
     cb: (targets: ReviewableTargetPromptItem[]) => Promise<{ approvedIds?: string[]; cancelled?: boolean }>,
@@ -1404,6 +1408,7 @@ export class AutonomousWorkerService {
 
     const userProvidedExistingDoc =
       params.userMessage.includes('[DO_NOT_DRAFT_NEW_DOCUMENT]') ||
+      params.userMessage.includes('[USE_CV_TO_BROWSE]') ||
       (/\(Uploaded\)/i.test(params.userMessage) && !/AI to draft on my behalf/i.test(params.userMessage));
 
     if (!generatedDocument && userProvidedExistingDoc) {

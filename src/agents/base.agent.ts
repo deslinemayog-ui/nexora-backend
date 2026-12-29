@@ -339,6 +339,16 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
       return true;
     }
 
+    // 0b. Live agent-call role/company browsing with reviewBeforeSubmit enabled:
+    // Enter autonomous discovery so it matches real roles using the CV internally and pauses at reviewCb
+    // BEFORE any submission or billing (never return the CV file itself as a browse result).
+    if (
+      lower.includes('[use_cv_to_browse]') &&
+      autonomousWorkerService.isReviewBeforeSubmitEnabled(context?.customerId)
+    ) {
+      return false;
+    }
+
     // 1. Candidate Dossier modal submission with uploaded CV is an explicit user submit action
     if (
       lower.includes('candidate profile & documents registered') ||
@@ -1347,15 +1357,19 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
               ...skipBreakdownLines,
             ];
 
+      const isBrowseOnly = context.userMessage.includes('[USE_CV_TO_BROWSE]');
       return {
         runId: `submit-${Date.now()}`,
         sessionKey: context.sessionKey,
-        responseText: lines.join('\n'),
+        responseText:
+          isBrowseOnly && submitted.length === 0
+            ? 'I searched for matching openings using your CV, but no applications were submitted.'
+            : lines.join('\n'),
         tokensUsed: 0,
         toolCallsCount: submitted.length,
         durationMs: 0,
         status: 'COMPLETED',
-        generatedDocument: workReport.generatedDocument,
+        generatedDocument: isBrowseOnly && submitted.length === 0 ? undefined : workReport.generatedDocument,
         submittedApplications: workReport.submittedApplications,
         submissionTelemetry: workReport.submissionTelemetry,
       };

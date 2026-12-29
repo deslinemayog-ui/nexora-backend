@@ -62,6 +62,11 @@ export const SupportingDocsModal: React.FC<SupportingDocsModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const loadDocs = async () => {
+    if (!userUid || userUid === 'guest-user') {
+      setDocs([]);
+      setError('Sign in to view or manage your supporting documents.');
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiFetch(`/api/v1/supporting-documents?userUid=${encodeURIComponent(userUid)}`);
@@ -85,6 +90,10 @@ export const SupportingDocsModal: React.FC<SupportingDocsModalProps> = ({
   const groupDocs = docs.filter((d) => d.agentType === activeAgent);
 
   const handleUpload = async (docType: string, label: string, file: File) => {
+    if (!userUid || userUid === 'guest-user') {
+      setError('Sign in to upload supporting documents.');
+      return;
+    }
     setError(null);
     setUploadingSlot(docType);
     try {

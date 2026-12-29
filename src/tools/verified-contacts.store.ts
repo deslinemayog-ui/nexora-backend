@@ -198,10 +198,11 @@ export class VerifiedContactsStore {
    * Refreshes the in-memory index from Firestore (`nexora_verified_contacts`) at most once per `maxAgeMs`.
    * Firestore records ALWAYS override open seed rows (so blacklisted seeds stay blacklisted forever).
    */
-  public async ensureFresh(maxAgeMs = 30_000): Promise<void> {
+  public async ensureFresh(maxAgeMs = 600_000): Promise<void> {
     this.loadSeedEntries();
     if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
-    if (Date.now() - this.lastSyncedAt < maxAgeMs) return;
+    const effectiveMaxAge = maxAgeMs === 0 ? 0 : Math.max(maxAgeMs, 600_000);
+    if (Date.now() - this.lastSyncedAt < effectiveMaxAge) return;
     if (this.syncInFlight) return this.syncInFlight;
 
     this.syncInFlight = (async () => {

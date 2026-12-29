@@ -16,7 +16,10 @@ export const NotificationsBell: React.FC<NotificationsBellProps> = ({
   const [items, setItems] = useState<any[]>([]);
 
   const load = async () => {
-    if (!userUid && !organisationId) return;
+    if ((!userUid || userUid === 'guest-user') && !organisationId) {
+      setItems([]);
+      return;
+    }
     const qs = userUid
       ? `userUid=${encodeURIComponent(userUid)}`
       : `organisationId=${encodeURIComponent(organisationId || '')}`;
