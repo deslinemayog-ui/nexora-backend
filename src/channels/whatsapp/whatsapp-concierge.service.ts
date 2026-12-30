@@ -1648,7 +1648,7 @@ export class WhatsAppConciergeService {
         handled: false,
         forwardToAgent: {
           prompt:
-            "I don't have a CV yet. Please interview me step-by-step and build a recruiter-ready ATS CV PDF.",
+            "[INTERVIEW_FIRST] I want to build a CV from scratch. Interview me before drafting: collect my full name and contact details, target role, work experience (employers, titles, dates, duties and achievements), education and degrees, certifications, skills, projects, and any other relevant details. Ask a few related questions at a time and let me skip anything I do not know. Never invent missing facts. Ask whether I want a 1, 2, or 3 page CV. Only create the PDF after you have collected the available details and I confirm you should generate it.",
           preferredAgent: AgentType.JOB_AGENT,
         },
       };

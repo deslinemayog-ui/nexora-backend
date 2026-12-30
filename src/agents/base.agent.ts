@@ -894,6 +894,10 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
                   const parsed = await pdfParse(buf);
                   if (parsed?.text?.trim()) {
                     candCtx.uploadedCvText = parsed.text.trim().slice(0, 6000);
+                    candCtx.requestedPages = Math.max(
+                      2,
+                      Math.min(4, Number(parsed.numpages) || 2),
+                    );
                   }
                 } else {
                   const txt = buf.toString('utf8').trim();
@@ -1055,7 +1059,25 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
       // immediately generate the real PDF via Headless Chrome and return a concise message + PDF card
       const lowerResp = normalizedTurnOutput.responseText.toLowerCase();
       const headingCount = (normalizedTurnOutput.responseText.match(/^#{1,3}\s+/gm) || []).length;
+      const cvBuildFlowRequested =
+        this.agentType === AgentType.JOB_AGENT &&
+        [context.userMessage, ...(context.conversationContext || []).map((m) => m.content)].some((text) =>
+          /\[(?:DRAFT_CV|JOB_BUILD_CV)\]/i.test(text),
+        );
+      const cvSectionSignals = [
+        /\b(?:professional\s+)?summary\b/i,
+        /\b(?:work\s+)?experience\b/i,
+        /\beducation\b/i,
+        /\bskills?\b/i,
+        /\bprojects?\b/i,
+        /\b(?:contact|email|phone|location)\b/i,
+      ].filter((pattern) => pattern.test(normalizedTurnOutput.responseText)).length;
+      const isCompletedCvDraft =
+        cvBuildFlowRequested &&
+        normalizedTurnOutput.responseText.trim().length >= 350 &&
+        cvSectionSignals >= 3;
       const isCompiledDeliverable =
+        isCompletedCvDraft ||
         lowerResp.includes('curriculum vitae') ||
         (lowerResp.includes('professional summary') && lowerResp.includes('education')) ||
         (lowerResp.includes('professional experience') && lowerResp.includes('education')) ||
