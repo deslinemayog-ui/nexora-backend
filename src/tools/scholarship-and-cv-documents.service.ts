@@ -217,7 +217,7 @@ export function parseCandidateContextFromMessages(
     address: addressMatch?.[1]?.trim(),
     portfolioUrl: matchedPortfolio,
     notes: boundedNotes,
-    uploadedCvText: savedCvText.slice(0, 24000) || undefined,
+    uploadedCvText: savedCvText || undefined,
     requestedPages,
   };
 }
@@ -582,7 +582,7 @@ CANDIDATE PROFILE HINTS (use as fallback only — ALWAYS override with LATEST US
 - Email Hint: ${ctx.email || prevState?.email || ''}
 - Phone Hint: ${ctx.phone || prevState?.phone || ''}
 - Portfolio / LinkedIn Hint: ${ctx.portfolioUrl || prevState?.portfolioUrl || ''}
-${previousCvJsonBlock}${ctx.uploadedCvText ? `\nEXISTING CV TEXT (SOURCE REFERENCE — extract and preserve EVERY work role, personal project, qualification, and contact detail. Include every personal project in the output even if there are many):\n${ctx.uploadedCvText.slice(0, 24000)}` : ''}
+${previousCvJsonBlock}${ctx.uploadedCvText ? `\nEXISTING CV TEXT (SOURCE REFERENCE — extract and preserve EVERY work role, personal project, qualification, and contact detail. Include every personal project in the output even if there are many):\n${ctx.uploadedCvText}` : ''}
 ${ctx.latestEditInstruction ? `\nLATEST USER EDIT REQUEST (HIGHEST PRIORITY — MUST BE APPLIED IN THIS VERSION):\n${ctx.latestEditInstruction.slice(0, 2500)}\n` : ''}${websiteContentBlock}${nexoraReferenceBlock}
 \nBACKGROUND, PROJECTS & USER EDIT INSTRUCTIONS (MUST INCLUDE ALL REQUESTED EDITS, CONTACT INFO, PROJECTS, NAME, AND DEPTH):\n${ctx.notes || 'Not provided'}
 
@@ -895,7 +895,7 @@ export async function buildRecruitmentCvPackage(params: {
     .filter((text, index, all): text is string => Boolean(text) && all.indexOf(text) === index);
   enrichedContext = {
     ...enrichedContext,
-    uploadedCvText: cvTextParts.join('\n\n--- Latest CV version ---\n\n').slice(0, 30000) || undefined,
+    uploadedCvText: cvTextParts.join('\n\n--- Latest CV version ---\n\n') || undefined,
   };
 
   const cvOpts = await generateStructuredCvOptionsWithAI(enrichedContext, params.customerId, false);
