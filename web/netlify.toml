@@ -3,6 +3,7 @@
   publish = "dist"
 
 [build.environment]
+  VITE_API_BASE_URL = "https://nexora-backend-vnu5q6jhya-ew.a.run.app"
   SECRETS_SCAN_OMIT_PATHS = "node_modules/**,src/firebase.ts,web/src/firebase.ts,dist/**,web/dist/**"
   SECRETS_SCAN_OMIT_KEYS = "VITE_FIREBASE_API_KEY,FIREBASE_API_KEY"
   SECRETS_SCAN_SMART_DETECTION_ENABLED = "false"
