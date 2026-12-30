@@ -893,7 +893,7 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
                 if (existingCvForJob.mimeType.includes('pdf') || existingCvForJob.fileName.toLowerCase().endsWith('.pdf')) {
                   const parsed = await pdfParse(buf);
                   if (parsed?.text?.trim()) {
-                    candCtx.uploadedCvText = parsed.text.trim().slice(0, 6000);
+                    candCtx.uploadedCvText = parsed.text.trim().slice(0, 24000);
                     candCtx.requestedPages = Math.max(
                       2,
                       Math.min(4, Number(parsed.numpages) || 2),
@@ -901,7 +901,7 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
                   }
                 } else {
                   const txt = buf.toString('utf8').trim();
-                  if (txt) candCtx.uploadedCvText = txt.slice(0, 6000);
+                  if (txt) candCtx.uploadedCvText = txt.slice(0, 24000);
                 }
               } catch {
                 // non-fatal if cached file is missing

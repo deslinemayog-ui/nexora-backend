@@ -1160,7 +1160,6 @@ export class DocumentGeneratorService {
       <div class="section-title${options.requestedPages && options.requestedPages >= 2 ? ' projects-section-title' : ''}">${options.isAcademic ? 'Research & Key Academic Projects' : 'Key Projects & Portfolio'}</div>
       <div class="projects-list">
         ${options.projects
-          .slice(0, 6)
           .map(
             (proj) => `
           <div class="project-entry">

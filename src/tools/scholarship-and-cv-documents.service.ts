@@ -217,7 +217,7 @@ export function parseCandidateContextFromMessages(
     address: addressMatch?.[1]?.trim(),
     portfolioUrl: matchedPortfolio,
     notes: boundedNotes,
-    uploadedCvText: savedCvText.slice(0, 6000) || undefined,
+    uploadedCvText: savedCvText.slice(0, 24000) || undefined,
     requestedPages,
   };
 }
@@ -582,7 +582,7 @@ CANDIDATE PROFILE HINTS (use as fallback only — ALWAYS override with LATEST US
 - Email Hint: ${ctx.email || prevState?.email || ''}
 - Phone Hint: ${ctx.phone || prevState?.phone || ''}
 - Portfolio / LinkedIn Hint: ${ctx.portfolioUrl || prevState?.portfolioUrl || ''}
-${previousCvJsonBlock}${ctx.uploadedCvText ? `\nEXISTING CV TEXT (SOURCE REFERENCE — extract and preserve every work role, personal project, qualification, and contact detail):\n${ctx.uploadedCvText.slice(0, 12000)}` : ''}
+${previousCvJsonBlock}${ctx.uploadedCvText ? `\nEXISTING CV TEXT (SOURCE REFERENCE — extract and preserve EVERY work role, personal project, qualification, and contact detail. Include every personal project in the output even if there are many):\n${ctx.uploadedCvText.slice(0, 24000)}` : ''}
 ${ctx.latestEditInstruction ? `\nLATEST USER EDIT REQUEST (HIGHEST PRIORITY — MUST BE APPLIED IN THIS VERSION):\n${ctx.latestEditInstruction.slice(0, 2500)}\n` : ''}${websiteContentBlock}${nexoraReferenceBlock}
 \nBACKGROUND, PROJECTS & USER EDIT INSTRUCTIONS (MUST INCLUDE ALL REQUESTED EDITS, CONTACT INFO, PROJECTS, NAME, AND DEPTH):\n${ctx.notes || 'Not provided'}
 
@@ -677,7 +677,6 @@ Return STRICT JSON ONLY:
     const aiProjects: NonNullable<CvPdfOptions['projects']> = Array.isArray(ai.projects)
       ? ai.projects
           .filter((p: any) => p?.name && p?.description)
-          .slice(0, 6)
           .map((p: any) => ({
             name: String(p.name),
             role: p.role ? String(p.role) : undefined,
@@ -738,7 +737,7 @@ Return STRICT JSON ONLY:
           ? e.highlights.map(String).filter(Boolean).slice(0, 5)
           : ['Delivered measurable project outcomes aligned with organizational goals.'],
       })),
-      projects: resolvedProjects.slice(0, 6),
+      projects: resolvedProjects,
       educationItems:
         Array.isArray(ai.educationItems) && ai.educationItems.length > 0
           ? ai.educationItems.slice(0, 4).map((ed: any) => ({
@@ -896,7 +895,7 @@ export async function buildRecruitmentCvPackage(params: {
     .filter((text, index, all): text is string => Boolean(text) && all.indexOf(text) === index);
   enrichedContext = {
     ...enrichedContext,
-    uploadedCvText: cvTextParts.join('\n\n--- Latest CV version ---\n\n').slice(0, 16000) || undefined,
+    uploadedCvText: cvTextParts.join('\n\n--- Latest CV version ---\n\n').slice(0, 30000) || undefined,
   };
 
   const cvOpts = await generateStructuredCvOptionsWithAI(enrichedContext, params.customerId, false);
