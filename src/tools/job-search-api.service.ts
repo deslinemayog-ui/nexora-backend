@@ -404,14 +404,33 @@ const NON_ENGINEERING_URL_REGEX =
 const ENGINEERING_TITLE_SIGNAL_REGEX =
   /\b(dev|developer|software\s+engineer|systems\s+engineer|cloud\s+engineer|devops\s+engineer|data\s+engineer|ml\s+engineer|ai\s+engineer|qa\s+engineer|backend\s+engineer|frontend\s+engineer|full[- ]?stack\s+engineer|mobile\s+engineer|platform\s+engineer|site\s+reliability|programmer|software\s+architect|software|frontend|front-end|backend|back-end|full[- ]?stack|react|node\.?js|typescript|javascript|ios\s+dev|android\s+dev|tech\s+lead|cto)\b/i;
 
+export function isNonEngineeringRoleTitle(role: string): boolean {
+  return NON_ENGINEERING_TITLE_REGEX.test(String(role || ''));
+}
+
+export function isClearlyWrongProfessionalFamily(candidateRole: string, jobText: string): boolean {
+  const candidate = String(candidateRole || '');
+  const target = String(jobText || '');
+  const candidateIsNonEngineering = isNonEngineeringRoleTitle(candidate);
+  const targetIsSoftware =
+    /\b(?:software|developer|programmer|react[\s-]*native|front[- ]?end|back[- ]?end|full[- ]?stack|mobile\s+(?:app\s+)?developer|devops|typescript|javascript|ios\s+developer|android\s+developer)\b/i.test(
+      target,
+    );
+  const candidateIsEngineering =
+    ENGINEERING_TITLE_SIGNAL_REGEX.test(candidate) && !candidateIsNonEngineering;
+  const targetIsNonEngineering = isNonEngineeringRoleTitle(target);
+  return (candidateIsNonEngineering && targetIsSoftware) || (candidateIsEngineering && targetIsNonEngineering);
+}
+
 export function scoreJobListing(
   job: Omit<JobApiListing, 'matchScore'>,
   query: JobSearchQuery,
 ): number {
+  const candidateRoleIsClearlyNonEngineering = isNonEngineeringRoleTitle(query.role);
   const isCandidateEngineeringRole =
-    typeof query.isTechRole === 'boolean'
+    !candidateRoleIsClearlyNonEngineering && typeof query.isTechRole === 'boolean'
       ? query.isTechRole
-      : ENGINEERING_TITLE_SIGNAL_REGEX.test(query.role) && !NON_ENGINEERING_TITLE_REGEX.test(query.role);
+      : !candidateRoleIsClearlyNonEngineering && ENGINEERING_TITLE_SIGNAL_REGEX.test(query.role);
   if (isCandidateEngineeringRole) {
     if (
       NON_ENGINEERING_TITLE_REGEX.test(job.title) ||

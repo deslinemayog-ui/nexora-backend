@@ -11,6 +11,7 @@ import { runExclusiveScheduledJob } from '../utils/scheduler-lock';
 import { autonomousWorkerService } from './autonomous-worker.service';
 import { imapMonitorService } from './imap-monitor.service';
 import { sendMail } from './email.service';
+import { isClearlyWrongProfessionalFamily } from './job-search-api.service';
 
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'nexora-d7346';
 const FIREBASE_API_KEY = process.env.FIREBASE_API_KEY || 'AIzaSyBjRi92-GpP71HcBUUXknw3vPhX3lSh7dk';
@@ -941,6 +942,15 @@ class AutopilotService {
         const jobPrereq = Array.isArray(user.prerequisites)
           ? user.prerequisites.find((p: any) => p?.type === 'JOB_AGENT')
           : undefined;
+        const candidateTargetRole = String(
+          jobPrereq?.targetRole || user.targetRole || user.currentOccupation || '',
+        );
+        if (
+          candidateTargetRole &&
+          isClearlyWrongProfessionalFamily(candidateTargetRole, `${vacancy.title}\n${vacancy.description}`)
+        ) {
+          continue;
+        }
         const cvDoc = pState.supportingDocuments.find(
           (d) => d.userUid === uid && d.docType === 'CV',
         );

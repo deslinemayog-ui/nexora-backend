@@ -13,6 +13,8 @@ import { imapMonitorService } from './imap-monitor.service';
 import {
   fetchHtmlQuick,
   isValidCompanyEmail,
+  isClearlyWrongProfessionalFamily,
+  isNonEngineeringRoleTitle,
   jobSearchApiService,
 } from './job-search-api.service';
 import {
@@ -788,6 +790,7 @@ export class AutonomousWorkerService {
       ...params.conversationHistory.map((m) => m.content),
       params.userMessage,
     ];
+    let candidateTargetRoleForRun: string | undefined;
 
     // Safety guard: For Job Search Agent, NEVER execute autonomous application submissions or outreach
     // unless a CV has been uploaded/registered OR compiled in chat and explicitly approved by the user!
@@ -881,7 +884,16 @@ export class AutonomousWorkerService {
     }
 
     // 2. Build live search query & scrape the web
-    const searchQuery = this.buildSearchQuery(params.agentType, allTexts.join(' '), params.targetCountry);
+    const searchRoleHint =
+      params.agentType === AgentType.JOB_AGENT
+        ? extractStructuredRoleAndSkills(allTexts.join('\n')).role
+        : undefined;
+    const searchQuery = this.buildSearchQuery(
+      params.agentType,
+      allTexts.join(' '),
+      params.targetCountry,
+      searchRoleHint,
+    );
     const liveSearchResults = await this.searchLiveWeb(
       searchQuery,
       params.agentType === AgentType.JOB_AGENT ? 10 : 6,
@@ -896,7 +908,11 @@ export class AutonomousWorkerService {
 
     if (params.agentType === AgentType.JOB_AGENT) {
       const joined = allTexts.join('\n');
+      const userTargetRoleMatch = params.userMessage.match(
+        /(?:Target\s+(?:Job\s+)?Role|Target\s+Role\s*\/\s*Profession|Profession|Job\s+Title)\s*[:=-]\s*([^\n|]+)/i,
+      );
       const formRoleMatch =
+        userTargetRoleMatch ||
         joined.match(/applying for a job\s*\(\s*([^)]+?)\s+in\s+[^)]+\)/i) ||
         joined.match(/(?:^|\n)\s*(?:Target\s+(?:Job\s+)?Role|Profession|Job\s+Title)\s*:\s*([^\n|]+)/i) ||
         joined.match(/(?:looking for|interested in|into|work as a|i am a)\s+([a-zA-Z][a-zA-Z\s/&-]{2,40})/i);
@@ -904,6 +920,7 @@ export class AutonomousWorkerService {
         /\b(?:registered\s+nurse|icu\s+nurse|theatre\s+nurse|clinical\s+nurse|midwife|nurse|senior\s+care\s+worker|care\s+worker|caregiver|healthcare\s+assistant|support\s+worker|carer|secondary\s+[a-z]+\s+teacher|primary\s+teacher|math(?:s|ematics)?\s+teacher|science\s+teacher|english\s+teacher|stem\s+teacher|sen\s+teacher|teacher|lecturer|educator|tutor|pharmacist|physiotherapist|doctor|dentist|paramedic|radiographer|senior\s+software\s+developer|senior\s+software\s+engineer|software\s+developer|software\s+engineer|react\s+developer|full[- ]stack\s+developer|mobile\s+developer|automotive\s+mechanic|diesel\s+mechanic|mechanic|welder|carpenter|head\s+chef|chef|cook|hospitality|housekeeper|cleaner|cleaning|construction|accountant|truck\s+driver|driver|electrician|plumber|security\s+guard|security|social\s+worker|admin|sales|marketing)\b/i,
       );
       const extractedRole = (formRoleMatch?.[1] || roleMatch?.[0] || 'Skilled Professional').trim();
+      candidateTargetRoleForRun = extractedRole;
 
       let cvBlockForSearch = joined.match(/\[Uploaded CV[^\]]*\]:\s*([\s\S]+)/i)?.[1];
       if (!cvBlockForSearch && params.existingDocument?.filePath) {
@@ -957,10 +974,17 @@ export class AutonomousWorkerService {
           params.targetCountry,
         );
         if (aiProfile) {
-          effectiveSearchRole = aiProfile.primaryTitle || extractedRole;
-          effectiveSearchTitles = aiProfile.matchingTitles;
-          effectiveIsTechRole = aiProfile.isTechRole;
-          effectiveRecommendedEmployers = aiProfile.recommendedEmployers;
+          const explicitNonEngineeringTarget = isNonEngineeringRoleTitle(extractedRole);
+          effectiveSearchRole = explicitNonEngineeringTarget
+            ? extractedRole
+            : aiProfile.primaryTitle || extractedRole;
+          effectiveSearchTitles = explicitNonEngineeringTarget
+            ? [extractedRole]
+            : aiProfile.matchingTitles;
+          effectiveIsTechRole = explicitNonEngineeringTarget ? false : aiProfile.isTechRole;
+          effectiveRecommendedEmployers = explicitNonEngineeringTarget
+            ? undefined
+            : aiProfile.recommendedEmployers;
           this.emitProgress(params.customerId, {
             phase: `Nexora AI matched ${aiProfile.matchingTitles.length} job titles & ${aiProfile.recommendedEmployers?.length ?? 0} employers — searching & verifying hiring contacts...`,
             sentCount: 0,
@@ -1045,7 +1069,14 @@ export class AutonomousWorkerService {
       if (apiTargets.length > 0) {
         rawTargets = apiTargets;
       } else if (liveSearchResults.length > 0) {
-        rawTargets = liveSearchResults.slice(0, 10).map((sr) => {
+        const relevantLiveResults = liveSearchResults.filter(
+          (sr) =>
+            !isClearlyWrongProfessionalFamily(
+              candidateTargetRoleForRun || 'Skilled Professional',
+              `${sr.title}\n${sr.snippet || ''}`,
+            ),
+        );
+        rawTargets = relevantLiveResults.slice(0, 10).map((sr) => {
           let host = 'company-careers.com';
           try {
             host = new URL(sr.url).hostname.replace(/^www\./, '');
@@ -1766,6 +1797,7 @@ export class AutonomousWorkerService {
         customerEmail: resolvedCustomerEmail,
         customerPhone: resolvedCustomerPhone,
         maxSubmissions: submissionLimit,
+        candidateTargetRole: candidateTargetRoleForRun,
       });
 
     // 5. Persist verifiable submission receipt log to disk
@@ -1830,6 +1862,7 @@ export class AutonomousWorkerService {
     agentType: AgentType,
     contextText: string,
     targetCountry?: string,
+    targetRole?: string,
   ): string {
     const lower = contextText.toLowerCase();
     const isSouthAfricaOrAfrica =
@@ -1844,7 +1877,7 @@ export class AutonomousWorkerService {
         }
         return `${targetCountry || 'global'} startup seed venture capital accelerator apply pitch form`;
       case AgentType.JOB_AGENT:
-        return `${targetCountry || 'UK Canada'} software engineer tech jobs visa sponsorship apply`;
+        return `${targetCountry || 'Global'} ${targetRole || 'professional'} jobs vacancies hiring apply`;
       case AgentType.VISA_AGENT:
         return `${targetCountry || 'Canada UK'} skilled worker visa official government application portal`;
       case AgentType.BUSINESS_AGENT:
@@ -2135,6 +2168,7 @@ export class AutonomousWorkerService {
     customerEmail: string;
     customerPhone: string;
     maxSubmissions?: number;
+    candidateTargetRole?: string;
   }): Promise<{
     receipts: SubmittedApplicationReceipt[];
     telemetry: SubmissionTelemetrySummary;
@@ -2421,7 +2455,14 @@ export class AutonomousWorkerService {
     const allowFormForRun = submissionModeForRun === 'FORM_ONLY' || submissionModeForRun === 'BOTH';
 
     // Final Pre-Send AI Email Gatekeeper: guarantee NO unverified scraped email ever reaches SMTP in LIVE mode!
-    const combinedRawTargets = [...nexoraTargets, ...params.discoveredTargets];
+    const combinedRawTargets = [...nexoraTargets, ...params.discoveredTargets].filter((target) =>
+      params.agentType === AgentType.JOB_AGENT && params.candidateTargetRole
+        ? !isClearlyWrongProfessionalFamily(
+            params.candidateTargetRole,
+            `${target.name}\n${target.category}\n${target.focusSummary || ''}`,
+          )
+        : true,
+    );
     if (allowEmailForRun && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       const unverifiedTargets = combinedRawTargets
         .map((t, idx) => ({ t, idx }))
