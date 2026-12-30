@@ -17,7 +17,7 @@ services:
   nexora-api:
     build:
       context: .
-      dockerfile: docker/Dockerfile
+      dockerfile: Dockerfile
     container_name: nexora-api
     restart: unless-stopped
     depends_on:
