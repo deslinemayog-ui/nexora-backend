@@ -17,7 +17,10 @@ FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8080 \
-    CHROME_EXECUTABLE_PATH=/usr/bin/chromium
+    CHROME_EXECUTABLE_PATH=/usr/bin/chromium \
+    HOME=/tmp/nexora-home \
+    XDG_CONFIG_HOME=/tmp/nexora-home/.config \
+    XDG_CACHE_HOME=/tmp/nexora-home/.cache
 
 # The API generates PDFs and renders pages with playwright-core.
 RUN apt-get update \
@@ -32,8 +35,8 @@ WORKDIR /app
 
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --prod --frozen-lockfile \
-  && mkdir -p /app/storage/documents /app/storage/whatsapp-auth /app/node_modules/.cache/nexora-documents /app/node_modules/.cache/nexora-screenshots \
-  && chown -R nexora:nexora /app/storage /app/node_modules/.cache
+  && mkdir -p /app/storage/documents /app/storage/whatsapp-auth /app/node_modules/.cache/nexora-documents /app/node_modules/.cache/nexora-screenshots /tmp/nexora-home/.config /tmp/nexora-home/.cache \
+  && chown -R nexora:nexora /app/storage /app/node_modules/.cache /tmp/nexora-home
 
 COPY --from=build --chown=nexora:nexora /app/dist ./dist
 COPY --from=build --chown=nexora:nexora /app/assets ./assets
