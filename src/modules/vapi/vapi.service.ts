@@ -2338,6 +2338,7 @@ export class VapiVoiceService {
         },
         {
           skipWhatsAppSend: true,
+          suppressRunReceipt: true,
           preferredAgent: job.agency,
           maxSubmissions: job.requestedSubmissions,
           jobAttachPolicy: job.attachmentPolicy,

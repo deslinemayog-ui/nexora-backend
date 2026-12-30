@@ -6,6 +6,7 @@ import { env } from '../config/env';
 import { isLikelyNonEnglish, OpenClawService } from '../openclaw/openclaw.service';
 import { ExecuteAgentTurnOutput } from '../openclaw/openclaw.types';
 import { autonomousWorkerService } from '../tools/autonomous-worker.service';
+import { autopilotService } from '../tools/autopilot.service';
 import { documentGeneratorService, type GeneratedDocumentResult } from '../tools/document-generator.service';
 import {
   buildInvestorDocumentPackage,
@@ -25,6 +26,7 @@ import { formatWhatsAppFileName } from '../channels/whatsapp/whatsapp.formatter'
 import { callOpenClawJson } from '../tools/cv-ai-matcher.service';
 import { fetchHtmlQuick, jobSearchApiService, stripHtml } from '../tools/job-search-api.service';
 import { platformStore } from '../modules/platform/platform.store';
+import { downloadFromFirebaseStorage } from '../tools/firebase-storage.service';
 import { logger } from '../utils/logger';
 
 async function detectMultilingualJobPreviewIntent(
@@ -124,6 +126,8 @@ export interface AgentExecutionContext {
   activeTask?: Task;
   maxSubmissions?: number;
   deepThink?: boolean;
+  whatsappReceiptHandledByResponse?: boolean;
+  suppressRunReceipt?: boolean;
 }
 
 export interface ISpecialistAgent {
@@ -889,7 +893,16 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
                   'nexora-documents',
                   existingCvForJob.storedFileName,
                 );
-                const buf = await fs.readFile(cvPath);
+                const localBuffer = await fs.readFile(cvPath).catch(() => null);
+                const remoteFile = localBuffer
+                  ? null
+                  : await downloadFromFirebaseStorage(`documents/${path.basename(existingCvForJob.storedFileName)}`);
+                const buf = localBuffer || remoteFile?.buffer;
+                if (!buf) throw new Error('Saved CV is unavailable in local and Firebase Storage');
+                if (remoteFile?.buffer) {
+                  await fs.mkdir(path.dirname(cvPath), { recursive: true });
+                  await fs.writeFile(cvPath, remoteFile.buffer).catch(() => undefined);
+                }
                 if (existingCvForJob.mimeType.includes('pdf') || existingCvForJob.fileName.toLowerCase().endsWith('.pdf')) {
                   const parsed = await pdfParse(buf);
                   if (parsed?.text?.trim()) {
@@ -1324,6 +1337,24 @@ export abstract class BaseSpecialistAgent implements ISpecialistAgent {
       this.agentType === AgentType.EDUCATION_AGENT
     ) {
       const submitted = workReport.submittedApplications;
+      const realContact = autonomousWorkerService.getSessionRealContact(context.customerId);
+      if (!context.suppressRunReceipt) {
+        await autopilotService.sendApplicationRunReceipt({
+          userName: context.profile.fullName || 'Nexora User',
+          email: context.profile.email || realContact?.email || undefined,
+          phone: realContact?.phone,
+          agentLabel: this.name,
+          submitted: submitted.map((item) => ({
+            receiptId: item.receiptId,
+            targetName: item.targetName,
+            deliveredToEmail: item.deliveredToEmail,
+            status: item.status,
+          })),
+          skippedCount: workReport.submissionTelemetry?.skippedCount || 0,
+          runReference: path.basename(workReport.receiptFilePath || `run-${Date.now()}`),
+          sendWhatsApp: !context.whatsappReceiptHandledByResponse,
+        });
+      }
       const docName = workReport.generatedDocument?.fileName || 'your reviewed PDF';
       const actionNounByAgent: Record<string, string> = {
         [AgentType.JOB_AGENT]: 'matching job openings found online',

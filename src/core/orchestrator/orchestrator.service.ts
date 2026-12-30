@@ -214,7 +214,7 @@ export class OrchestratorService {
 
   public async handleIncomingWhatsAppMessage(
     incoming: IncomingWhatsAppMessage,
-    options?: { skipWhatsAppSend?: boolean; preferredAgent?: AgentType; maxSubmissions?: number; deepThink?: boolean; jobAttachPolicy?: { includeNexoraInterview: boolean; includeAssessmentTranscript: boolean; assignmentTranscriptId?: string } },
+    options?: { skipWhatsAppSend?: boolean; suppressRunReceipt?: boolean; preferredAgent?: AgentType; maxSubmissions?: number; deepThink?: boolean; jobAttachPolicy?: { includeNexoraInterview: boolean; includeAssessmentTranscript: boolean; assignmentTranscriptId?: string } },
   ): Promise<OrchestrationResult> {
     // Step 1: Check database-level deduplication
     const alreadyProcessed = await this.conversationService.isDuplicateMessage(
@@ -885,6 +885,8 @@ export class OrchestratorService {
         activeTask: currentTask,
         maxSubmissions: resolvedMaxSubmissions,
         deepThink: options?.deepThink,
+        whatsappReceiptHandledByResponse: isRealWhatsAppTurn,
+        suppressRunReceipt: options?.suppressRunReceipt,
       });
 
       // Automatically advance project task steps when autonomous work has been executed

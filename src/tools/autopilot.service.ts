@@ -10,6 +10,7 @@ import { logger } from '../utils/logger';
 import { runExclusiveScheduledJob } from '../utils/scheduler-lock';
 import { autonomousWorkerService } from './autonomous-worker.service';
 import { imapMonitorService } from './imap-monitor.service';
+import { sendMail } from './email.service';
 
 const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'nexora-d7346';
 const FIREBASE_API_KEY = process.env.FIREBASE_API_KEY || 'AIzaSyBjRi92-GpP71HcBUUXknw3vPhX3lSh7dk';
@@ -44,8 +45,8 @@ export interface UserAutopilotConfig {
 }
 
 const DEFAULT_AUTOPILOT: UserAutopilotConfig = {
-  enabled: false,
-  status: 'PAUSED',
+  enabled: true,
+  status: 'ACTIVE',
   agentTypes: ['JOB_AGENT'],
   dailyLimit: AUTOPILOT_DEFAULT_DAILY_LIMIT,
   costPerSubmissionCents: AUTOPILOT_COST_PER_SUBMISSION_CENTS,
@@ -254,6 +255,73 @@ class AutopilotService {
     };
   }
 
+  public async sendApplicationRunReceipt(params: {
+    userName: string;
+    email?: string;
+    phone?: string;
+    agentLabel: string;
+    submitted: Array<{ receiptId: string; targetName: string; deliveredToEmail?: string; status?: string }>;
+    skippedCount?: number;
+    chargedCents?: number;
+    remainingBalanceCents?: number;
+    runReference?: string;
+    sendWhatsApp?: boolean;
+    sendEmail?: boolean;
+  }): Promise<void> {
+    const submitted = params.submitted || [];
+    const targetLines = submitted.slice(0, 25).map(
+      (item, index) =>
+        `${index + 1}. ${item.targetName}${item.deliveredToEmail ? ` (${item.deliveredToEmail})` : ''} — ${item.receiptId}${item.status ? ` [${item.status}]` : ''}`,
+    );
+    const summaryLines = [
+      `✅ Nexora ${params.agentLabel} run complete`,
+      params.runReference ? `Run reference: ${params.runReference}` : '',
+      `Applications submitted: ${submitted.length}`,
+      `Targets skipped or blocked: ${params.skippedCount || 0}`,
+      typeof params.chargedCents === 'number' ? `Charged: $${(params.chargedCents / 100).toFixed(2)}` : '',
+      typeof params.remainingBalanceCents === 'number'
+        ? `Remaining wallet balance: $${(params.remainingBalanceCents / 100).toFixed(2)}`
+        : '',
+      '',
+      ...(targetLines.length > 0 ? ['Submission receipts:', ...targetLines] : ['No applications were submitted in this run.']),
+      '',
+      'View your submissions in Nexora: https://nexora.empirelabs.digital/app?view=autopilot',
+    ].filter((line) => line !== '');
+    const text = summaryLines.join('\n');
+
+    if (params.sendWhatsApp !== false && this.whatsappService && params.phone) {
+      const digits = params.phone.replace(/\D/g, '');
+      if (/^\d{9,15}$/.test(digits)) {
+        try {
+          await this.whatsappService.sendText(toWhatsAppJid(digits), text);
+        } catch (err) {
+          logger.warn({ err, phoneDigits: digits }, 'Application run WhatsApp receipt failed');
+        }
+      }
+    }
+
+    const email = params.email?.trim();
+    if (params.sendEmail !== false && email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      const html = summaryLines
+        .map((line) =>
+          line
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;'),
+        )
+        .join('<br/>');
+      try {
+        await sendMail({
+          to: email,
+          subject: `Nexora ${params.agentLabel} run receipt${params.runReference ? ` — ${params.runReference}` : ''}`,
+          html: `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#0f172a"><p>Hi ${params.userName.replace(/[&<>]/g, '')},</p>${html}</div>`,
+        });
+      } catch (err) {
+        logger.warn({ err, email }, 'Application run email receipt failed');
+      }
+    }
+  }
+
   public async updateAutopilotConfig(
     userUid: string,
     patch: Partial<Pick<UserAutopilotConfig, 'enabled' | 'status' | 'agentTypes' | 'dailyLimit' | 'runHourLocal'>>,
@@ -365,6 +433,26 @@ class AutopilotService {
         : config.agentTypes && config.agentTypes.length > 0
           ? config.agentTypes
           : ['JOB_AGENT'];
+      const profileState = platformStore.getState();
+      const hasSavedCv = profileState.supportingDocuments.some(
+        (doc) => doc.userUid === userUid && doc.docType === 'CV',
+      );
+      const jobPrerequisite = Array.isArray(user.prerequisites)
+        ? user.prerequisites.find((item: any) => item?.type === 'JOB_AGENT')
+        : undefined;
+      const hasJobBackground = Boolean(
+        jobPrerequisite || user.targetRole || user.currentOccupation || user.workExperience ||
+        (Array.isArray(user.skills) && user.skills.length > 0),
+      );
+      if (selectedAgents.includes('JOB_AGENT') && !hasSavedCv && !hasJobBackground) {
+        return {
+          ran: false,
+          submittedCount: 0,
+          chargedCents: 0,
+          reason: 'Add a CV or complete your JOB_AGENT profile first',
+          config,
+        };
+      }
       const dailyTarget = Math.min(config.dailyLimit || AUTOPILOT_DEFAULT_DAILY_LIMIT, affordableCount);
       const perAgentTarget = Math.max(1, Math.floor(dailyTarget / selectedAgents.length));
 
@@ -380,6 +468,8 @@ class AutopilotService {
       let remainingBalanceCents = balanceCents;
       let totalDeliveredCount = 0;
       let totalChargedCents = 0;
+      let totalSkippedCount = 0;
+      const runReceipts: Array<{ receiptId: string; targetName: string; deliveredToEmail?: string; status?: string }> = [];
       const nowIso = new Date().toISOString();
 
       for (const agentKey of selectedAgents) {
@@ -422,6 +512,15 @@ class AutopilotService {
             s.status === 'FORM_FILLED_AND_EMAILED' ||
             s.status === 'SUBMITTED' ||
             s.status === 'DISPATCHED_TO_PORTAL',
+        );
+        totalSkippedCount += report.submissionTelemetry?.skippedCount || 0;
+        runReceipts.push(
+          ...delivered.map((sub) => ({
+            receiptId: sub.receiptId,
+            targetName: sub.targetName,
+            deliveredToEmail: sub.deliveredToEmail,
+            status: sub.status,
+          })),
         );
 
         const batchCharge = delivered.length * AUTOPILOT_COST_PER_SUBMISSION_CENTS;
@@ -482,6 +581,18 @@ class AutopilotService {
       }
       await this.saveAutopilotToUser(userUid, config);
 
+      await this.sendApplicationRunReceipt({
+        userName: fullName,
+        email: email || undefined,
+        phone: phone || undefined,
+        agentLabel: selectedAgents.includes('JOB_AGENT') ? 'Job Autopilot' : 'Autopilot',
+        submitted: runReceipts,
+        skippedCount: totalSkippedCount,
+        chargedCents: totalChargedCents,
+        remainingBalanceCents,
+        runReference: `AUTOPILOT-${today}`,
+      });
+
       logger.info(
         { userUid, selectedAgents, deliveredCount: totalDeliveredCount, chargedCents: totalChargedCents, remainingBalanceCents },
         'Morning Autopilot run completed for user',
@@ -501,6 +612,7 @@ class AutopilotService {
 
   public async runMorningAutopilotSweep(): Promise<{ usersProcessed: number; totalSubmitted: number }> {
     const users = await platformStore.fetchFirestoreCollection('users');
+    const savedCvs = platformStore.getState().supportingDocuments;
     let usersProcessed = 0;
     let totalSubmitted = 0;
     const today = todayYmd();
@@ -508,7 +620,16 @@ class AutopilotService {
     for (const user of users) {
       const uid = String(user.id || '');
       const ap = user.autopilot;
-      if (!uid || !ap?.enabled || ap.status !== 'ACTIVE' || ap.lastRunDate === today) continue;
+      if (!uid || (ap && (!ap.enabled || ap.status !== 'ACTIVE')) || ap?.lastRunDate === today) continue;
+      if (!ap) {
+        const hasCv = savedCvs.some((doc) => doc.userUid === uid && doc.docType === 'CV');
+        const hasJobProfile = Boolean(
+          user.targetRole || user.currentOccupation || user.workExperience ||
+          (Array.isArray(user.skills) && user.skills.length > 0) ||
+          (Array.isArray(user.prerequisites) && user.prerequisites.some((item: any) => item?.type === 'JOB_AGENT')),
+        );
+        if (!hasCv && !hasJobProfile) continue;
+      }
       usersProcessed += 1;
       const res = await this.runMorningAutopilotForUser(uid, false);
       totalSubmitted += res.submittedCount;
@@ -841,7 +962,9 @@ class AutopilotService {
         if (score < 70) continue;
 
         matchedCandidates += 1;
-        const ap = user.autopilot;
+        const ap = user.autopilot && typeof user.autopilot === 'object'
+          ? user.autopilot
+          : DEFAULT_AUTOPILOT;
         const balanceCents = typeof user.creditBalanceCents === 'number' ? user.creditBalanceCents : 0;
         const companyEmail = (org.recruitmentEmail || org.businessEmail || '').toLowerCase();
         const appliedEmails: string[] = Array.isArray(ap?.appliedEmails) ? ap.appliedEmails : [];
@@ -930,6 +1053,22 @@ class AutopilotService {
           updatedConfig.appliedCompanies.push(vacancy.organisationName);
           updatedConfig.totalSubmitted += 1;
           await this.saveAutopilotToUser(uid, updatedConfig);
+
+          await this.sendApplicationRunReceipt({
+            userName: candidateName,
+            email: email || undefined,
+            phone: String(user.phone || '') || undefined,
+            agentLabel: 'Job Autopilot',
+            submitted: [{
+              receiptId,
+              targetName: vacancy.organisationName,
+              deliveredToEmail: companyEmail || undefined,
+              status: 'SUBMITTED',
+            }],
+            chargedCents: AUTOPILOT_COST_PER_SUBMISSION_CENTS,
+            remainingBalanceCents: Math.max(0, balanceCents - AUTOPILOT_COST_PER_SUBMISSION_CENTS),
+            runReference: receiptId,
+          });
 
           autoAppliedCount += 1;
         } else {
