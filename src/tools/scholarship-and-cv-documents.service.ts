@@ -674,7 +674,7 @@ Return STRICT JSON ONLY:
   const resolvedRequestedPages = ctx.requestedPages || prevState?.requestedPages;
 
   if (ai && typeof ai.summary === 'string' && Array.isArray(ai.experienceItems) && ai.experienceItems.length > 0) {
-    const aiProjects = Array.isArray(ai.projects)
+    const aiProjects: NonNullable<CvPdfOptions['projects']> = Array.isArray(ai.projects)
       ? ai.projects
           .filter((p: any) => p?.name && p?.description)
           .slice(0, 6)
