@@ -364,17 +364,6 @@ export class WhatsAppConciergeService {
     repository: NexoraRepository,
     nativeGreeting?: string,
   ): Promise<WhatsAppInteractiveMessage> {
-    if (!identity.isWebLinked) {
-      return {
-        kind: 'buttons',
-        header: 'Sign In to Continue',
-        body: waCardSections([
-          'Sign in or create your Nexora account to continue on WhatsApp. Your workspace and account details will appear after sign-in.',
-        ]),
-        buttons: [{ id: 'NAV_LOGIN', title: 'Sign In' }],
-      };
-    }
-
     const [wallet, pricing, overview] = await Promise.all([
       repository.getCustomerWallet(customerId, identity.userUid),
       getLivePricingConfig().catch(() => null),
@@ -432,6 +421,18 @@ export class WhatsAppConciergeService {
       '💡 *Why take Assignments & Nexora Interviews:*',
       'Completing your employment assignment and Nexora practice interview gives employers verified proof of your skills. Candidates with attachments get reviewed faster and employers will not make you repeat assignments or extra interviews.',
     ]);
+
+    // Preserve the welcome card for everyone, while withholding the agent and
+    // workspace menu until the WhatsApp number is linked to a signed-in account.
+    if (!identity.isWebLinked) {
+      return {
+        kind: 'buttons',
+        header: 'Nexora AI Workforce',
+        body,
+        footer: 'Sign in to open your Nexora menu',
+        buttons: [{ id: 'NAV_LOGIN', title: 'Sign In & Sync' }],
+      };
+    }
 
     return {
       kind: 'list',
@@ -603,14 +604,13 @@ export class WhatsAppConciergeService {
       header: headerTitle,
       body: waCardSections([
         headline,
+        '✅ You have successfully signed in. Tap *Open Nexora Menu* to continue.',
         waBorderedRows(rows),
         `_Your existing CVs, documents, tasks & wallet are ready — no need to start from scratch._`,
       ]),
       footer: 'Web & WhatsApp stay synced in real time',
       buttons: [
-        { id: 'NAV_DOCS', title: 'My CVs & Docs' },
-        { id: 'NAV_TASKS', title: 'My Tasks' },
-        { id: 'NAV_MENU', title: 'Main Menu' },
+        { id: 'NAV_MENU', title: 'Open Nexora Menu' },
       ],
     };
   }
