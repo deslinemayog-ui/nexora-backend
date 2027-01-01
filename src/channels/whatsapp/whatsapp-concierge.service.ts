@@ -364,6 +364,17 @@ export class WhatsAppConciergeService {
     repository: NexoraRepository,
     nativeGreeting?: string,
   ): Promise<WhatsAppInteractiveMessage> {
+    if (!identity.isWebLinked) {
+      return {
+        kind: 'buttons',
+        header: 'Sign In to Continue',
+        body: waCardSections([
+          'Sign in or create your Nexora account to continue on WhatsApp. Your workspace and account details will appear after sign-in.',
+        ]),
+        buttons: [{ id: 'NAV_LOGIN', title: 'Sign In' }],
+      };
+    }
+
     const [wallet, pricing, overview] = await Promise.all([
       repository.getCustomerWallet(customerId, identity.userUid),
       getLivePricingConfig().catch(() => null),
@@ -910,6 +921,16 @@ export class WhatsAppConciergeService {
     const actionId = (params.interactiveId || '').trim();
     const lower = text.toLowerCase();
     const phone = identity.phoneDigits;
+
+    // Keep all WhatsApp features behind Web account linking. Only account-linking
+    // commands and the sign-in action may proceed for an unlinked number.
+    if (!identity.isWebLinked) {
+      const isAccountCommand =
+        /^(?:link\s+nx-[a-z0-9]{4,10}|(?:login|signin|sign\s+in|link)\s+[^\s@]+@[^\s@]+\.[^\s@]+|verify\s+\d{6}|(?:email|set\s+email)\s+[^\s@]+@[^\s@]+\.[^\s@]+)$/i.test(text);
+      if (actionId !== 'NAV_LOGIN' && !isAccountCommand) {
+        return this.buildLoginFlow(identity);
+      }
+    }
 
     // 0. Native Interactive Button / Dropdown Actions (`actionId`)
     if (actionId) {
