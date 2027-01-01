@@ -122,7 +122,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         position: 'relative',
       }}
     >
-      {/* Ambient Digital Grid & Radial Glows */}
+      {/* Ambient Digital Grid & Radial Glowskkk */}
       <div
         className="nx-grid-bg"
         style={{
