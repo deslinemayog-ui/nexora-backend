@@ -921,13 +921,16 @@ export class WhatsAppConciergeService {
     const actionId = (params.interactiveId || '').trim();
     const lower = text.toLowerCase();
     const phone = identity.phoneDigits;
+    const isWelcomeRequest =
+      !hasMedia &&
+      /^(?:menu|help|start|hi|hello|hey|yo|hie|howzit|how\s+far|good\s+(?:morning|afternoon|evening)|0|commands?|home|main\s+menu|sawubona|sanibonani|molo|molweni|dumela|dumelang|thobela|avuxeni|ndaa|lotjhani|goeie\s*m(?:ô|o)re|hallo|mhoro|makadii|habari|jambo|mambo|salama|bonjour|salut|bonsoir|olá|ola|oi|bom\s+dia|hola|buenos\s+d(?:í|i)as|salam|marhaba|bawo\s+ni|sannu|kedu|namaste)$/i.test(text);
 
     // Keep all WhatsApp features behind Web account linking. Only account-linking
-    // commands and the sign-in action may proceed for an unlinked number.
+    // commands, welcome requests, and the sign-in action may proceed for an unlinked number.
     if (!identity.isWebLinked) {
       const isAccountCommand =
         /^(?:link\s+nx-[a-z0-9]{4,10}|(?:login|signin|sign\s+in|link)\s+[^\s@]+@[^\s@]+\.[^\s@]+|verify\s+\d{6}|(?:email|set\s+email)\s+[^\s@]+@[^\s@]+\.[^\s@]+)$/i.test(text);
-      if (actionId !== 'NAV_LOGIN' && !isAccountCommand) {
+      if (actionId !== 'NAV_LOGIN' && !isAccountCommand && !isWelcomeRequest) {
         return this.buildLoginFlow(identity);
       }
     }
@@ -944,12 +947,7 @@ export class WhatsAppConciergeService {
     }
 
     // 1. Global Main Menu / Greeting (English + South African, African & international native greetings)
-    if (
-      !hasMedia &&
-      /^(?:menu|help|start|hi|hello|hey|yo|hie|howzit|how\s+far|good\s+(?:morning|afternoon|evening)|0|commands?|home|main\s+menu|sawubona|sanibonani|molo|molweni|dumela|dumelang|thobela|avuxeni|ndaa|lotjhani|goeie\s*m(?:ô|o)re|hallo|mhoro|makadii|habari|jambo|mambo|salama|bonjour|salut|bonsoir|olá|ola|oi|bom\s+dia|hola|buenos\s+d(?:í|i)as|salam|marhaba|bawo\s+ni|sannu|kedu|namaste)$/i.test(
-        text,
-      )
-    ) {
+    if (isWelcomeRequest) {
       this.activeSessions.delete(phone);
       const nativeGreeting = resolveNativeGreetingPrefix(text);
       const menu = await this.buildMainMenuInteractive(identity, customerId, repository, nativeGreeting);
