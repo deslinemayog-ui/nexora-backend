@@ -425,12 +425,14 @@ export class WhatsAppConciergeService {
     // Preserve the welcome card for everyone, while withholding the agent and
     // workspace menu until the WhatsApp number is linked to a signed-in account.
     if (!identity.isWebLinked) {
+      const magic = whatsappAuthService.createMagicLoginLink(identity.phoneDigits);
       return {
-        kind: 'buttons',
+        kind: 'cta_url',
         header: 'Nexora AI Workforce',
         body,
-        footer: 'Sign in to open your Nexora menu',
-        buttons: [{ id: 'NAV_LOGIN', title: 'Sign In & Sync' }],
+        footer: 'Sign-in link expires in 10 minutes',
+        displayText: 'Sign In & Sync',
+        url: magic.url,
       };
     }
 
