@@ -456,108 +456,140 @@ export class WhatsAppConciergeService {
       body,
       footer: 'Voice notes, PDFs & photos supported',
       buttonLabel: 'Open Nexora Menu',
-      sections: [
-        {
-          title: 'AI Agents',
-          rows: [
-            {
-              id: 'NAV_AGENT_JOB',
-              title: '1️⃣ AI Job Agent',
-              description: `Match your CV & apply to verified jobs ($${jobRate}/sub)`,
-            },
-            {
-              id: 'NAV_AGENT_INVESTOR',
-              title: '2️⃣ Find Investors',
-              description: `Pitch Deck, Business Plan & VC outreach ($${invRate}/VC)`,
-            },
-            {
-              id: 'NAV_AGENT_GROW',
-              title: '3️⃣ Grow My Business',
-              description: `Find B2B leads, send emails & fill forms ($${growRate}/lead)`,
-            },
-            // {
-            //   id: 'NAV_AGENT_EDU',
-            //   title: '🎓 Scholarship Agent',
-            //   description: 'SOPs, academic CVs & scholarship apps ($1.00/sub)',
-            // },
-            {
-              id: 'NAV_AGENT_MEETING',
-              title: '4️⃣ AI Meeting Agent',
-              description: `Send an AI Twin to Meet, Zoom & Teams ($${hourlyRate}/hr)`,
-            },
-          ],
-        },
-        {
-          title: 'My Workspace',
-          rows: [
-            {
-              id: 'NAV_ASSIGNMENTS',
-              title: '5️⃣ Assignments',
-              description: 'Open employment assignments and transcript scores',
-            },
-            ...(overview.documents.some((doc) => doc.docType === 'CV') || overview.profile?.cvFileName || (
-              overview.profile?.displayName && overview.profile?.email && overview.profile?.phone && overview.profile?.targetRole
-            ) ? [{
-              id: 'NAV_NEXORA_INTERVIEW',
-              title: '6️⃣ Nexora Interview',
-              description: 'One CV-based Tavus interview ($0.50/min)',
-            }] : []),
-            {
-              id: 'NAV_DOCS',
-              title: shortLabel(
-                overview.documents.length > 0
-                  ? `7️⃣ My Docs (${overview.documents.length})`
-                  : '7️⃣ My CVs & Docs',
-                24,
-              ),
-              description: 'View, reuse, or AI-redesign your saved PDFs',
-            },
-            {
-              id: 'NAV_TASKS',
-              title: shortLabel(
-                overview.tasks.length > 0
-                  ? `8️⃣ My Tasks (${overview.tasks.length})`
-                  : '8️⃣ My Tasks',
-                24,
-              ),
-              description: 'Track submissions, replies & past AI runs',
-            },
-            {
-              id: 'NAV_WALLET',
-              title: shortLabel(`9️⃣ Wallet ($${wallet.balanceDollars})`, 24),
-              description: 'Check credit balance or top up via Paystack',
-            },
-            ...(!identity.isWebLinked
-              ? [
-                  {
-                    id: 'NAV_LOGIN',
-                    title: '🔐 Sign In & Sync',
-                    description: unclaimedFreeCredits
-                      ? 'Sign in/create account to get $5 free & sync workspace'
-                      : 'Link your Web account, wallet, CVs & saved tasks',
-                  },
-                ]
-              : [
-                  {
-                    id: 'NAV_EMAIL_SENDER',
-                    title: '🔟 My Email Sender',
-                    description: 'Send apps & outreach from your own Gmail/Outlook/SMTP',
-                  },
-                ]),
-            {
-              id: 'NAV_WORKSPACE_MORE',
-              title: 'Autopilot & Sync',
-              description: 'Morning job autopilot & Web account sync',
-            },
-            {
-              id: 'NAV_CALL_ME_NOW',
-              title: 'Call Me Now (Voice)',
-              description: 'Get an instant live phone call from Nexora AI',
-            },
-          ],
-        },
-      ],
+      sections: this.buildMenuSections({
+        identity,
+        wallet,
+        pricing,
+        overview,
+        unclaimedFreeCredits,
+      }),
     };
+  }
+
+  private buildMenuSections(params: {
+    identity: ResolvedWhatsAppIdentity;
+    wallet: { balanceDollars: string };
+    pricing: Awaited<ReturnType<typeof getLivePricingConfig>> | null;
+    overview: {
+      profile: {
+        displayName?: string | null;
+        email?: string | null;
+        phone?: string | null;
+        targetRole?: string | null;
+        cvFileName?: string | null;
+      } | null;
+      documents: Array<{ docType?: string }>;
+      tasks: Array<unknown>;
+    };
+    unclaimedFreeCredits: boolean;
+  }) {
+    const { identity, wallet, pricing, overview, unclaimedFreeCredits } = params;
+    const hourlyRate = pricing?.tavusHourlyRateUsd ?? 15;
+    const jobRate = (pricing?.jobAgentPerSubmissionUsd ?? 0.25).toFixed(2);
+    const invRate = (pricing?.investorAgentPerSubmissionUsd ?? 1.0).toFixed(2);
+    const growRate = (pricing?.businessAgentPerSubmissionUsd ?? 0.5).toFixed(2);
+
+    return [
+      {
+        title: 'AI Agents',
+        rows: [
+          {
+            id: 'NAV_AGENT_JOB',
+            title: '1️⃣ AI Job Agent',
+            description: `Match your CV & apply to verified jobs ($${jobRate}/sub)`,
+          },
+          {
+            id: 'NAV_AGENT_INVESTOR',
+            title: '2️⃣ Find Investors',
+            description: `Pitch Deck, Business Plan & VC outreach ($${invRate}/VC)`,
+          },
+          {
+            id: 'NAV_AGENT_GROW',
+            title: '3️⃣ Grow My Business',
+            description: `Find B2B leads, send emails & fill forms ($${growRate}/lead)`,
+          },
+          // {
+          //   id: 'NAV_AGENT_EDU',
+          //   title: '🎓 Scholarship Agent',
+          //   description: 'SOPs, academic CVs & scholarship apps ($1.00/sub)',
+          // },
+          {
+            id: 'NAV_AGENT_MEETING',
+            title: '4️⃣ AI Meeting Agent',
+            description: `Send an AI Twin to Meet, Zoom & Teams ($${hourlyRate}/hr)`,
+          },
+        ],
+      },
+      {
+        title: 'My Workspace',
+        rows: [
+          {
+            id: 'NAV_ASSIGNMENTS',
+            title: '5️⃣ Assignments',
+            description: 'Open employment assignments and transcript scores',
+          },
+          ...(overview.documents.some((doc) => doc.docType === 'CV') || overview.profile?.cvFileName || (
+            overview.profile?.displayName && overview.profile?.email && overview.profile?.phone && overview.profile?.targetRole
+          ) ? [{
+            id: 'NAV_NEXORA_INTERVIEW',
+            title: '6️⃣ Nexora Interview',
+            description: 'One CV-based Tavus interview ($0.50/min)',
+          }] : []),
+          {
+            id: 'NAV_DOCS',
+            title: shortLabel(
+              overview.documents.length > 0
+                ? `7️⃣ My Docs (${overview.documents.length})`
+                : '7️⃣ My CVs & Docs',
+              24,
+            ),
+            description: 'View, reuse, or AI-redesign your saved PDFs',
+          },
+          {
+            id: 'NAV_TASKS',
+            title: shortLabel(
+              overview.tasks.length > 0
+                ? `8️⃣ My Tasks (${overview.tasks.length})`
+                : '8️⃣ My Tasks',
+              24,
+            ),
+            description: 'Track submissions, replies & past AI runs',
+          },
+          {
+            id: 'NAV_WALLET',
+            title: shortLabel(`9️⃣ Wallet ($${wallet.balanceDollars})`, 24),
+            description: 'Check credit balance or top up via Paystack',
+          },
+          ...(!identity.isWebLinked
+            ? [
+                {
+                  id: 'NAV_LOGIN',
+                  title: '🔐 Sign In & Sync',
+                  description: unclaimedFreeCredits
+                    ? 'Sign in/create account to get $5 free & sync workspace'
+                    : 'Link your Web account, wallet, CVs & saved tasks',
+                },
+              ]
+            : [
+                {
+                  id: 'NAV_EMAIL_SENDER',
+                  title: '🔟 My Email Sender',
+                  description: 'Send apps & outreach from your own Gmail/Outlook/SMTP',
+                },
+              ]),
+          {
+            id: 'NAV_WORKSPACE_MORE',
+            title: 'Autopilot & Sync',
+            description: 'Morning job autopilot & Web account sync',
+          },
+          {
+            id: 'NAV_CALL_ME_NOW',
+            title: 'Call Me Now (Voice)',
+            description: 'Get an instant live phone call from Nexora AI',
+          },
+        ],
+      },
+    ];
   }
 
   /**
@@ -572,8 +604,9 @@ export class WhatsAppConciergeService {
   }): Promise<WhatsAppInteractiveMessage> {
     const { identity, customerId, repository, headerTitle, headline } = params;
 
-    const [wallet, overview] = await Promise.all([
+    const [wallet, pricing, overview] = await Promise.all([
       repository.getCustomerWallet(customerId, identity.userUid),
+      getLivePricingConfig().catch(() => null),
       whatsappAccountSyncService.getAccountOverview({
         userUid: identity.userUid,
         email: identity.email,
@@ -611,18 +644,23 @@ export class WhatsAppConciergeService {
     ];
 
     return {
-      kind: 'buttons',
+      kind: 'list',
       header: headerTitle,
       body: waCardSections([
         headline,
-        '✅ You have successfully signed in. Tap *Open Nexora Menu* to continue.',
+        '✅ You have successfully signed in. Tap *Open Nexora Menu* below to continue.',
         waBorderedRows(rows),
         `_Your existing CVs, documents, tasks & wallet are ready — no need to start from scratch._`,
       ]),
       footer: 'Web & WhatsApp stay synced in real time',
-      buttons: [
-        { id: 'NAV_MENU', title: 'Open Nexora Menu' },
-      ],
+      buttonLabel: 'Open Nexora Menu',
+      sections: this.buildMenuSections({
+        identity,
+        wallet,
+        pricing,
+        overview,
+        unclaimedFreeCredits: !identity.isWebLinked && wallet.balanceCents < 500,
+      }),
     };
   }
 
