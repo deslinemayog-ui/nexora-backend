@@ -233,6 +233,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         overflowX: 'hidden',
       }}
     >
+      <style>{`
+        .nx-lp-nav { display: flex; align-items: center; gap: 20px; font-size: 13.5px; font-weight: 600; }
+        .nx-lp-btn-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; }
+        .nx-lp-pill-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; }
+        .nx-lp-track-wrap { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 5px; border-radius: 12px; background: #f1f5f9; border: 1px solid #e2e8f0; }
+        .nx-lp-footer-links { display: flex; gap: 18px; flex-wrap: wrap; }
+        @media (max-width: 640px) {
+          .nx-lp-nav { gap: 10px; }
+          .nx-lp-nav-link { display: none !important; }
+          .nx-lp-track-wrap { display: grid; grid-template-columns: 1fr; width: 100%; }
+          .nx-lp-track-btn { width: 100%; text-align: center; }
+          .nx-lp-btn-row { flex-direction: column; align-items: stretch; }
+          .nx-lp-btn-row > a { width: 100%; justify-content: center; box-sizing: border-box; }
+          .nx-lp-pill-row { flex-direction: column; align-items: stretch; }
+          .nx-lp-pill-row > a { width: 100%; justify-content: center; box-sizing: border-box; }
+          .nx-lp-footer-links { gap: 10px 16px; }
+        }
+      `}</style>
       {/* ==================== 1. MINIMAL STICKY NAVBAR ==================== */}
       <header
         style={{
@@ -263,21 +281,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             <NexoraLogo size="sm" showSubtitle={false} />
           </a>
 
-          <nav
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '22px',
-              fontSize: '13.5px',
-              fontWeight: 600,
-              flexWrap: 'wrap',
-            }}
-          >
-            <a href="#agents" style={{ color: '#475569', textDecoration: 'none' }}>Agents</a>
-            <a href="#ai-interviews" style={{ color: '#475569', textDecoration: 'none' }}>Interviews</a>
-            <a href="/vacancies" onClick={(e) => linkClick(e, '/vacancies')} style={{ color: '#475569', textDecoration: 'none' }}>Vacancies</a>
-            <a href="/projects" onClick={(e) => linkClick(e, '/projects')} style={{ color: '#475569', textDecoration: 'none' }}>Projects</a>
-            <a href="#faq" style={{ color: '#475569', textDecoration: 'none' }}>FAQ</a>
+          <nav className="nx-lp-nav">
+            <a href="#agents" className="nx-lp-nav-link" style={{ color: '#475569', textDecoration: 'none' }}>Agents</a>
+            <a href="#ai-interviews" className="nx-lp-nav-link" style={{ color: '#475569', textDecoration: 'none' }}>Interviews</a>
+            <a href="/vacancies" className="nx-lp-nav-link" onClick={(e) => linkClick(e, '/vacancies')} style={{ color: '#475569', textDecoration: 'none' }}>Vacancies</a>
+            <a href="/projects" className="nx-lp-nav-link" onClick={(e) => linkClick(e, '/projects')} style={{ color: '#475569', textDecoration: 'none' }}>Projects</a>
+            <a href="#faq" className="nx-lp-nav-link" style={{ color: '#475569', textDecoration: 'none' }}>FAQ</a>
             <a
               href="/app"
               onClick={(e) => linkClick(e, '/app')}
@@ -292,6 +301,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 textDecoration: 'none',
                 fontWeight: 700,
                 fontSize: '13px',
+                whiteSpace: 'nowrap',
               }}
             >
               <span>Get Started</span>
@@ -361,19 +371,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </p>
 
             {/* Clean Track Switcher */}
-            <div
-              style={{
-                display: 'inline-flex',
-                flexWrap: 'wrap',
-                justifyContent: 'center',
-                gap: '4px',
-                padding: '5px',
-                borderRadius: '12px',
-                background: '#f1f5f9',
-                border: '1px solid #e2e8f0',
-                marginBottom: '20px',
-              }}
-            >
+            <div className="nx-lp-track-wrap" style={{ marginBottom: '20px' }}>
               {(
                 [
                   { id: 'individuals', label: 'Job Seekers & Students', tab: 'autopilot' },
@@ -386,6 +384,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                   <button
                     key={track.id}
                     type="button"
+                    className="nx-lp-track-btn"
                     onClick={() => {
                       setAudienceTrack(track.id);
                       setHeroTab(track.tab);
@@ -412,7 +411,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               {activeTrack.note}
             </p>
 
-            <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '24px' }}>
+            <div className="nx-lp-btn-row" style={{ marginBottom: '20px' }}>
               <a
                 href={activeTrack.primary.href}
                 onClick={(e) => linkClick(e, activeTrack.primary.href)}
@@ -456,14 +455,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
 
             {/* Trust Micro-Row */}
             <div
+              className="nx-lp-pill-row"
               style={{
-                display: 'flex',
-                justifyContent: 'center',
-                flexWrap: 'wrap',
-                gap: '20px',
                 fontSize: '12.5px',
                 color: '#64748b',
-                marginBottom: '40px',
+                marginBottom: '36px',
               }}
             >
               <a
@@ -954,7 +950,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                   <strong>{NEXORA_DIRECT_PHONE_DISPLAY}</strong> to access your AI agents with interactive menus, voice
                   notes, CV &amp; photo uploads, instant PDFs, and real-time sync with your Web wallet.
                 </p>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                <div className="nx-lp-btn-row">
                   <a
                     href={NEXORA_WHATSAPP_WA_ME}
                     target="_blank"
@@ -1089,7 +1085,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 Launch your Company Portal with Live AI Video Interviews in 60 seconds, or start applying as a candidate
                 with $5.00 in free credits.
               </p>
-              <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <div className="nx-lp-btn-row">
                 <a
                   href="/company/register"
                   onClick={(e) => linkClick(e, '/company/register')}
@@ -1182,7 +1178,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             . © {new Date().getFullYear()} All rights reserved.
           </div>
 
-          <div style={{ display: 'flex', gap: '18px', flexWrap: 'wrap' }}>
+          <div className="nx-lp-footer-links">
             <a href={NEXORA_WHATSAPP_WA_ME} target="_blank" rel="noopener noreferrer" style={{ color: '#059669', textDecoration: 'none', fontWeight: 700 }}>
               WhatsApp ({NEXORA_WHATSAPP_NUMBER_DISPLAY})
             </a>

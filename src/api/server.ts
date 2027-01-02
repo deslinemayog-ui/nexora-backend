@@ -2746,11 +2746,32 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
   // AI Sales & Marketing Agent ("Grow My Business" B2B Outreach & Auto-Reply)
   // ============================================================================
 
+  app.post('/api/v1/grow-business/analyze-website', { preHandler: [requireAuthenticated] }, async (request) => {
+    const body = z.object({ websiteUrl: z.string().min(3) }).parse(request.body ?? {});
+    const data = await businessGrowthService.analyzeWebsiteForAutofill(body.websiteUrl);
+    return { ok: true, data };
+  });
+
   app.get('/api/v1/grow-business/campaigns', { preHandler: [requireAuthenticated] }, async (request) => {
     const q = z.object({ userUid: z.string().optional() }).parse(request.query ?? {});
     const campaigns = await businessGrowthService.listCampaigns(q.userUid);
     return { ok: true, data: campaigns };
   });
+
+  const createCampaignJobs = new Map<
+    string,
+    {
+      jobId: string;
+      status: 'RUNNING' | 'DONE' | 'ERROR';
+      step: number;
+      phase: string;
+      detail: string;
+      percent: number;
+      data?: any;
+      error?: string;
+      createdAt: number;
+    }
+  >();
 
   app.post('/api/v1/grow-business/campaigns', { preHandler: [requireAuthenticated] }, async (request) => {
     const body = z
@@ -2783,11 +2804,74 @@ export async function buildApiServer(deps: ApiServerDependencies): Promise<Fasti
         autoReplyMode: z.enum(['DRAFT_FOR_APPROVAL', 'AUTO_REPLY']).optional(),
         dailyLimit: z.number().int().min(1).max(50).optional(),
         reportHourLocal: z.number().int().min(0).max(23).optional(),
+        async: z.boolean().optional(),
       })
       .parse(request.body ?? {});
 
+    if (body.async) {
+      const jobId = `bgjob-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      createCampaignJobs.set(jobId, {
+        jobId,
+        status: 'RUNNING',
+        step: 0,
+        phase: 'Starting Nexora AI Agent',
+        detail: `Initializing campaign for ${body.companyName}...`,
+        percent: 8,
+        createdAt: Date.now(),
+      });
+      void businessGrowthService
+        .createCampaignAndBuildKit(body, (update) => {
+          const entry = createCampaignJobs.get(jobId);
+          if (entry && entry.status === 'RUNNING') {
+            entry.step = update.step;
+            entry.phase = update.phase;
+            entry.detail = update.detail;
+            entry.percent = update.percent;
+          }
+        })
+        .then((campaign) => {
+          const entry = createCampaignJobs.get(jobId);
+          if (entry) {
+            entry.status = 'DONE';
+            entry.step = 4;
+            entry.phase = 'Campaign Ready';
+            entry.detail = `"${campaign.companyName}" is ready.`;
+            entry.percent = 100;
+            entry.data = campaign;
+          }
+        })
+        .catch((err: any) => {
+          const entry = createCampaignJobs.get(jobId);
+          if (entry) {
+            entry.status = 'ERROR';
+            entry.error = err?.message || 'Could not create campaign';
+          }
+        });
+
+      return { ok: true, async: true, jobId, status: 'RUNNING' };
+    }
+
     const campaign = await businessGrowthService.createCampaignAndBuildKit(body);
     return { ok: true, data: campaign };
+  });
+
+  app.get('/api/v1/grow-business/campaigns/jobs/:jobId', { preHandler: [requireAuthenticated] }, async (request, reply) => {
+    const params = z.object({ jobId: z.string().min(1) }).parse(request.params);
+    const job = createCampaignJobs.get(params.jobId);
+    if (!job) {
+      return reply.status(404).send({ ok: false, error: 'Campaign build job not found' });
+    }
+    return {
+      ok: true,
+      jobId: job.jobId,
+      status: job.status,
+      step: job.step,
+      phase: job.phase,
+      detail: job.detail,
+      percent: job.percent,
+      data: job.data,
+      error: job.error,
+    };
   });
 
   app.patch('/api/v1/grow-business/campaigns/:id', { preHandler: [requireAuthenticated] }, async (request, reply) => {

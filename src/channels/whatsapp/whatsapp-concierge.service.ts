@@ -363,6 +363,7 @@ export class WhatsAppConciergeService {
     customerId: string,
     repository: NexoraRepository,
     nativeGreeting?: string,
+    options?: { menuOnly?: boolean },
   ): Promise<WhatsAppInteractiveMessage> {
     const [wallet, pricing, overview] = await Promise.all([
       repository.getCustomerWallet(customerId, identity.userUid),
@@ -381,46 +382,59 @@ export class WhatsAppConciergeService {
     this.cachedTasksByPhone.set(identity.phoneDigits, overview.tasks);
 
     const hourlyRate = pricing?.tavusHourlyRateUsd ?? 15;
+    const jobRate = (pricing?.jobAgentPerSubmissionUsd ?? 0.25).toFixed(2);
+    const invRate = (pricing?.investorAgentPerSubmissionUsd ?? 1.0).toFixed(2);
+    const growRate = (pricing?.businessAgentPerSubmissionUsd ?? 0.5).toFixed(2);
     const webBase = getPublicWebBaseUrl();
     const accountDisplay = identity.isWebLinked
       ? identity.email || identity.displayName || identity.userUid
       : 'Not signed in · Sign In & Sync below';
 
-    const introLine = nativeGreeting
-      ? `👋 ${nativeGreeting} *Welcome to Nexora AI!*\nYour autonomous AI workforce for CVs, jobs, investors, B2B outreach & live AI meetings.`
-      : `👋 *Welcome to Nexora AI!*\nYour autonomous AI workforce for CVs, jobs, investors, B2B outreach & live AI meetings.`;
-
     const sep = '──────────────────────';
-    const infoBox = [
-      sep,
-      '🔗 *Website*',
-      webBase,
-      sep,
-      '📞 *Phone Call*',
-      '🟢 +27 (87) 723 9507',
-      sep,
-      '👤 *Account*',
-      accountDisplay,
-      sep,
-      '💰 *Wallet*',
-      `🟢 \`$${wallet.balanceDollars}\``,
-      sep,
-      '📁 *Workspace*',
-      `🟢 \`${overview.documents.length}\` docs  ·  🟢 \`${overview.tasks.length}\` tasks`,
-      sep,
-    ].join('\n');
-
     const unclaimedFreeCredits = !identity.isWebLinked && wallet.balanceCents < 500;
-    const body = waCardSections([
-      introLine,
-      infoBox,
-      unclaimedFreeCredits
-        ? `🎁 *Get $5.00 FREE starter credits*\nTap *Sign In & Sync* below and sign in or create your Nexora account. New accounts receive $5.00 automatically, then your wallet and workspace sync to WhatsApp.\n\n✅ *How to start:*\n✅ Sign in or create your account\n✅ Send your CV (PDF or photo)\n✅ Send a voice note with your goal`
-        : `✅ *How to start:*\n✅ Send your CV (PDF or photo)\n✅ Send a voice note with your goal\n✅ Tap *Open Nexora Menu* below`,
-      sep,
-      '💡 *Why take Assignments & Nexora Interviews:*',
-      'Completing your employment assignment and Nexora practice interview gives employers verified proof of your skills. Candidates with attachments get reviewed faster and employers will not make you repeat assignments or extra interviews.',
-    ]);
+    let body: string;
+
+    if (options?.menuOnly && identity.isWebLinked) {
+      body = waCardSections([
+        `👤 *Account:* ${accountDisplay}`,
+        `💰 *Wallet:* *$${wallet.balanceDollars}*  ·  📁 *${overview.documents.length}* docs  ·  *${overview.tasks.length}* tasks`,
+        'Tap *Open Nexora Menu* below to launch an AI agent or open your workspace tools.',
+      ]);
+    } else {
+      const introLine = nativeGreeting
+        ? `👋 ${nativeGreeting} *Welcome to Nexora AI!*\nYour autonomous AI workforce for CVs, jobs, investors, B2B outreach & live AI meetings.`
+        : `👋 *Welcome to Nexora AI!*\nYour autonomous AI workforce for CVs, jobs, investors, B2B outreach & live AI meetings.`;
+
+      const infoBox = [
+        sep,
+        '🔗 *Website*',
+        webBase,
+        sep,
+        '📞 *Phone Call*',
+        '🟢 +27 (87) 723 9507',
+        sep,
+        '👤 *Account*',
+        accountDisplay,
+        sep,
+        '💰 *Wallet*',
+        `🟢 *$${wallet.balanceDollars}*`,
+        sep,
+        '📁 *Workspace*',
+        `🟢 *${overview.documents.length}* docs  ·  🟢 *${overview.tasks.length}* tasks`,
+        sep,
+      ].join('\n');
+
+      body = waCardSections([
+        introLine,
+        infoBox,
+        unclaimedFreeCredits
+          ? `🎁 *Get $5.00 FREE starter credits*\nTap *Sign In & Sync* below and sign in or create your Nexora account. New accounts receive $5.00 automatically, then your wallet and workspace sync to WhatsApp.\n\n✅ *How to start:*\n• Sign in or create your account\n• Send your CV (PDF or photo)\n• Send a voice note with your goal`
+          : `✅ *How to start:*\n• Send your CV (PDF or photo)\n• Send a voice note with your goal\n• Tap *Open Nexora Menu* below`,
+        sep,
+        '💡 *Why take Assignments & Nexora Interviews:*',
+        'Completing your employment assignment and Nexora practice interview gives employers verified proof of your skills. Candidates with attachments get reviewed faster and employers will not make you repeat assignments or extra interviews.',
+      ]);
+    }
 
     // Preserve the welcome card for everyone, while withholding the agent and
     // workspace menu until the WhatsApp number is linked to a signed-in account.
@@ -438,7 +452,7 @@ export class WhatsAppConciergeService {
 
     return {
       kind: 'list',
-      header: 'Nexora AI Workforce',
+      header: options?.menuOnly ? 'Nexora AI Menu' : 'Nexora AI Workforce',
       body,
       footer: 'Voice notes, PDFs & photos supported',
       buttonLabel: 'Open Nexora Menu',
@@ -449,22 +463,17 @@ export class WhatsAppConciergeService {
             {
               id: 'NAV_AGENT_JOB',
               title: '1️⃣ AI Job Agent',
-              description: 'Match your CV & apply to verified jobs ($0.25/sub)',
+              description: `Match your CV & apply to verified jobs ($${jobRate}/sub)`,
             },
             {
               id: 'NAV_AGENT_INVESTOR',
               title: '2️⃣ Find Investors',
-              description: 'Pitch Deck, Business Plan & VC outreach ($1.00/VC)',
+              description: `Pitch Deck, Business Plan & VC outreach ($${invRate}/VC)`,
             },
-            // {
-            //   id: 'NAV_AGENT_VISA',
-            //   title: '✈️ Visa & Relocation',
-            //   description: 'Build visa dossier & apply to sponsors ($2.00/sub)',
-            // },
             {
               id: 'NAV_AGENT_GROW',
               title: '3️⃣ Grow My Business',
-              description: 'Find B2B leads, send emails & fill forms ($0.25/lead)',
+              description: `Find B2B leads, send emails & fill forms ($${growRate}/lead)`,
             },
             // {
             //   id: 'NAV_AGENT_EDU',
@@ -587,17 +596,17 @@ export class WhatsAppConciergeService {
     const rows: Array<[string, string]> = [
       ['Member', overview.profile?.displayName || identity.displayName || 'Nexora Member'],
       ...(identity.email ? [['Email', identity.email] as [string, string]] : []),
-      ['Wallet', `\`$${wallet.balanceDollars}\``],
+      ['Wallet', `*$${wallet.balanceDollars}*`],
       [
         'Saved Docs',
-        `\`${overview.documents.length}\`${cvDoc ? `  (${shortLabel(formatWhatsAppDocTitle(cvDoc.fileName, cvDoc.title), 26)})` : ''}`,
+        `*${overview.documents.length}*${cvDoc ? `  (${shortLabel(formatWhatsAppDocTitle(cvDoc.fileName, cvDoc.title), 26)})` : ''}`,
       ],
       [
         'Tasks',
-        `\`${overview.tasks.length}\`${latestTask ? `  (${shortLabel(latestTask.title, 26)})` : ''}`,
+        `*${overview.tasks.length}*${latestTask ? `  (${shortLabel(latestTask.title, 26)})` : ''}`,
       ],
       ...(overview.pitchRoomsCount > 0
-        ? [['Pitch Rooms', `\`${overview.pitchRoomsCount}\``] as [string, string]]
+        ? [['Pitch Rooms', `*${overview.pitchRoomsCount}*`] as [string, string]]
         : []),
     ];
 
@@ -1082,7 +1091,7 @@ export class WhatsAppConciergeService {
           body: waCardSections([
             waBorderedRows([
               ['Active Email', updated.email || 'Saved'],
-              ['Sync Existing Account', `Reply \`LOGIN ${updated.email}\` or tap below`],
+              ['Sync Existing Account', `Reply *LOGIN ${updated.email}* or tap below`],
             ]),
           ]),
           buttons: [
@@ -1308,7 +1317,7 @@ export class WhatsAppConciergeService {
     // Navigation actions
     if (actionId === 'NAV_MENU') {
       this.activeSessions.delete(phone);
-      const menu = await this.buildMainMenuInteractive(identity, customerId, repository);
+      const menu = await this.buildMainMenuInteractive(identity, customerId, repository, undefined, { menuOnly: true });
       return interactiveResult(menu, AgentType.RESEARCH_AGENT);
     }
     if (actionId === 'NAV_AGENT_JOB') {
@@ -1847,9 +1856,9 @@ export class WhatsAppConciergeService {
           waBorderedRows([
             ['Agency', agentLabel(agentType)],
             ['Targets', agentTargetNoun(agentType)],
-            ['Unit Rate', `\`$${unitUsd} / submission\``],
-            ['Wallet Balance', `\`$${wallet.balanceDollars}\``],
-            ['Max Affordable', `\`${maxAffordable} submission(s)\``],
+            ['Unit Rate', `*$${unitUsd} / submission*`],
+            ['Wallet Balance', `*$${wallet.balanceDollars}*`],
+            ['Max Affordable', `*${maxAffordable} submission(s)*`],
           ]),
           maxAffordable >= 1
             ? waCallout(
@@ -1904,9 +1913,9 @@ export class WhatsAppConciergeService {
           header: 'Submission Rejected',
           body: waCardSections([
             waBorderedRows([
-              ['Requested', `${count} × $${(safeUnit / 100).toFixed(2)} = \`$${neededUsd}\``],
-              ['Wallet Balance', `\`$${wallet.balanceDollars}\``],
-              ['Max Affordable', `\`${maxAffordable} submission(s)\``],
+              ['Requested', `${count} × $${(safeUnit / 100).toFixed(2)} = *$${neededUsd}*`],
+              ['Wallet Balance', `*$${wallet.balanceDollars}*`],
+              ['Max Affordable', `*${maxAffordable} submission(s)*`],
             ]),
             maxAffordable >= 1
               ? waCallout(
@@ -2079,7 +2088,11 @@ export class WhatsAppConciergeService {
   ): Promise<ConciergeHandlingResult> {
     await businessGrowthStore.ensureFresh();
     const campaigns = businessGrowthStore.listCampaigns(identity.userUid);
-    const wallet = await repository.getCustomerWallet(customerId, identity.userUid);
+    const [wallet, pricing] = await Promise.all([
+      repository.getCustomerWallet(customerId, identity.userUid),
+      getLivePricingConfig().catch(() => null),
+    ]);
+    const growRate = (pricing?.businessAgentPerSubmissionUsd ?? 0.5).toFixed(2);
     const webBase = getPublicWebBaseUrl();
     const active = campaigns.filter((c) => c.status === 'ACTIVE');
     const latestCampaign = active[0] || campaigns[0];
@@ -2099,9 +2112,9 @@ export class WhatsAppConciergeService {
         body: waCardSections([
           'Nexora AI discovers verified B2B leads, crafts personalized emails + 2-page PDF brochures, fills contact forms, and hosts your AI Twin Sales Room.',
           waBorderedRows([
-            ['💰 Wallet Balance', `\`$${wallet.balanceDollars}\``],
-            ['💳 Rate', '`$0.25 / verified email or form`'],
-            ['📋 Campaigns', `\`${campaigns.length} total · ${active.length} active\``],
+            ['💰 Wallet Balance', `*$${wallet.balanceDollars}*`],
+            ['💳 Rate', `*$${growRate} / verified email or form*`],
+            ['📋 Campaigns', `*${campaigns.length} total · ${active.length} active*`],
             ...(latestCampaign
               ? [['🎯 Latest', `${latestCampaign.companyName} (${latestCampaign.targetCustomer})`] as [string, string]]
               : []),
@@ -2215,7 +2228,7 @@ export class WhatsAppConciergeService {
           waBorderedRows([
             ['🏢 Campaign', campaign.companyName],
             ['🎯 Target', `${campaign.targetCustomer} (${targetRegion})`],
-            ['🔍 Discovered', `\`${leads.length} lead(s)\` in Pending Review`],
+            ['🔍 Discovered', `*${leads.length} lead(s)* in Pending Review`],
           ]),
           previewLines || disc.message,
           leads.length > 0
@@ -2273,7 +2286,7 @@ export class WhatsAppConciergeService {
         body: waCardSections([
           waBorderedRows([
             ['🏢 Campaign', campaign.companyName],
-            ['📋 Found', `\`${leads.length} new lead(s)\``],
+            ['📋 Found', `*${leads.length} new lead(s)*`],
           ]),
           previewLines || disc.message,
         ]),
@@ -2318,7 +2331,7 @@ export class WhatsAppConciergeService {
         header: '✅ Outreach Dispatched',
         body: waCardSections([
           waBorderedRows([
-            ['✅ Sent', `\`${sendRes.sentCount} email(s)\` with 2-page brochure`],
+            ['✅ Sent', `*${sendRes.sentCount} email(s)* with 2-page brochure`],
             ...(sendRes.errors.length > 0
               ? [['⚠️ Notes', sendRes.errors.slice(0, 2).join('; ')] as [string, string]]
               : []),
@@ -2596,8 +2609,8 @@ export class WhatsAppConciergeService {
         header: 'My CVs & Documents',
         body: waCardSections([
           waBorderedRows([
-            ['Total Files', `\`${docs.length} saved\``],
-            ...(totalPages > 1 ? [['Page', `\`${safePage + 1} / ${totalPages}\``] as [string, string]] : []),
+            ['Total Files', `*${docs.length} saved*`],
+            ...(totalPages > 1 ? [['Page', `*${safePage + 1} / ${totalPages}*`] as [string, string]] : []),
           ]),
           `_Select any file below to download, load into an agent, or redesign with AI._`,
         ]),
@@ -2638,7 +2651,7 @@ export class WhatsAppConciergeService {
     const rows: Array<[string, string]> = [
       ['File', cleanFileName],
       ['Category', `${doc.docType.replace(/_/g, ' ')} · ${agentLabel(doc.agentType)}`],
-      ...(sizeStr ? [['Size', `\`${sizeStr}\``] as [string, string]] : []),
+      ...(sizeStr ? [['Size', `*${sizeStr}*`] as [string, string]] : []),
       ['Source', dateStr ? `${sourceLabel} · ${dateStr}` : sourceLabel],
     ];
 
@@ -2789,7 +2802,7 @@ export class WhatsAppConciergeService {
           waBorderedRows([
             ['Active File', cleanFileName],
             ['Agency', agentLabel(targetAgent)],
-            ['Status', extracted ? `Parsed \`${extracted.length.toLocaleString()} chars\`` : 'Ready on file'],
+            ['Status', extracted ? `Parsed *${extracted.length.toLocaleString()} chars*` : 'Ready on file'],
           ]),
           waCallout(
             'Tap Apply / Submit to apply right away, Redesign (AI) to upgrade this document first, or reply with your target role & country.',
@@ -2900,8 +2913,8 @@ export class WhatsAppConciergeService {
         header: 'My Tasks & History',
         body: waCardSections([
           waBorderedRows([
-            ['Synced Tasks', `\`${tasks.length}\``],
-            ...(totalPages > 1 ? [['Page', `\`${safePage + 1} / ${totalPages}\``] as [string, string]] : []),
+            ['Synced Tasks', `*${tasks.length}*`],
+            ...(totalPages > 1 ? [['Page', `*${safePage + 1} / ${totalPages}*`] as [string, string]] : []),
           ]),
           `_Select any task to read its messages, download its PDFs, or continue where you left off._`,
         ]),
@@ -2931,11 +2944,11 @@ export class WhatsAppConciergeService {
 
     const rows: Array<[string, string]> = [
       ['Agency', agentLabel(task.agentType)],
-      ['Status', `\`${task.status}\``],
+      ['Status', `*${task.status}*`],
       ...(dateStr ? [['Updated', dateStr] as [string, string]] : []),
       [
         'Activity',
-        `\`${task.messageCount} msgs\` · \`${task.attachedFiles.length} files\`${task.submissionsCount > 0 ? ` · \`${task.submissionsCount} sent\`` : ''}`,
+        `*${task.messageCount} msgs* · *${task.attachedFiles.length} files*${task.submissionsCount > 0 ? ` · *${task.submissionsCount} sent*` : ''}`,
       ],
     ];
 
@@ -2944,7 +2957,7 @@ export class WhatsAppConciergeService {
         ? `*Submissions*\n` +
           task.submissions
             .slice(0, 3)
-            .map((s) => `▸ ${s.targetName} (\`${s.status}\`)`)
+            .map((s) => `▸ ${s.targetName} (*${s.status}*)`)
             .join('\n')
         : '';
 
@@ -3079,7 +3092,7 @@ export class WhatsAppConciergeService {
           waBorderedRows([
             ['Task', task.title],
             ['Agency', agentLabel(task.agentType)],
-            ['History Loaded', `\`${task.messageCount} message(s)\``],
+            ['History Loaded', `*${task.messageCount} message(s)*`],
             ...(activeDocName ? [['Active File', activeDocName] as [string, string]] : []),
           ]),
           waCallout('Send your next message or voice note to continue — replies sync back to Web.'),
@@ -3212,8 +3225,8 @@ export class WhatsAppConciergeService {
             body: waCardSections([
               waBorderedRows([
                 ['Saved CV', cleanSavedCvName],
-                ['Rate', `\`$${unitUsd} / submission\``],
-                ...(agentTasksCount > 0 ? [['Past Tasks', `\`${agentTasksCount}\``] as [string, string]] : []),
+                ['Rate', `*$${unitUsd} / submission*`],
+                ...(agentTasksCount > 0 ? [['Past Tasks', `*${agentTasksCount}*`] as [string, string]] : []),
               ]),
               waCallout(
                 'Use your saved CV as-is, redesign & upgrade it with AI, or tap More Options to pick a submission count.',
@@ -3236,7 +3249,7 @@ export class WhatsAppConciergeService {
           header: 'AI Job Agent',
           body: waCardSections([
             waBorderedRows([
-              ['Rate', `\`$${unitUsd} / submission\``],
+              ['Rate', `*$${unitUsd} / submission*`],
               ['Action', 'Attach your CV (PDF, DOCX, or photo) + target role & country'],
             ]),
             waCallout(
@@ -3271,7 +3284,7 @@ export class WhatsAppConciergeService {
             `*Visa & Relocation Agent Active*`,
             waBorderedRows([
               ...(savedCv ? [['Saved CV', cleanSavedCvName] as [string, string]] : []),
-              ['Rate', `\`$${unitUsd} / submission\``],
+              ['Rate', `*$${unitUsd} / submission*`],
               ['Deliverables', 'Relocation & Visa Pathway Dossier + International CV'],
             ]),
             waCallout(
@@ -3318,12 +3331,12 @@ export class WhatsAppConciergeService {
             room
               ? waBorderedRows([
                   ['Active Project', `${room.companyName} · ${room.targetRaise}`],
-                  ['IC Score', room.icEvaluation ? `\`${room.icEvaluation.score}/100\`` : '`Unscored`'],
-                  ['Outreach Rate', `\`$${unitUsd} / VC\``],
+                  ['IC Score', room.icEvaluation ? `*${room.icEvaluation.score}/100*` : '*Unscored*'],
+                  ['Outreach Rate', `*$${unitUsd} / VC*`],
                 ])
               : waBorderedRows([
                   ['Deliverables', '12-Slide Deck · Business Plan · AI Pitch Room'],
-                  ['Outreach Rate', `\`$${unitUsd} / VC\``],
+                  ['Outreach Rate', `*$${unitUsd} / VC*`],
                 ]),
             waCallout(
               room
@@ -3348,7 +3361,7 @@ export class WhatsAppConciergeService {
           `*Scholarship Agent Active*`,
           waBorderedRows([
             ...(savedCv ? [['Saved Doc', cleanSavedCvName] as [string, string]] : []),
-            ['Rate', `\`$${unitUsd} / submission\``],
+            ['Rate', `*$${unitUsd} / submission*`],
             ['Deliverables', 'Statement of Purpose PDF + Academic CV PDF'],
           ]),
           waCallout(
@@ -3395,10 +3408,10 @@ export class WhatsAppConciergeService {
         header: 'Unified Nexora AI Wallet',
         body: waCardSections([
           waBorderedRows([
-            ['Balance', `\`$${wallet.balanceDollars}\``],
+            ['Balance', `*$${wallet.balanceDollars}*`],
             ['Account', identity.isWebLinked ? identity.email || 'Web-Synced' : 'Instant WhatsApp'],
-            ['Job Submissions', `\`$${jobCost.toFixed(2)} / app\``],
-            ['AI Video Agent', `\`$${hourlyRate} / hr\` (billed per minute)`],
+            ['Job Submissions', `*$${jobCost.toFixed(2)} / app*`],
+            ['AI Video Agent', `*$${hourlyRate} / hr* (billed per minute)`],
           ]),
         ]),
         footer: 'Credits never expire · synced with Web',
@@ -3480,10 +3493,10 @@ export class WhatsAppConciergeService {
           header: `${chosen.name} ($${chosen.creditDollars})`,
           body: waCardSections([
             waBorderedRows([
-              ['Bundle', `${chosen.name} · \`$${chosen.creditDollars}\``],
-              ['Reference', `\`${init.reference}\``],
+              ['Bundle', `${chosen.name} · *$${chosen.creditDollars}*`],
+              ['Reference', `*${init.reference}*`],
             ]),
-            `_After paying, credits sync automatically — or reply \`VERIFY PAY ${init.reference}\`._`,
+            `_After paying, credits sync automatically — or reply *VERIFY PAY ${init.reference}*._`,
           ]),
           displayText: 'Pay with Paystack',
           url: init.authorizationUrl,
@@ -3521,10 +3534,10 @@ export class WhatsAppConciergeService {
             header: 'Payment Pending',
             body: waCardSections([
               waBorderedRows([
-                ['Reference', `\`${ref}\``],
-                ['Status', `\`${verified.status}\``],
+                ['Reference', `*${ref}*`],
+                ['Status', `*${verified.status}*`],
               ]),
-              `_Complete checkout and reply \`VERIFY PAY ${ref}\` again._`,
+              `_Complete checkout and reply *VERIFY PAY ${ref}* again._`,
             ]),
             buttons: [
               { id: 'NAV_WALLET', title: 'Check Wallet' },
@@ -3546,8 +3559,8 @@ export class WhatsAppConciergeService {
           header: 'Payment Confirmed',
           body: waCardSections([
             waBorderedRows([
-              ['Credited', `\`$${((verified.creditCents || 500) / 100).toFixed(2)}\``],
-              ['New Balance', `\`$${wallet.balanceDollars}\``],
+              ['Credited', `*$${((verified.creditCents || 500) / 100).toFixed(2)}*`],
+              ['New Balance', `*$${wallet.balanceDollars}*`],
             ]),
           ]),
           buttons: [
@@ -3628,8 +3641,8 @@ export class WhatsAppConciergeService {
         body: waCardSections([
           statusBanner,
           waBorderedRows([
-            ['Status', `\`${current.enabled ? 'ACTIVE' : 'PAUSED'}\``],
-            ['Daily Limit', `\`${current.dailyLimit} targets\``],
+            ['Status', `*${current.enabled ? 'ACTIVE' : 'PAUSED'}*`],
+            ['Daily Limit', `*${current.dailyLimit} targets*`],
             ['Active Agents', current.agentTypes.join(', ') || 'None'],
           ]),
           `_Tap Toggle Settings below to enable or pause any agency._`,
@@ -3787,7 +3800,7 @@ export class WhatsAppConciergeService {
           header: `IC Audit — ${shortLabel(session.companyName, 44)}`,
           body: waCardSections([
             waBorderedRows([
-              ['Fundability Score', `\`${ev.score}/100\` · ${ev.verdict}`],
+              ['Fundability Score', `*${ev.score}/100* · ${ev.verdict}`],
               ['Breakdown', `Market ${bd.market} · Moat ${bd.moat} · Econ ${bd.unitEconomics} · Traction ${bd.traction} · GTM ${bd.gtm}`],
             ]),
             (ev.dealKillers || []).length > 0
@@ -3821,7 +3834,7 @@ export class WhatsAppConciergeService {
           body: waCardSections([
             `*Pitch Room Hardened — ${session.companyName}*`,
             waBorderedRows([
-              ['Updated Score', `\`${res.newScore}/100\``],
+              ['Updated Score', `*${res.newScore}/100*`],
               ['Upgrades', 'Added IC Diligence Slide & upgraded AI Twin'],
               ['Pitch Room', `${getPublicWebBaseUrl()}/pitch-room/${res.room.slug}`],
             ]),
@@ -3977,7 +3990,7 @@ export class WhatsAppConciergeService {
     const rows: Array<[string, string]> = vcs.map((v) => {
       const ev = evalMap.get(v.name);
       const status = ev?.conflictStatus || 'CLEAR';
-      return [v.name, `\`${status}\` · ${shortLabel(ev?.conflictReason || 'Clear to pitch', 48)}`];
+      return [v.name, `*${status}* · ${shortLabel(ev?.conflictReason || 'Clear to pitch', 48)}`];
     });
 
     return interactiveResult(
@@ -4068,8 +4081,8 @@ export class WhatsAppConciergeService {
         header: '🎥 AI Video Meeting Agent',
         body: waCardSections([
           waBorderedRows([
-            ['💰 Rate', `\`$${hourlyRate}/hr\` (billed per minute)`],
-            ['💳 Wallet', `\`$${wallet.balanceDollars}\``],
+            ['💰 Rate', `*$${hourlyRate}/hr* (billed per minute)`],
+            ['💳 Wallet', `*$${wallet.balanceDollars}*`],
             ['✅ Step 1 of 4', 'Choose your AI Twin below'],
           ]),
           sampleLinks ? `*AI Twin Video Samples:*\n${sampleLinks}` : undefined,
@@ -4232,7 +4245,7 @@ export class WhatsAppConciergeService {
           body: waCardSections([
             waBorderedRows([
               ['Agenda', shortLabel(text, 80)],
-              ['Rate', `\`~$${perMinUsd}/min\` (unused minutes auto-refund)`],
+              ['Rate', `*~$${perMinUsd}/min* (unused minutes auto-refund)`],
             ]),
             `_Pick a max call duration below or reply with any number of minutes (5–240)._`,
           ]),
@@ -4278,8 +4291,8 @@ export class WhatsAppConciergeService {
             waBorderedRows([
               ['Agent', session.selectedFaceName || 'AI Twin'],
               ['Venue', session.meetingUrl || 'Instant Nexora Video Room'],
-              ['Max Duration', `\`${mins} min\` · Est. \`$${(estCents / 100).toFixed(2)}\``],
-              ['Wallet', `\`$${wallet.balanceDollars}\``],
+              ['Max Duration', `*${mins} min* · Est. *$${(estCents / 100).toFixed(2)}*`],
+              ['Wallet', `*$${wallet.balanceDollars}*`],
               ['Agenda', shortLabel(session.instructions || '', 120)],
             ]),
           ]),
@@ -4344,10 +4357,10 @@ export class WhatsAppConciergeService {
             body: waCardSections([
               waBorderedRows([
                 ['Agent', meeting.agentName],
-                ['Meeting ID', `\`${meeting.id}\``],
-                ['Status', `\`${meeting.status}\``],
+                ['Meeting ID', `*${meeting.id}*`],
+                ['Status', `*${meeting.status}*`],
               ]),
-              `_Reply \`END MEETING\` anytime to wrap up early & auto-refund unused minutes._`,
+              `_Reply *END MEETING* anytime to wrap up early & auto-refund unused minutes._`,
             ]),
             displayText: 'Open Video Room',
             url: roomLink,
@@ -4398,7 +4411,7 @@ export class WhatsAppConciergeService {
 
     const blocks = meetings.slice(0, 4).map((m: any) => {
       const summary = m.summary ? `\n_${shortLabel(String(m.summary), 100)}_` : '';
-      return `*${shortLabel(m.title, 34)}*  ·  \`${m.status}\`\n${m.agentName} · \`${m.id}\`${summary}`;
+      return `*${shortLabel(m.title, 34)}*  ·  *${m.status}*\n${m.agentName} · *${m.id}*${summary}`;
     });
 
     return interactiveResult(
@@ -4451,8 +4464,8 @@ export class WhatsAppConciergeService {
           body: waCardSections([
             waBorderedRows([
               ['Meeting', updated.title],
-              ['ID', `\`${updated.id}\``],
-              ['Status', `\`${updated.status}\` · unused minutes refunded`],
+              ['ID', `*${updated.id}*`],
+              ['Status', `*${updated.status}* · unused minutes refunded`],
             ]),
           ]),
           buttons: [
@@ -4752,7 +4765,7 @@ export class WhatsAppConciergeService {
         body: waCardSections([
           waBorderedRows([
             ['Account', identity.email || identity.displayName || 'Linked'],
-            ['Balance', `\`$${wallet.balanceDollars}\``],
+            ['Balance', `*$${wallet.balanceDollars}*`],
           ]),
           'Your WhatsApp is synced to your Nexora account. Starter credits are added automatically to new accounts. Tap *AI Job Agent* or *Main Menu* to continue.',
         ]),

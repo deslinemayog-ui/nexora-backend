@@ -10,6 +10,8 @@ import { AgentType } from '../../database/types';
 import { logger } from '../../utils/logger';
 import { runExclusiveScheduledJob } from '../../utils/scheduler-lock';
 import { callOpenClawJson } from '../../tools/cv-ai-matcher.service';
+import { looksLikeSpaShell, renderSpaPageHtml } from '../../tools/spa-renderer.service';
+import { getTavusApiKey } from '../../tools/video-agent-config.service';
 import {
   documentGeneratorService,
   type GeneratedDocumentResult,
@@ -1280,8 +1282,18 @@ export class BusinessGrowthService {
 
   public async createCampaignAndBuildKit(
     input: CreateCampaignInput,
+    onProgress?: (update: { step: number; phase: string; detail: string; percent: number }) => void,
   ): Promise<BusinessGrowthCampaign> {
     await businessGrowthStore.ensureFresh();
+
+    onProgress?.({
+      step: 0,
+      phase: 'Analyzing Company & Website',
+      detail: input.websiteUrl?.trim()
+        ? `Reading ${input.websiteUrl.trim()} and extracting your services...`
+        : 'Processing your company profile and target audience...',
+      percent: 15,
+    });
 
     const extractedParts: string[] = [];
     if (input.companyProfileText?.trim()) {
@@ -1344,8 +1356,22 @@ export class BusinessGrowthService {
       updatedAt: nowIso,
     };
 
-    campaign.outreachKit = await this.buildOutreachKit(campaign);
-    return businessGrowthStore.saveCampaign(campaign);
+    campaign.outreachKit = await this.buildOutreachKit(campaign, onProgress);
+
+    onProgress?.({
+      step: 3,
+      phase: 'Saving Campaign & AI Twin Sales Room',
+      detail: `Syncing "${campaign.companyName}" and Live Sales Room (${campaign.salesRoomSlug}) to Firestore...`,
+      percent: 94,
+    });
+    const saved = await businessGrowthStore.saveCampaignAndFlush(campaign);
+    onProgress?.({
+      step: 4,
+      phase: 'Campaign Ready',
+      detail: `"${campaign.companyName}" is live and ready to discover leads.`,
+      percent: 100,
+    });
+    return saved;
   }
 
   public async rebuildOutreachKit(campaignId: string): Promise<BusinessGrowthCampaign> {
@@ -1561,19 +1587,160 @@ export class BusinessGrowthService {
     }
   }
 
+  private extractHeadMetadata(html: string): string {
+    const parts: string[] = [];
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (titleMatch?.[1]) parts.push(`Title: ${titleMatch[1].replace(/\s+/g, ' ').trim()}`);
+
+    const metaDesc =
+      html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i)?.[1] ||
+      html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i)?.[1];
+    if (metaDesc) parts.push(`Description: ${metaDesc.trim()}`);
+
+    const keywords = html.match(/<meta[^>]+name=["']keywords["'][^>]+content=["']([^"']+)["']/i)?.[1];
+    if (keywords) parts.push(`Keywords: ${keywords.trim()}`);
+
+    const ldMatches = [...html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+    for (const m of ldMatches.slice(0, 3)) {
+      const rawJson = (m[1] || '').trim();
+      if (rawJson) parts.push(`Structured Data: ${rawJson.slice(0, 1500)}`);
+    }
+    return parts.join('\n');
+  }
+
   private async scrapeWebsiteKnowledge(websiteUrl: string): Promise<string> {
     if (process.env.NODE_ENV === 'test' || process.env.VITEST) return '';
     try {
       const home = await fetchHtmlQuick(websiteUrl, 5000);
-      if (!home?.html) return '';
-      const baseText = stripHtml(home.html).slice(0, 4500);
-      const origin = new URL(home.finalUrl || websiteUrl).origin;
+      let homeHtml = home?.html || '';
+      let resolvedUrl = home?.finalUrl || websiteUrl;
+      const headMeta = homeHtml ? this.extractHeadMetadata(homeHtml) : '';
+
+      if (!homeHtml || looksLikeSpaShell(homeHtml)) {
+        const rendered = await renderSpaPageHtml(resolvedUrl, 8500).catch(() => null);
+        if (rendered?.html) {
+          homeHtml = rendered.html;
+          resolvedUrl = rendered.finalUrl || resolvedUrl;
+        }
+      }
+
+      if (!homeHtml) return headMeta;
+      const baseText = stripHtml(homeHtml).slice(0, 5000);
+      const origin = new URL(resolvedUrl).origin;
       const about = await fetchHtmlQuick(`${origin}/about`, 3500).catch(() => null);
-      const aboutText = about?.html ? stripHtml(about.html).slice(0, 2500) : '';
-      return [baseText, aboutText].filter(Boolean).join('\n\n').slice(0, 6500);
+      const aboutText =
+        about?.html && !looksLikeSpaShell(about.html)
+          ? stripHtml(about.html).slice(0, 2500)
+          : '';
+      return [headMeta, baseText, aboutText].filter(Boolean).join('\n\n').slice(0, 7500);
     } catch {
       return '';
     }
+  }
+
+  public async analyzeWebsiteForAutofill(rawUrl: string): Promise<{
+    websiteUrl: string;
+    companyName: string;
+    targetCustomer: string;
+    targetRegion: string;
+    whatWeSell: string;
+    pricingSummary: string;
+    proofPoints: string;
+  }> {
+    const trimmed = rawUrl.trim();
+    const normalizedUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    let hostLabel = 'Your Company';
+    try {
+      const u = new URL(normalizedUrl);
+      const cleanHost = u.hostname.replace(/^www\./i, '').split('.')[0] || 'Company';
+      hostLabel = cleanHost.charAt(0).toUpperCase() + cleanHost.slice(1);
+    } catch {
+      // keep fallback
+    }
+
+    const scraped = await this.scrapeWebsiteKnowledge(normalizedUrl);
+    if (scraped) {
+      const promptText = [
+        'Extract a complete, crisp B2B campaign setup from this rendered company website text.',
+        'Return strict JSON with ALL 6 keys populated cleanly:',
+        '- companyName: exact brand/company name (string)',
+        '- targetCustomer: 2-5 concise keywords for ideal B2B partners/buyers/clients (e.g. "Nightclubs, event venues, DJs & music promoters")',
+        '- targetRegion: city/country or Global (e.g. "South Africa / Global")',
+        '- whatWeSell: 2 clear sentences describing the product/service, key features, and value proposition (NO raw "Title:", "Keywords:", or JSON syntax)',
+        '- pricingSummary: pricing model or free/paid tiers found on the site (e.g. "Free to join with in-app track bidding & creator monetization")',
+        '- proofPoints: concrete traction/stats/platforms found on the site (e.g. "10K+ Active Users, 500+ Partner Clubs, 24/7 Streaming, iOS & Android apps")',
+        `Website URL: ${normalizedUrl}`,
+        `Rendered website content:\n${scraped.slice(0, 6500)}`,
+      ].join('\n\n');
+
+      const ai = (await callOpenClawJson(
+        promptText,
+        'grow-business-autofill',
+        'Output ONLY a single valid JSON object with keys: companyName, targetCustomer, targetRegion, whatWeSell, pricingSummary, proofPoints.',
+        25000,
+      ).catch(() => null)) as {
+        companyName?: string;
+        targetCustomer?: string;
+        targetRegion?: string;
+        whatWeSell?: string;
+        pricingSummary?: string;
+        proofPoints?: string;
+      } | null;
+
+      if (ai && (ai.companyName || ai.whatWeSell)) {
+        return {
+          websiteUrl: normalizedUrl,
+          companyName: String(ai.companyName || hostLabel).trim(),
+          targetCustomer: String(ai.targetCustomer || 'B2B decision makers & growing companies').trim(),
+          targetRegion: String(ai.targetRegion || 'Global').trim(),
+          whatWeSell: String(ai.whatWeSell || '').trim(),
+          pricingSummary: String(ai.pricingSummary || '').trim(),
+          proofPoints: String(ai.proofPoints || '').trim(),
+        };
+      }
+
+      // Clean deterministic fallback (never dump raw "Title: ... Keywords: ..." metadata)
+      const descLine = scraped.match(/^Description:\s*(.+)$/m)?.[1]?.trim() || '';
+      const cleanBody = scraped
+        .replace(/^Title:.*$/gm, '')
+        .replace(/^Description:.*$/gm, '')
+        .replace(/^Keywords:.*$/gm, '')
+        .replace(/^Structured Data:.*$/gm, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const whatWeSellFallback = [descLine, cleanBody.slice(0, 260)]
+        .filter(Boolean)
+        .join(' ')
+        .trim()
+        .slice(0, 420);
+
+      const proofMatches =
+        cleanBody.match(/\b\d+[KMB+]?\+?\s+(?:Active\s+)?[A-Za-z][A-Za-z\s]{2,24}/g)?.slice(0, 4) || [];
+      const pricingMatch =
+        cleanBody.match(/(?:free to join|starting (?:at|from) [^.;]+|\$\d+[^.;]{0,40}|R\s?\d+[^.;]{0,40}|bid(?:ding)? system[^.;]{0,50})/i)?.[0] ||
+        (/free/i.test(descLine) ? 'Free to join with creator/business monetization' : '');
+
+      return {
+        websiteUrl: normalizedUrl,
+        companyName: hostLabel,
+        targetCustomer: 'B2B partners, venues & growing brands',
+        targetRegion: /south africa|\bZA\b/i.test(scraped) ? 'South Africa' : 'Global',
+        whatWeSell: whatWeSellFallback,
+        pricingSummary: pricingMatch ? pricingMatch.trim() : '',
+        proofPoints: proofMatches.map((p) => p.trim()).join(' · '),
+      };
+    }
+
+    return {
+      websiteUrl: normalizedUrl,
+      companyName: hostLabel,
+      targetCustomer: 'B2B decision makers & growing companies',
+      targetRegion: 'Global',
+      whatWeSell: '',
+      pricingSummary: '',
+      proofPoints: '',
+    };
   }
 
   private async evaluateAndPolishLeadDraft(
@@ -1832,7 +1999,14 @@ Return ONLY valid JSON matching:
 
   private async buildOutreachKit(
     campaign: BusinessGrowthCampaign,
+    onProgress?: (update: { step: number; phase: string; detail: string; percent: number }) => void,
   ): Promise<BusinessGrowthOutreachKit> {
+    onProgress?.({
+      step: 1,
+      phase: 'Crafting Outreach Emails & FAQs',
+      detail: `Writing personalized 3-step sequence & FAQ auto-replies for ${campaign.targetCustomer}...`,
+      percent: 45,
+    });
     this.ensureSalesRoomUrls(campaign);
     const fallbackKit = this.buildFallbackOutreachKit(campaign);
     const effectiveLink = this.getEffectiveMeetingLink(campaign);
@@ -2019,6 +2193,12 @@ Return ONLY valid JSON:
     };
 
     try {
+      onProgress?.({
+        step: 2,
+        phase: 'Designing 2-Page Visual Brochure PDF',
+        detail: `Rendering custom brochure PDF for ${campaign.companyName}...`,
+        percent: 75,
+      });
       const brochurePdf = await documentGeneratorService.generateCompanyBrochurePdf({
         companyName: campaign.companyName,
         headline: parsedKit.headline,
@@ -3840,12 +4020,12 @@ Return JSON ONLY:
       };
     }
 
-    const tavusKey = (process.env.TAVUS_API_KEY || '').trim();
+    const tavusKey = await getTavusApiKey();
     if (!tavusKey) {
       return {
         ok: false,
         status: 503,
-        error: 'Live video avatars require TAVUS_API_KEY to be configured on the server.',
+        error: 'Live video avatars require TAVUS_API_KEY in Firestore (nexora_system_config/video_agents) or on the server.',
       };
     }
 
@@ -3967,7 +4147,7 @@ Return JSON ONLY:
   }
 
   public async endSalesRoomTwinCall(conversationId: string): Promise<void> {
-    const tavusKey = (process.env.TAVUS_API_KEY || '').trim();
+    const tavusKey = await getTavusApiKey();
     if (!tavusKey || !conversationId) return;
     try {
       await fetch(`https://tavusapi.com/v2/conversations/${encodeURIComponent(conversationId)}/end`, {

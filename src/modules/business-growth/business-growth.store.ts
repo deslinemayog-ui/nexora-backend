@@ -238,9 +238,10 @@ class BusinessGrowthStore {
     return undefined;
   }
 
-  public async ensureFresh(maxAgeMs = 15_000): Promise<void> {
+  public async ensureFresh(maxAgeMs = 300_000): Promise<void> {
     if (isTestEnv()) return;
-    if (this.firebaseHydrated && Date.now() - this.lastSyncedAt < maxAgeMs) return;
+    const effectiveMaxAge = Math.max(maxAgeMs, 300_000);
+    if (this.firebaseHydrated && Date.now() - this.lastSyncedAt < effectiveMaxAge) return;
     if (this.syncPromise) return this.syncPromise;
 
     this.syncPromise = (async () => {
@@ -368,6 +369,19 @@ class BusinessGrowthStore {
       this.state.campaigns.unshift(campaign);
     }
     void this.persistDoc('nexora_growth_campaigns', campaign);
+    return campaign;
+  }
+
+  public async saveCampaignAndFlush(campaign: BusinessGrowthCampaign): Promise<BusinessGrowthCampaign> {
+    campaign.updatedAt = new Date().toISOString();
+    const idx = this.state.campaigns.findIndex((c) => c.id === campaign.id);
+    if (idx >= 0) {
+      this.state.campaigns[idx] = campaign;
+    } else {
+      this.state.campaigns.unshift(campaign);
+    }
+    await this.persistDoc('nexora_growth_campaigns', campaign).catch(() => undefined);
+    this.lastSyncedAt = Date.now();
     return campaign;
   }
 

@@ -286,9 +286,23 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
     x: string;
   } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [createProgress, setCreateProgress] = useState<{
+    step: number;
+    phase: string;
+    detail: string;
+    percent: number;
+  }>({
+    step: 0,
+    phase: 'Starting Nexora AI Agent',
+    detail: 'Preparing campaign builder...',
+    percent: 8,
+  });
   const [notice, setNotice] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
 
   // Create form state
+  const [createStep, setCreateStep] = useState<'website-gate' | 'form'>('website-gate');
+  const [gateUrlInput, setGateUrlInput] = useState('');
+  const [analyzingSite, setAnalyzingSite] = useState(false);
   const [companyName, setCompanyName] = useState('');
   const [senderName, setSenderName] = useState(userName || '');
   const [websiteUrl, setWebsiteUrl] = useState('');
@@ -439,7 +453,13 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
       if (res.ok) {
         const json = await res.json();
         const list: GrowBusinessCampaignItem[] = json.data || [];
-        setCampaigns(list);
+        setCampaigns((prev) => {
+          if (preferId && !list.some((c) => c.id === preferId)) {
+            const localMatch = prev.find((c) => c.id === preferId);
+            return localMatch ? [localMatch, ...list] : list;
+          }
+          return list;
+        });
         if (preferId) {
           setSelectedId(preferId);
         } else if (selectedId && list.some((c) => c.id === selectedId)) {
@@ -447,7 +467,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
         } else {
           setSelectedId(list[0]?.id || null);
         }
-        if (opts?.initial) {
+        if (opts?.initial && !preferId) {
           setViewMode(list.length === 0 ? 'create' : 'list');
         }
       }
@@ -610,6 +630,53 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const handleAnalyzeWebsite = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const raw = gateUrlInput.trim() || websiteUrl.trim();
+    if (!raw) {
+      setNotice({ text: 'Enter your website URL or click "I don\'t have a website".', tone: 'error' });
+      return;
+    }
+    setAnalyzingSite(true);
+    setNotice(null);
+    try {
+      const res = await apiFetch('/api/v1/grow-business/analyze-website', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ websiteUrl: raw }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.ok && json.data) {
+        const d = json.data;
+        if (d.websiteUrl) setWebsiteUrl(d.websiteUrl);
+        if (d.companyName) setCompanyName(d.companyName);
+        if (d.targetCustomer) setTargetCustomer(d.targetCustomer);
+        if (d.targetRegion) setTargetRegion(d.targetRegion);
+        setCompanyProfileText(d.whatWeSell || '');
+        setQuickWhatWeSell(d.whatWeSell || '');
+        setQuickPricing(d.pricingSummary || '');
+        setQuickProof(d.proofPoints || '');
+        setCreateStep('form');
+        setNotice({
+          text: 'Website analyzed! Your company details and 3-step brochure prompts are pre-filled below.',
+          tone: 'info',
+        });
+      } else {
+        setWebsiteUrl(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+        setCreateStep('form');
+        setNotice({
+          text: 'Could not read that site automatically — fill in your details below to continue.',
+          tone: 'info',
+        });
+      }
+    } catch {
+      setWebsiteUrl(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+      setCreateStep('form');
+    } finally {
+      setAnalyzingSite(false);
+    }
+  };
+
   const handleCreateCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!companyName.trim() || !targetCustomer.trim()) {
@@ -617,6 +684,12 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
       return;
     }
     setBusyAction('create');
+    setCreateProgress({
+      step: 0,
+      phase: 'Starting Nexora AI Agent',
+      detail: `Initializing campaign for ${companyName.trim()}...`,
+      percent: 8,
+    });
     setNotice(null);
     const composedProfileText =
       knowledgeInputMode === 'no-brochure'
@@ -658,10 +731,45 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
           outreachMode,
           autoReplyMode,
           dailyLimit,
+          async: true,
         }),
       });
       const json = await res.json().catch(() => null);
-      if (res.ok && json?.data) {
+      let created: GrowBusinessCampaignItem | null = null;
+
+      if (res.ok && json?.async && json?.jobId) {
+        const jobId = String(json.jobId);
+        for (let attempt = 0; attempt < 150; attempt += 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 750));
+          const pollRes = await apiFetch(`/api/v1/grow-business/campaigns/jobs/${encodeURIComponent(jobId)}`);
+          const pollJson = await pollRes.json().catch(() => null);
+          if (!pollRes.ok || !pollJson?.ok) continue;
+          if (pollJson.phase) {
+            setCreateProgress({
+              step: Number(pollJson.step ?? 0),
+              phase: String(pollJson.phase),
+              detail: String(pollJson.detail || ''),
+              percent: Number(pollJson.percent ?? 15),
+            });
+          }
+          if (pollJson.status === 'DONE' && pollJson.data) {
+            created = pollJson.data as GrowBusinessCampaignItem;
+            break;
+          }
+          if (pollJson.status === 'ERROR') {
+            throw new Error(pollJson.error || 'Could not create campaign.');
+          }
+        }
+      } else if (res.ok && json?.data) {
+        created = json.data as GrowBusinessCampaignItem;
+      } else {
+        showError(json?.error?.message || json?.error || `Could not create campaign (HTTP ${res.status}).`);
+      }
+
+      if (created) {
+        setCampaigns((prev) => [created!, ...prev.filter((c) => c.id !== created!.id)]);
+        setSelectedId(created.id);
+        setNewlyDiscoveredIds(new Set());
         setCompanyName('');
         setWebsiteUrl('');
         setTargetCustomer('');
@@ -670,12 +778,9 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
         setQuickPricing('');
         setQuickProof('');
         setUploadedFile(null);
-        await loadCampaigns(json.data.id);
         setViewMode('detail');
         setActiveTab('kit');
-        showInfo(`Created "${json.data.companyName}" Outreach Kit, AI Twin Sales Room, and 2-Page Brochure PDF.`);
-      } else {
-        showError(json?.error?.message || json?.error || `Could not create campaign (HTTP ${res.status}).`);
+        showInfo(`Created "${created.companyName}" Outreach Kit, AI Twin Sales Room, and 2-Page Brochure PDF.`);
       }
     } catch (err: any) {
       showError(err?.message || 'Network error while creating campaign.');
@@ -1545,6 +1650,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
             <button
               type="button"
               onClick={() => {
+                setCreateStep('website-gate');
                 setViewMode('create');
                 setNotice(null);
               }}
@@ -1624,7 +1730,14 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                 <p style={{ fontSize: '13px', color: '#94a3b8', maxWidth: '480px', margin: '0 auto 16px' }}>
                   Launch an autonomous AI Sales &amp; Marketing Agent with its own 2-page Brochure PDF, personalized B2B outreach, and a live Representative AI Twin Sales Room.
                 </p>
-                <button type="button" onClick={() => setViewMode('create')} style={primaryBtnStyle}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateStep('website-gate');
+                    setViewMode('create');
+                  }}
+                  style={primaryBtnStyle}
+                >
                   <Plus className="w-4 h-4" />
                   <span>Create Your First Campaign</span>
                 </button>
@@ -1841,8 +1954,90 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
           </>
         )}
 
-        {/* SCREEN 2: DEDICATED CREATE CAMPAIGN VIEW (CALM, PROGRESSIVE FLOW) */}
-        {viewMode === 'create' && (
+        {/* SCREEN 2A: INSTANT WEBSITE GATE (EXPLEE-STYLE 1-INPUT START) */}
+        {viewMode === 'create' && createStep === 'website-gate' && (
+          <form
+            onSubmit={(e) => void handleAnalyzeWebsite(e)}
+            style={{
+              ...cardStyle,
+              maxWidth: '580px',
+              width: '100%',
+              margin: '24px auto',
+              padding: '28px',
+              borderColor: 'rgba(16, 185, 129, 0.38)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+              textAlign: 'center',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '18px', fontWeight: 800, color: '#ffffff' }}>
+                Enter your website to auto-fill your campaign
+              </div>
+              <div style={{ fontSize: '12.5px', color: '#94a3b8', marginTop: '6px', lineHeight: 1.5 }}>
+                Nexora will read your site, pre-fill what you sell, suggest ideal clients, and prepare your 2-page brochure prompts automatically.
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <input
+                value={gateUrlInput}
+                onChange={(e) => setGateUrlInput(e.target.value)}
+                placeholder="https://yourcompany.com"
+                style={{ ...inputStyle, flex: 1, minWidth: '220px', fontSize: '13.5px', padding: '11px 14px' }}
+                autoFocus
+              />
+              <button
+                type="submit"
+                disabled={analyzingSite}
+                style={{ ...primaryBtnStyle, padding: '11px 18px', fontSize: '13px' }}
+              >
+                <Search className="w-4 h-4" />
+                <span>{analyzingSite ? 'Analyzing...' : 'Search & Auto-Fill'}</span>
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setKnowledgeInputMode('no-brochure');
+                  setCreateStep('form');
+                }}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#7dd3fc',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  textDecoration: 'underline',
+                }}
+              >
+                I don&apos;t have a website
+              </button>
+              {campaigns.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#94a3b8',
+                    fontSize: '12.5px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+          </form>
+        )}
+
+        {/* SCREEN 2B: DEDICATED CREATE CAMPAIGN VIEW (CALM, PROGRESSIVE FLOW) */}
+        {viewMode === 'create' && createStep === 'form' && (
           <form
             onSubmit={handleCreateCampaign}
             style={{
@@ -1857,13 +2052,23 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
               padding: '22px',
             }}
           >
-            <div>
-              <div style={{ fontSize: '16px', fontWeight: 800, color: '#ffffff' }}>
-                Launch Your AI Sales &amp; Lead Agent in 30 Seconds
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontSize: '16px', fontWeight: 800, color: '#ffffff' }}>
+                  Launch Your AI Sales &amp; Lead Agent in 30 Seconds
+                </div>
+                <div style={{ fontSize: '12.5px', color: '#94a3b8', marginTop: '4px', lineHeight: 1.5 }}>
+                  Review your details below. We&apos;ll research prospects, build your 2-page Brochure PDF, and draft emails for your review before anything sends.
+                </div>
               </div>
-              <div style={{ fontSize: '12.5px', color: '#94a3b8', marginTop: '4px', lineHeight: 1.5 }}>
-                Tell Nexora who you are and who you want to reach. We&apos;ll research prospects, build your 2-page Brochure PDF, and draft emails for your review before anything sends.
-              </div>
+              <button
+                type="button"
+                onClick={() => setCreateStep('website-gate')}
+                style={{ ...secondaryBtnStyle, fontSize: '11.5px', padding: '6px 10px' }}
+              >
+                <Globe className="w-3.5 h-3.5 text-sky-400" />
+                <span>Analyze Another Site</span>
+              </button>
             </div>
 
             {/* Step 1: The 4 Essential Inputs */}
@@ -1929,7 +2134,13 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
               <textarea
                 rows={2}
                 value={companyProfileText}
-                onChange={(e) => setCompanyProfileText(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCompanyProfileText(val);
+                  if (!quickWhatWeSell.trim() || quickWhatWeSell === companyProfileText) {
+                    setQuickWhatWeSell(val);
+                  }
+                }}
                 placeholder="In 1–2 sentences, describe your service, starting price, or why clients choose you..."
                 style={{ ...inputStyle, resize: 'vertical' }}
               />
@@ -1937,6 +2148,7 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
 
             {/* Optional Advanced Setup (Collapsed by default so the screen stays calm) */}
             <details
+              open={knowledgeInputMode === 'no-brochure' || undefined}
               style={{
                 borderRadius: '12px',
                 border: '1px solid rgba(148, 163, 184, 0.2)',
@@ -2114,9 +2326,13 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() =>
-                        setKnowledgeInputMode(knowledgeInputMode === 'standard' ? 'no-brochure' : 'standard')
-                      }
+                      onClick={() => {
+                        const nextMode = knowledgeInputMode === 'standard' ? 'no-brochure' : 'standard';
+                        if (nextMode === 'no-brochure' && !quickWhatWeSell.trim() && companyProfileText.trim()) {
+                          setQuickWhatWeSell(companyProfileText.trim());
+                        }
+                        setKnowledgeInputMode(nextMode);
+                      }}
                       style={{
                         padding: '5px 10px',
                         borderRadius: '8px',
@@ -2198,6 +2414,155 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                 })}
               </div>
             </details>
+
+            {busyAction === 'create' && (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Campaign creation progress"
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  zIndex: 1200,
+                  background: 'rgba(2, 6, 23, 0.82)',
+                  backdropFilter: 'blur(10px)',
+                  WebkitBackdropFilter: 'blur(10px)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: '20px',
+                }}
+              >
+                <div
+                  style={{
+                    width: 'min(480px, 100%)',
+                    background: 'linear-gradient(155deg, #0f172a 0%, #0b1120 100%)',
+                    border: '1px solid rgba(52, 211, 153, 0.38)',
+                    borderRadius: '20px',
+                    padding: '26px',
+                    boxShadow: '0 30px 90px rgba(0, 0, 0, 0.65)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '16px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <div
+                        style={{
+                          width: '38px',
+                          height: '38px',
+                          borderRadius: '12px',
+                          background: 'linear-gradient(135deg, rgba(16,185,129,0.25), rgba(14,165,233,0.25))',
+                          border: '1px solid rgba(52, 211, 153, 0.45)',
+                          display: 'grid',
+                          placeItems: 'center',
+                        }}
+                      >
+                        <RefreshCw className="w-5 h-5 text-emerald-400 animate-spin" />
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '15px', fontWeight: 800, color: '#ffffff' }}>
+                          {createProgress.phase}
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '2px' }}>
+                          Live server progress · {createProgress.percent}%
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '999px',
+                        background: 'rgba(16, 185, 129, 0.16)',
+                        border: '1px solid rgba(52, 211, 153, 0.35)',
+                        color: '#6ee7b7',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                      }}
+                    >
+                      LIVE
+                    </span>
+                  </div>
+
+                  {/* Animated Progress Bar */}
+                  <div
+                    style={{
+                      width: '100%',
+                      height: '8px',
+                      borderRadius: '999px',
+                      background: 'rgba(148, 163, 184, 0.15)',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${Math.max(8, Math.min(100, createProgress.percent))}%`,
+                        height: '100%',
+                        borderRadius: '999px',
+                        background: 'linear-gradient(90deg, #10b981 0%, #38bdf8 100%)',
+                        transition: 'width 0.45s cubic-bezier(0.22, 1, 0.36, 1)',
+                      }}
+                    />
+                  </div>
+
+                  {createProgress.detail && (
+                    <div
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: '10px',
+                        background: 'rgba(15, 23, 42, 0.85)',
+                        border: '1px solid rgba(148, 163, 184, 0.15)',
+                        fontSize: '12px',
+                        color: '#cbd5e1',
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      {createProgress.detail}
+                    </div>
+                  )}
+
+                  {/* Real Server Step Checklist */}
+                  <div style={{ display: 'grid', gap: '8px', fontSize: '12.5px' }}>
+                    {[
+                      'Analyzing website & company profile',
+                      'Crafting 3-step outreach emails & FAQs',
+                      'Designing 2-Page Visual Brochure PDF',
+                      'Saving campaign & AI Twin Sales Room',
+                    ].map((label, idx) => {
+                      const done = idx < createProgress.step;
+                      const active = idx === createProgress.step;
+                      return (
+                        <div
+                          key={label}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '10px',
+                            padding: '8px 10px',
+                            borderRadius: '10px',
+                            background: active ? 'rgba(16, 185, 129, 0.1)' : 'transparent',
+                            border: active ? '1px solid rgba(52, 211, 153, 0.28)' : '1px solid transparent',
+                            color: done ? '#6ee7b7' : active ? '#ffffff' : '#64748b',
+                            fontWeight: active ? 700 : 500,
+                            transition: 'all 0.25s ease',
+                          }}
+                        >
+                          {done ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400" style={{ flexShrink: 0 }} />
+                          ) : active ? (
+                            <RefreshCw className="w-4 h-4 text-sky-400 animate-spin" style={{ flexShrink: 0 }} />
+                          ) : (
+                            <span style={{ width: '16px', textAlign: 'center', fontSize: '12px' }}>○</span>
+                          )}
+                          <span>{label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', alignItems: 'center' }}>
               {campaigns.length > 0 && (

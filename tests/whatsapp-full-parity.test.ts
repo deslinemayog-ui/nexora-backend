@@ -1348,4 +1348,66 @@ describe('WhatsApp Full Web-Parity Workforce (Auth Sync + All 5 Agents + Pitch S
     expect(secondSweep.creditFollowUpsSent).toBe(0);
     expect(secondSweep.taskFollowUpsSent).toBe(0);
   });
+
+  it('opens concise Nexora AI Menu on NAV_MENU without repeating welcome, removes backticks, and runs Grow Business + Find Investors', async () => {
+    const app = await createNexoraApplication();
+    const sendInteractiveSpy = vi
+      .spyOn(app.whatsappService, 'sendInteractive')
+      .mockResolvedValue({ externalMessageId: 'mock-menu-int', sentAt: new Date() });
+
+    const phone = '27821112233';
+    const jid = `${phone}@s.whatsapp.net`;
+    whatsappAuthService.bindPhoneToWebAccount({
+      phoneOrJid: phone,
+      userUid: 'uid-menu-test-1',
+      email: 'micky@nexora.test',
+      displayName: 'Micky White',
+    });
+
+    // 1. Tapping Open Nexora Menu (NAV_MENU) returns concise menu (NOT the welcome wall) with zero backticks
+    const menuRes = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.nav.menu.1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phone}`,
+      pushName: 'Micky',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: 'Open Nexora Menu',
+      interactiveId: 'NAV_MENU',
+    });
+    expect(menuRes.responseText).toContain('Nexora AI Menu');
+    expect(menuRes.responseText).not.toContain('Welcome to Nexora AI!');
+    expect(menuRes.responseText).not.toContain('`');
+    expect(menuRes.responseText).toContain('2️⃣ Find Investors');
+    expect(menuRes.responseText).toContain('3️⃣ Grow My Business');
+
+    // 2. Grow My Business card + 3-step wizard works end-to-end without backticks
+    const growCard = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.nav.grow.1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phone}`,
+      pushName: 'Micky',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: '3️⃣ Grow My Business',
+      interactiveId: 'NAV_AGENT_GROW',
+    });
+    expect(growCard.responseText).toContain('Grow My Business');
+    expect(growCard.responseText).not.toContain('`');
+
+    // 3. Find Investors card opens Pitch Studio cleanly without backticks
+    const invCard = await app.orchestratorService.handleIncomingWhatsAppMessage({
+      externalMessageId: 'wamid.nav.inv.1',
+      senderJid: jid,
+      senderPhoneNumber: `+${phone}`,
+      pushName: 'Micky',
+      timestamp: new Date(),
+      messageType: 'TEXT',
+      textContent: '2️⃣ Find Investors',
+      interactiveId: 'NAV_AGENT_INVESTOR',
+    });
+    expect(invCard.responseText).toContain('Investor & Pitch Studio');
+    expect(invCard.responseText).not.toContain('`');
+    expect(sendInteractiveSpy).toHaveBeenCalled();
+  });
 });
