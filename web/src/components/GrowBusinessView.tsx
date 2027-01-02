@@ -1841,31 +1841,42 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
           </>
         )}
 
-        {/* SCREEN 2: DEDICATED CREATE CAMPAIGN VIEW */}
+        {/* SCREEN 2: DEDICATED CREATE CAMPAIGN VIEW (CALM, PROGRESSIVE FLOW) */}
         {viewMode === 'create' && (
           <form
             onSubmit={handleCreateCampaign}
             style={{
               ...cardStyle,
+              maxWidth: '860px',
+              width: '100%',
+              margin: '0 auto',
               borderColor: 'rgba(16, 185, 129, 0.35)',
               display: 'flex',
               flexDirection: 'column',
-              gap: '14px',
+              gap: '16px',
+              padding: '22px',
             }}
           >
-            <div style={{ fontSize: '15px', fontWeight: 800, color: '#ffffff' }}>
-              Launch Autonomous B2B Sales &amp; Marketing Agent
+            <div>
+              <div style={{ fontSize: '16px', fontWeight: 800, color: '#ffffff' }}>
+                Launch Your AI Sales &amp; Lead Agent in 30 Seconds
+              </div>
+              <div style={{ fontSize: '12.5px', color: '#94a3b8', marginTop: '4px', lineHeight: 1.5 }}>
+                Tell Nexora who you are and who you want to reach. We&apos;ll research prospects, build your 2-page Brochure PDF, and draft emails for your review before anything sends.
+              </div>
             </div>
+
+            {/* Step 1: The 4 Essential Inputs */}
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
                 gap: '12px',
               }}
             >
               <div>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Your Company Name *
+                <div style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600, marginBottom: '5px' }}>
+                  1. Your Company Name *
                 </div>
                 <input
                   value={companyName}
@@ -1876,20 +1887,8 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                 />
               </div>
               <div>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Sender / Sign-Off Name *
-                </div>
-                <input
-                  value={senderName}
-                  onChange={(e) => setSenderName(e.target.value)}
-                  placeholder="e.g. Lameck Ndhlovu (used in email sign-off)"
-                  style={inputStyle}
-                  required
-                />
-              </div>
-              <div>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Company Website URL
+                <div style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600, marginBottom: '5px' }}>
+                  2. Company Website URL (Recommended)
                 </div>
                 <input
                   value={websiteUrl}
@@ -1899,8 +1898,8 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                 />
               </div>
               <div>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Ideal Target Customer * (2–5 concise search keywords work best)
+                <div style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600, marginBottom: '5px' }}>
+                  3. Who Are Your Ideal Clients? *
                 </div>
                 <input
                   value={targetCustomer}
@@ -1911,284 +1910,296 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
                 />
               </div>
               <div>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Target Region / City
+                <div style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600, marginBottom: '5px' }}>
+                  4. Target City / Country
                 </div>
                 <input
                   value={targetRegion}
                   onChange={(e) => setTargetRegion(e.target.value)}
-                  placeholder="Cape Town, South Africa"
-                  style={inputStyle}
-                />
-              </div>
-              <div>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Backup Calendar Link (Calendly / Cal.com)
-                </div>
-                <input
-                  value={bookingLink}
-                  onChange={(e) => setBookingLink(e.target.value)}
-                  placeholder="https://cal.com/your-team/15min"
-                  style={inputStyle}
-                />
-              </div>
-              <div>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Owner WhatsApp (for Daily Boss Report)
-                </div>
-                <input
-                  value={ownerWhatsApp}
-                  onChange={(e) => setOwnerWhatsApp(e.target.value)}
-                  placeholder="+27 82 000 0000"
+                  placeholder="Cape Town, South Africa (or Global)"
                   style={inputStyle}
                 />
               </div>
             </div>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                gap: '12px',
-              }}
-            >
-              <div>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Outbound Approval Mode
-                </div>
-                <select
-                  value={outreachMode}
-                  onChange={(e) => setOutreachMode(e.target.value as any)}
-                  style={inputStyle}
-                >
-                  <option value="REVIEW_BEFORE_SEND">Review Before Sending (Recommended)</option>
-                  <option value="AUTO_SEND">Auto-Send Daily Matched Leads</option>
-                </select>
+            <div>
+              <div style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600, marginBottom: '5px' }}>
+                What do you sell? <span style={{ color: '#94a3b8', fontWeight: 400 }}>(Optional if you entered a website URL)</span>
               </div>
-              <div>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Inbox Reply &amp; Meeting Mode
-                </div>
-                <select
-                  value={autoReplyMode}
-                  onChange={(e) => setAutoReplyMode(e.target.value as any)}
-                  style={inputStyle}
-                >
-                  <option value="DRAFT_FOR_APPROVAL">Draft AI Reply for 1-Tap Approval</option>
-                  <option value="AUTO_REPLY">Auto-Reply Using Approved FAQs &amp; Booking Link</option>
-                </select>
-              </div>
-              <div>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Daily Lead Limit (1–50)
-                </div>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={dailyLimit}
-                  onChange={(e) => setDailyLimit(Math.max(1, Math.min(50, Number(e.target.value) || 10)))}
-                  style={inputStyle}
-                />
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                  Company Brochure / Profile <span style={{ color: '#6ee7b7' }}>(Optional)</span>
-                </div>
-                <div style={{ display: 'flex', gap: '6px', alignItems: 'center', minWidth: 0, width: '100%' }}>
-                  <label
-                    title={uploadedFile ? uploadedFile.fileName : 'Upload Brochure (Optional)'}
-                    style={{
-                      ...secondaryBtnStyle,
-                      flex: 1,
-                      minWidth: 0,
-                      maxWidth: '100%',
-                      overflow: 'hidden',
-                      boxSizing: 'border-box',
-                      justifyContent: 'flex-start',
-                    }}
-                  >
-                    <UploadCloud className="w-4 h-4 text-sky-400" style={{ flexShrink: 0 }} />
-                    <span
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        display: 'block',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {uploadedFile ? uploadedFile.fileName : 'Upload Brochure (Optional)'}
-                    </span>
-                    <input
-                      type="file"
-                      accept=".pdf,.docx,.txt,.md"
-                      onChange={(e) => void handleFilePick(e.target.files?.[0] || null)}
-                      style={{ display: 'none' }}
-                    />
-                  </label>
-                  {uploadedFile && (
-                    <button
-                      type="button"
-                      onClick={() => setUploadedFile(null)}
-                      style={{ ...secondaryBtnStyle, padding: '8px 10px', flexShrink: 0 }}
-                      title="Remove uploaded brochure"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
+              <textarea
+                rows={2}
+                value={companyProfileText}
+                onChange={(e) => setCompanyProfileText(e.target.value)}
+                placeholder="In 1–2 sentences, describe your service, starting price, or why clients choose you..."
+                style={{ ...inputStyle, resize: 'vertical' }}
+              />
             </div>
 
-            {/* No-Brochure Friendly Callout & Builder Toggle */}
-            <div
+            {/* Optional Advanced Setup (Collapsed by default so the screen stays calm) */}
+            <details
               style={{
-                padding: '12px 14px',
                 borderRadius: '12px',
-                background: 'rgba(15, 23, 42, 0.72)',
-                border: '1px solid rgba(56, 189, 248, 0.25)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
+                border: '1px solid rgba(148, 163, 184, 0.2)',
+                background: 'rgba(15, 23, 42, 0.55)',
+                padding: '12px 14px',
               }}
             >
-              <div
+              <summary
                 style={{
+                  cursor: 'pointer',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  color: '#7dd3fc',
+                  listStyle: 'none',
                   display: 'flex',
-                  justifyContent: 'space-between',
                   alignItems: 'center',
+                  justifyContent: 'space-between',
                   gap: '10px',
-                  flexWrap: 'wrap',
                 }}
               >
-                <div style={{ fontSize: '12px', color: '#cbd5e1', lineHeight: 1.45 }}>
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" style={{ display: 'inline', marginRight: '6px' }} />
-                  <strong>Don&apos;t have a brochure or website?</strong> No problem — describe what you sell in 2–3 lines below and Nexora AI will automatically design and build your <strong>2-Page Visual Brochure PDF (with graphs)</strong> for you.
-                </div>
-                <div style={{ display: 'flex', gap: '6px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setKnowledgeInputMode('standard')}
-                    style={{
-                      padding: '5px 10px',
-                      borderRadius: '8px',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      border:
-                        knowledgeInputMode === 'standard'
-                          ? '1px solid rgba(16,185,129,0.6)'
-                          : '1px solid rgba(148,163,184,0.2)',
-                      background:
-                        knowledgeInputMode === 'standard' ? 'rgba(16,185,129,0.18)' : 'transparent',
-                      color: knowledgeInputMode === 'standard' ? '#6ee7b7' : '#94a3b8',
-                    }}
-                  >
-                    Website / Freeform Notes
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setKnowledgeInputMode('no-brochure')}
-                    style={{
-                      padding: '5px 10px',
-                      borderRadius: '8px',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      border:
-                        knowledgeInputMode === 'no-brochure'
-                          ? '1px solid rgba(56,189,248,0.6)'
-                          : '1px solid rgba(148,163,184,0.2)',
-                      background:
-                        knowledgeInputMode === 'no-brochure' ? 'rgba(56,189,248,0.18)' : 'transparent',
-                      color: knowledgeInputMode === 'no-brochure' ? '#7dd3fc' : '#94a3b8',
-                    }}
-                  >
-                    No Brochure? Quick 3-Step Builder
-                  </button>
-                </div>
-              </div>
+                <span>⚙️ Optional: Customize Brochure, AI Twin Sales Room, WhatsApp Reports &amp; Limits</span>
+                <span style={{ fontSize: '11px', color: '#94a3b8', fontWeight: 500 }}>
+                  Default: Review Before Send · 10/day
+                </span>
+              </summary>
 
-              {knowledgeInputMode === 'standard' ? (
-                <div>
-                  <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
-                    Services, Pricing &amp; Case Studies (Optional if Website or Brochure provided)
-                  </div>
-                  <textarea
-                    rows={3}
-                    value={companyProfileText}
-                    onChange={(e) => setCompanyProfileText(e.target.value)}
-                    placeholder="Tell us in a few lines what you sell, starting pricing, turnaround time, and why clients choose you..."
-                    style={{ ...inputStyle, resize: 'vertical' }}
-                  />
-                </div>
-              ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginTop: '14px' }}>
                 <div
                   style={{
                     display: 'grid',
                     gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                    gap: '10px',
+                    gap: '12px',
                   }}
                 >
                   <div>
-                    <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: '4px' }}>
-                      1. What do you sell &amp; problem solved?
+                    <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
+                      Sender / Sign-Off Name *
                     </div>
-                    <textarea
-                      rows={2}
-                      value={quickWhatWeSell}
-                      onChange={(e) => setQuickWhatWeSell(e.target.value)}
-                      placeholder="e.g. Monthly SARS bookkeeping & payroll automation so founders save 12 hrs/week."
-                      style={{ ...inputStyle, resize: 'vertical' }}
+                    <input
+                      value={senderName}
+                      onChange={(e) => setSenderName(e.target.value)}
+                      placeholder="e.g. Lameck Ndhlovu"
+                      style={inputStyle}
+                      required
                     />
                   </div>
                   <div>
-                    <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: '4px' }}>
-                      2. Starting Price / Packages (Optional)
+                    <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
+                      Backup Calendar Link (Calendly / Cal.com)
                     </div>
-                    <textarea
-                      rows={2}
-                      value={quickPricing}
-                      onChange={(e) => setQuickPricing(e.target.value)}
-                      placeholder="e.g. Retainers start from R2,500/month with zero lock-in."
-                      style={{ ...inputStyle, resize: 'vertical' }}
+                    <input
+                      value={bookingLink}
+                      onChange={(e) => setBookingLink(e.target.value)}
+                      placeholder="https://cal.com/your-team/15min"
+                      style={inputStyle}
                     />
                   </div>
                   <div>
-                    <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: '4px' }}>
-                      3. Key Proof / Turnaround Time
+                    <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
+                      Owner WhatsApp (for Daily Boss Report)
                     </div>
-                    <textarea
-                      rows={2}
-                      value={quickProof}
-                      onChange={(e) => setQuickProof(e.target.value)}
-                      placeholder="e.g. 48-hour onboarding, 40+ active SME clients across Western Cape."
-                      style={{ ...inputStyle, resize: 'vertical' }}
+                    <input
+                      value={ownerWhatsApp}
+                      onChange={(e) => setOwnerWhatsApp(e.target.value)}
+                      placeholder="+27 82 000 0000"
+                      style={inputStyle}
                     />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
+                      Outbound Approval Mode
+                    </div>
+                    <select
+                      value={outreachMode}
+                      onChange={(e) => setOutreachMode(e.target.value as any)}
+                      style={inputStyle}
+                    >
+                      <option value="REVIEW_BEFORE_SEND">Review Before Sending (Recommended)</option>
+                      <option value="AUTO_SEND">Auto-Send Daily Matched Leads</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
+                      Inbox Reply &amp; Meeting Mode
+                    </div>
+                    <select
+                      value={autoReplyMode}
+                      onChange={(e) => setAutoReplyMode(e.target.value as any)}
+                      style={inputStyle}
+                    >
+                      <option value="DRAFT_FOR_APPROVAL">Draft AI Reply for 1-Tap Approval</option>
+                      <option value="AUTO_REPLY">Auto-Reply Using Approved FAQs &amp; Booking Link</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
+                      Daily Lead Limit (1–50)
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={dailyLimit}
+                      onChange={(e) => setDailyLimit(Math.max(1, Math.min(50, Number(e.target.value) || 10)))}
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '11.5px', color: '#94a3b8', marginBottom: '5px' }}>
+                      Upload Existing Brochure / Profile <span style={{ color: '#6ee7b7' }}>(Optional)</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', minWidth: 0, width: '100%' }}>
+                      <label
+                        title={uploadedFile ? uploadedFile.fileName : 'Upload Brochure (Optional)'}
+                        style={{
+                          ...secondaryBtnStyle,
+                          flex: 1,
+                          minWidth: 0,
+                          maxWidth: '100%',
+                          overflow: 'hidden',
+                          boxSizing: 'border-box',
+                          justifyContent: 'flex-start',
+                        }}
+                      >
+                        <UploadCloud className="w-4 h-4 text-sky-400" style={{ flexShrink: 0 }} />
+                        <span
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            display: 'block',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {uploadedFile ? uploadedFile.fileName : 'Upload Brochure (Optional)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept=".pdf,.docx,.txt,.md"
+                          onChange={(e) => void handleFilePick(e.target.files?.[0] || null)}
+                          style={{ display: 'none' }}
+                        />
+                      </label>
+                      {uploadedFile && (
+                        <button
+                          type="button"
+                          onClick={() => setUploadedFile(null)}
+                          style={{ ...secondaryBtnStyle, padding: '8px 10px', flexShrink: 0 }}
+                          title="Remove uploaded brochure"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              )}
-            </div>
 
-            {renderRepresentativeTwinSelector({
-              enabled: newTwinEnabled,
-              onToggleEnabled: setNewTwinEnabled,
-              faceId: newTwinFaceId,
-              onSelectFace: (f) => {
-                setNewTwinFaceId(f.faceId);
-                if (f.defaultVoiceId && !newTwinVoiceId) {
-                  setNewTwinVoiceId(f.defaultVoiceId);
-                }
-              },
-              voiceId: newTwinVoiceId,
-              onSelectVoice: setNewTwinVoiceId,
-              maxMinutes: newTwinMaxMin,
-              onChangeMaxMinutes: setNewTwinMaxMin,
-            })}
+                {/* Quick 3-Step No-Brochure Builder */}
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '12px',
+                    background: 'rgba(15, 23, 42, 0.72)',
+                    border: '1px solid rgba(56, 189, 248, 0.25)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <div style={{ fontSize: '12px', color: '#cbd5e1' }}>
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-400" style={{ display: 'inline', marginRight: '6px' }} />
+                      Want Nexora to build a structured <strong>2-Page Visual Brochure PDF</strong> from 3 quick prompts?
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setKnowledgeInputMode(knowledgeInputMode === 'standard' ? 'no-brochure' : 'standard')
+                      }
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: '8px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: '1px solid rgba(56,189,248,0.5)',
+                        background:
+                          knowledgeInputMode === 'no-brochure' ? 'rgba(56,189,248,0.18)' : 'transparent',
+                        color: '#7dd3fc',
+                      }}
+                    >
+                      {knowledgeInputMode === 'no-brochure' ? 'Hide 3-Step Builder' : 'Open 3-Step Brochure Builder'}
+                    </button>
+                  </div>
 
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+                  {knowledgeInputMode === 'no-brochure' && (
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                        gap: '10px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: '4px' }}>
+                          1. What do you sell &amp; problem solved?
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={quickWhatWeSell}
+                          onChange={(e) => setQuickWhatWeSell(e.target.value)}
+                          placeholder="e.g. Monthly SARS bookkeeping & payroll automation so founders save 12 hrs/week."
+                          style={{ ...inputStyle, resize: 'vertical' }}
+                        />
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: '4px' }}>
+                          2. Starting Price / Packages (Optional)
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={quickPricing}
+                          onChange={(e) => setQuickPricing(e.target.value)}
+                          placeholder="e.g. Retainers start from R2,500/month with zero lock-in."
+                          style={{ ...inputStyle, resize: 'vertical' }}
+                        />
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: '4px' }}>
+                          3. Key Proof / Turnaround Time
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={quickProof}
+                          onChange={(e) => setQuickProof(e.target.value)}
+                          placeholder="e.g. 48-hour onboarding, 40+ active SME clients across Western Cape."
+                          style={{ ...inputStyle, resize: 'vertical' }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {renderRepresentativeTwinSelector({
+                  enabled: newTwinEnabled,
+                  onToggleEnabled: setNewTwinEnabled,
+                  faceId: newTwinFaceId,
+                  onSelectFace: (f) => {
+                    setNewTwinFaceId(f.faceId);
+                    if (f.defaultVoiceId && !newTwinVoiceId) {
+                      setNewTwinVoiceId(f.defaultVoiceId);
+                    }
+                  },
+                  voiceId: newTwinVoiceId,
+                  onSelectVoice: setNewTwinVoiceId,
+                  maxMinutes: newTwinMaxMin,
+                  onChangeMaxMinutes: setNewTwinMaxMin,
+                })}
+              </div>
+            </details>
+
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', alignItems: 'center' }}>
               {campaigns.length > 0 && (
                 <button
                   type="button"
@@ -2201,13 +2212,13 @@ export const GrowBusinessView: React.FC<GrowBusinessViewProps> = ({
               <button
                 type="submit"
                 disabled={busyAction === 'create'}
-                style={primaryBtnStyle}
+                style={{ ...primaryBtnStyle, padding: '11px 18px', fontSize: '13px' }}
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
                   {busyAction === 'create'
-                    ? 'Building Outreach Kit & 2-Page Brochure...'
-                    : 'Build Outreach Kit & Launch Agent'}
+                    ? 'Building Outreach Kit & Brochure...'
+                    : 'Build Outreach Kit & Find Leads'}
                 </span>
               </button>
             </div>
