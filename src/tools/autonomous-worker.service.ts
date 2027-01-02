@@ -950,6 +950,9 @@ export class AutonomousWorkerService {
       );
       const skills = structuredRoleAndSkills.skills;
       const resolvedExtractedRole = structuredRoleAndSkills.role;
+      if (resolvedExtractedRole && resolvedExtractedRole !== 'Skilled Professional') {
+        candidateTargetRoleForRun = resolvedExtractedRole;
+      }
 
       const cvYearsMatch = skillCorpus.match(/\b(\d{1,2})\+?\s+years?(?:\s+of)?\s+experience\b/i);
       let candidateYearsExperience = cvYearsMatch?.[1] ? Number(cvYearsMatch[1]) : undefined;
@@ -978,6 +981,9 @@ export class AutonomousWorkerService {
           effectiveSearchRole = explicitNonEngineeringTarget
             ? extractedRole
             : aiProfile.primaryTitle || extractedRole;
+          if (effectiveSearchRole && effectiveSearchRole !== 'Skilled Professional') {
+            candidateTargetRoleForRun = effectiveSearchRole;
+          }
           effectiveSearchTitles = explicitNonEngineeringTarget
             ? [extractedRole]
             : aiProfile.matchingTitles;
@@ -2411,22 +2417,68 @@ export class AutonomousWorkerService {
           })
           .map((v) => {
             const org = pState.organisations.find((o) => o.id === v.organisationId);
-            const matchScore = [
+            const rawTokens = [
               v.title,
-              v.location,
               ...(v.requiredSkills || []),
-              v.description,
-            ].reduce(
-              (acc, tok) =>
-                acc +
-                (tok && ctxLower.includes(String(tok).toLowerCase()) ? 2 : 0),
+            ]
+              .filter(Boolean)
+              .flatMap((tok) =>
+                String(tok)
+                  .toLowerCase()
+                  .replace(/[^a-z0-9\s]/g, ' ')
+                  .split(/\s+/),
+              )
+              .filter(
+                (w) =>
+                  w.length >= 3 &&
+                  !new Set([
+                    'the',
+                    'and',
+                    'for',
+                    'with',
+                    'role',
+                    'job',
+                    'senior',
+                    'junior',
+                    'lead',
+                    'full',
+                    'part',
+                    'time',
+                    'direct',
+                    'application',
+                    'accepting',
+                    'applications',
+                    'longer',
+                    'guaranteed',
+                  ]).has(w),
+              );
+            const uniqueTokens = Array.from(new Set(rawTokens));
+            const roleMatchScore = uniqueTokens.reduce(
+              (acc, tok) => acc + (ctxLower.includes(tok) ? 2 : 0),
               0,
             );
+            const matchScore =
+              roleMatchScore +
+              (v.location && ctxLower.includes(String(v.location).toLowerCase()) ? 1 : 0);
             return {
               vac: v,
               org,
+              roleMatchScore,
               matchScore,
             };
+          })
+          .filter(({ vac, roleMatchScore }) => {
+            if (params.agentType !== AgentType.JOB_AGENT) return true;
+            if (
+              params.candidateTargetRole &&
+              isClearlyWrongProfessionalFamily(
+                params.candidateTargetRole,
+                `${vac.title}\n${vac.category}\n${vac.description || ''}`,
+              )
+            ) {
+              return false;
+            }
+            return roleMatchScore > 0;
           })
           .sort((a, b) => b.matchScore - a.matchScore)
           .map(({ vac, org }) => {
